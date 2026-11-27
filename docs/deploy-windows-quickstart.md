@@ -131,49 +131,41 @@ node --env-file=C:\safar\config\safar.env server\dist\admin\cli.js add-member --
 
 ## 6. Адрес и HTTPS
 
-Касса уже держит на этом сервере Caddy (служба `KassaProxy`), который принимает порты 80 и 443 и сам выпускает сертификаты. Safar добавляется к нему одним файлом.
-
-Сначала проверьте, что Caddy Кассы умеет читать сайты других приложений:
+HTTPS на сервере держит Caddy. Сначала узнайте, откуда он запущен и какой файл настроек читает:
 
 ```powershell
-Select-String -Path C:\kassa\config\Caddyfile -Pattern "import sites"
+Get-CimInstance Win32_Process -Filter "Name='caddy.exe'" | Select-Object CommandLine | Format-List
 ```
 
-Если команда ничего не нашла или файла нет, остановитесь и напишите разработчику: значит, Касса опубликована другим способом, и этот шаг нужно делать иначе.
+Ниже `<папка Caddy>` это папка из этого вывода, в ней лежат `caddy.exe` и `Caddyfile`.
 
-Если строка нашлась:
+**Адрес без своего домена.** Если домена нет, подойдёт адрес сервиса sslip.io, который сам указывает на IP из своего имени: для сервера `203.0.113.7` это `safar.203-0-113-7.sslip.io`. DNS-запись создавать не нужно.
+
+Сделайте копию настроек:
 
 ```powershell
-New-Item -ItemType Directory -Force C:\kassa\config\sites
+Copy-Item "<папка Caddy>\Caddyfile" "<папка Caddy>\Caddyfile.before-safar.bak"
 ```
+
+Допишите в конец файла сайт Safar (со своим адресом и портом). Текст только латиницей, чтобы не испортить кодировку файла:
 
 ```powershell
-notepad C:\kassa\config\sites\safar.caddy
+Add-Content "<папка Caddy>\Caddyfile" "`r`n# Safar: fleet accounting, its own service on this machine (SafarApp, port 3100).`r`nsafar.example.uz {`r`n`treverse_proxy 127.0.0.1:3100`r`n}"
 ```
 
-Вставьте (со своим адресом и портом):
-
-```
-safar.example.uz {
-	encode zstd gzip
-	header {
-		X-Content-Type-Options nosniff
-		Referrer-Policy no-referrer
-		-Server
-	}
-	reverse_proxy 127.0.0.1:3100
-}
-```
-
-Заголовок `X-Frame-Options` здесь не ставится намеренно: Telegram показывает приложение во встроенном окне.
-
-Перезапустите прокси. Касса при этом будет недоступна несколько секунд:
+Проверьте файл. Если проверка пишет ошибку, верните копию и остановитесь:
 
 ```powershell
-Restart-Service KassaProxy
+& "<папка Caddy>\caddy.exe" validate --config "<папка Caddy>\Caddyfile" --adapter caddyfile
 ```
 
-Если после перезапуска Касса не открывается, удалите файл `C:\kassa\config\sites\safar.caddy`, перезапустите `KassaProxy` ещё раз и пришлите разработчику конец файла журнала Caddy из `C:\kassa\logs`.
+Примените без остановки остальных сайтов:
+
+```powershell
+& "<папка Caddy>\caddy.exe" reload --config "<папка Caddy>\Caddyfile" --adapter caddyfile
+```
+
+Вернуть как было: скопировать `Caddyfile.before-safar.bak` поверх `Caddyfile` и повторить `reload`.
 
 ## 7. Служба Windows
 
