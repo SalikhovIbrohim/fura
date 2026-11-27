@@ -12,13 +12,21 @@
 |---|---|
 | Node.js 22.12 или новее | `node -v` |
 | Git | `git --version` |
-| PostgreSQL 16, служба работает | `Get-Service postgresql-x64-16` |
+| PostgreSQL 16 или новее, служба работает | `Get-Service *postgres*` |
 | Пароль пользователя `postgres` | тот, что задавали при установке PostgreSQL |
 | Бот в Telegram | создан в @BotFather, токен у вас |
 | Адрес для Safar | поддомен, например `safar.example.uz`, его DNS-запись указывает на внешний IP сервера |
 | Ваш Telegram ID | число, его показывает @userinfobot |
 
 Ниже везде вместо `safar.example.uz` подставляйте свой адрес.
+
+**Версия PostgreSQL.** В командах ниже стоит `16`. Если на сервере другая версия, подставьте её номер в путь к `psql.exe` и `pg_dump.exe` и в имя службы (`postgresql-x64-18` для версии 18). Узнать версию и путь:
+
+```powershell
+Get-CimInstance Win32_Service -Filter "Name LIKE '%postgres%'" | Select-Object Name, PathName | Format-List
+```
+
+Safar проверялся тестами на PostgreSQL 16.
 
 ## 1. Код и сборка
 
