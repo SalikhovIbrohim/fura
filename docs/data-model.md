@@ -169,7 +169,7 @@ erDiagram
 
 ### 5.1 Люди и доступ
 
-**`users`** (глобальная): `id`, `telegram_id` (`UNIQUE`, обязательный), `name`, `lang` (`ru`, `uz`).
+**`users`** (глобальная): `id`, `telegram_id` (`UNIQUE`, обязательный), `lang` (`ru`, `uz`). Только личность: имени здесь нет, оно своё в каждой компании (`memberships.name`).
 
 **`companies`**: `id`, `name`.
 
@@ -181,6 +181,7 @@ erDiagram
 |---|---|---|
 | `company_id` | bigint | внешний ключ на `companies` |
 | `user_id` | bigint | внешний ключ на `users` |
+| `name` | text | обязательное, непустое; имя человека в этой компании, другая компания его не видит и не меняет |
 | `role` | text | `admin`, `owner`, `driver`, `office` |
 | `is_active` | boolean | |
 | | | первичный ключ `(company_id, user_id)` |

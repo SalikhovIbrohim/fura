@@ -1,0 +1,299 @@
+/*
+ * The look of the app: Tailwind CSS 4 with its reset, and components in the style of shadcn/ui (src/components/ui), in
+ * black and white glass, with a light and a dark theme.
+ */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+:root {
+  /* What the bars of the phone and of Telegram take at the top and the bottom of the screen. */
+  --app-safe-top: calc(max(env(safe-area-inset-top, 0px), var(--tg-safe-top, 0px)) + var(--tg-content-top, 0px));
+  --app-safe-bottom: max(env(safe-area-inset-bottom, 0px), calc(var(--tg-safe-bottom, 0px) + var(--tg-content-bottom, 0px)));
+  /* Black and white glass on a grey gradient. The names are shadcn's. */
+  --radius: 1.375rem;
+  --background: #f7f8f9;
+  --background-image: radial-gradient(120% 55% at 50% -12%, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0) 62%),
+    linear-gradient(180deg, #f7f8f9, #e5e7eb);
+  --foreground: #0e0f12;
+  --card: rgba(255, 255, 255, 0.86);
+  --card-foreground: #0e0f12;
+  --card-edge: rgba(255, 255, 255, 1);
+  --card-highlight: rgba(255, 255, 255, 0.9);
+  --popover: rgba(248, 249, 250, 0.97);
+  --popover-foreground: #0e0f12;
+  --primary: #0e0f12;
+  --primary-foreground: #ffffff;
+  --primary-highlight: rgba(255, 255, 255, 0.22);
+  --secondary: rgba(14, 15, 18, 0.045);
+  --secondary-foreground: #0e0f12;
+  --muted: rgba(14, 15, 18, 0.045);
+  --muted-foreground: #6b6e76;
+  --faint-foreground: #a0a3aa;
+  --accent: rgba(14, 15, 18, 0.085);
+  --accent-foreground: #0e0f12;
+  --border: rgba(14, 15, 18, 0.075);
+  --input: rgba(14, 15, 18, 0.045);
+  /* The edge of a field: seen without being looked for (a little darker than the prototype's, so the field shows). */
+  --input-edge: rgba(14, 15, 18, 0.14);
+  --ring: #0e0f12;
+  /* What the colors mean: done is green, an error red, a warning amber. */
+  --success: #1e8a4c;
+  --success-bg: rgba(30, 138, 76, 0.09);
+  --destructive: #d0362c;
+  --destructive-bg: rgba(208, 54, 44, 0.08);
+  --warning: #b0650a;
+  --warning-bg: rgba(214, 138, 20, 0.12);
+  --shadow: 0 12px 30px rgba(20, 22, 30, 0.08);
+  --shadow-sm: 0 4px 14px rgba(20, 22, 30, 0.07);
+  /* The glass of the bars (the tab bar, the menu, the sheets) and the lens that marks the open tab. */
+  --bar: rgba(255, 255, 255, 0.84);
+  --bar-shadow: 0 12px 32px rgba(20, 22, 30, 0.14), 0 2px 6px rgba(20, 22, 30, 0.06);
+  --sheet: rgba(248, 249, 250, 0.95);
+  --scrim: rgba(14, 15, 18, 0.26);
+  --lens: linear-gradient(180deg, #ffffff, #f1f2f4);
+  --lens-highlight: #ffffff;
+  --lens-shadow: 0 3px 9px rgba(20, 22, 30, 0.13);
+  --fade: rgba(247, 248, 249, 0.94);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  color-scheme: light;
+}
+
+/* The dark theme: the class is set on <html> by theme.ts (the person's choice, or the system's). */
+.dark {
+  --background: #15171b;
+  --background-image: radial-gradient(100% 50% at 50% -12%, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 60%),
+    linear-gradient(135deg, #1d1f23 0%, #0e0f12 55%, #15171b 100%);
+  --foreground: #f2f3f5;
+  --card: rgba(255, 255, 255, 0.045);
+  --card-foreground: #f2f3f5;
+  --card-edge: rgba(255, 255, 255, 0.09);
+  --card-highlight: rgba(255, 255, 255, 0.12);
+  --popover: rgba(26, 28, 32, 0.97);
+  --popover-foreground: #f2f3f5;
+  --primary: #ffffff;
+  --primary-foreground: #0e0f12;
+  --primary-highlight: rgba(255, 255, 255, 0.5);
+  --secondary: rgba(255, 255, 255, 0.06);
+  --secondary-foreground: #f2f3f5;
+  --muted: rgba(255, 255, 255, 0.06);
+  --muted-foreground: #8e9198;
+  --faint-foreground: #5f6269;
+  --accent: rgba(255, 255, 255, 0.11);
+  --accent-foreground: #f2f3f5;
+  --border: rgba(255, 255, 255, 0.07);
+  --input: rgba(255, 255, 255, 0.06);
+  --input-edge: rgba(255, 255, 255, 0.1);
+  --ring: #ffffff;
+  --success: #45d483;
+  --success-bg: rgba(69, 212, 131, 0.12);
+  --destructive: #ff6a5f;
+  --destructive-bg: rgba(255, 106, 95, 0.12);
+  --warning: #f2a93b;
+  --warning-bg: rgba(242, 169, 59, 0.14);
+  --shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.3);
+  --bar: rgba(36, 38, 43, 0.86);
+  --bar-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  --sheet: rgba(26, 28, 32, 0.95);
+  --scrim: rgba(0, 0, 0, 0.5);
+  --lens: linear-gradient(180deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.08));
+  --lens-highlight: rgba(255, 255, 255, 0.22);
+  --lens-shadow: 0 3px 9px rgba(0, 0, 0, 0.35);
+  --fade: rgba(21, 23, 27, 0.94);
+  color-scheme: dark;
+}
+
+/* `dark:` in a class name follows the class, not the system: the person may choose. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint-foreground: var(--faint-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-bg: var(--destructive-bg);
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-input-edge: var(--input-edge);
+  --color-ring: var(--ring);
+  --color-sheet: var(--sheet);
+  --color-scrim: var(--scrim);
+  --shadow-card: var(--shadow);
+  --shadow-soft: var(--shadow-sm);
+  --shadow-bar: var(--bar-shadow);
+  /* 12, 16, 22 and 28 px: a chip, a field, a strip, a card. */
+  --radius-sm: calc(var(--radius) - 10px);
+  --radius-md: calc(var(--radius) - 6px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 6px);
+}
+
+/* The glass: a card (a form, a list, a total) and a bar (the tab bar, the menu, a sheet). */
+@utility glass-card {
+  background-color: var(--card);
+  box-shadow: inset 0 0 0 1px var(--card-edge), inset 0 1px 0 var(--card-highlight), var(--shadow);
+  backdrop-filter: blur(22px) saturate(1.4);
+}
+@utility glass-bar {
+  background-color: var(--bar);
+  box-shadow: var(--bar-shadow);
+  backdrop-filter: blur(26px) saturate(1.7);
+}
+@utility glass-sheet {
+  background-color: var(--sheet);
+  box-shadow: 0 -10px 40px rgba(10, 12, 16, 0.18), inset 0 1px 0 var(--card-highlight);
+  backdrop-filter: blur(30px) saturate(1.5);
+}
+
+/* How a sheet, a window and a notice come in. */
+@keyframes sheet-in {
+  from {
+    transform: translateY(105%);
+  }
+}
+@keyframes window-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -46%) scale(0.96);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.92);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 1ms !important;
+  }
+}
+
+@layer base {
+  /* Headings stay bold: the reset makes them look like plain text. */
+  h1,
+  h2,
+  h3 {
+    font-weight: 700;
+  }
+
+  /* The grey gradient under everything, kept in place while the page scrolls. */
+  html {
+    background-color: var(--background);
+  }
+  body {
+    min-height: 100dvh;
+    background-color: var(--background);
+    background-image: var(--background-image);
+    background-attachment: fixed;
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Whatever is reached with the keyboard shows it. Fields draw their own ring (and say outline-none). */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* The border a component draws when it says "border" and nothing else. */
+  *,
+  ::before,
+  ::after {
+    border-color: var(--border);
+  }
+}
+
+@layer components {
+  /* A phone: the page starts under the phone's bar (and, in Telegram full screen, under Telegram's buttons: telegram.ts
+     sets --tg-*), and ends above the tab bar. A computer gives its own paddings in the class names. */
+  .app-page {
+    padding-top: calc(var(--app-safe-top) + 12px);
+    padding-bottom: calc(var(--app-safe-bottom) + 104px);
+  }
+  /* Telegram full screen: the name of the page in the row of Telegram's buttons (once the page's own name has gone
+     up out of sight, see Shell.tsx), and under them a ground of the page's own color: nothing of the page shows
+     through the row of the buttons, and it fades out only at its lower edge. */
+  .tg-title,
+  .tg-fade {
+    display: none;
+  }
+  .tg-fullscreen .tg-title {
+    position: fixed;
+    top: var(--tg-safe-top, 0px);
+    left: 50%;
+    z-index: 25;
+    display: flex;
+    height: var(--tg-content-top, 0px);
+    max-width: calc(100% - 236px);
+    transform: translateX(-50%);
+    align-items: center;
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 650;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.18s;
+  }
+  .tg-fullscreen .tg-title[data-shown] {
+    opacity: 1;
+  }
+  .tg-fullscreen .tg-fade {
+    position: fixed;
+    inset: 0 0 auto 0;
+    z-index: 20;
+    display: block;
+    height: calc(var(--app-safe-top) + 16px);
+    background: linear-gradient(180deg, var(--background) 74%, transparent);
+    pointer-events: none;
+  }
+  @media (min-width: 960px) {
+    .tg-fullscreen .tg-title,
+    .tg-fullscreen .tg-fade {
+      display: none;
+    }
+  }
+  .tabbar-wrap {
+    padding-bottom: calc(var(--app-safe-bottom) + 8px);
+  }
+  /* The same ground under the tab bar: the page does not show through around the bar, and fades in above it. */
+  .tb-fade {
+    position: absolute;
+    inset: auto 0 0 0;
+    z-index: -1;
+    height: calc(var(--app-safe-bottom) + 100px);
+    background: linear-gradient(0deg, var(--background) 60%, transparent);
+    pointer-events: none;
+  }
+}

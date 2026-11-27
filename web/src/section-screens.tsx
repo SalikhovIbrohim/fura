@@ -1,0 +1,12 @@
+import type { ComponentType } from "react";
+import { Home } from "./screens/Home";
+import { People } from "./screens/People";
+import { Settings } from "./screens/Settings";
+import type { SectionKey } from "./sections";
+
+/** The screen of every section. A screen takes what it needs from `useSession`. */
+export const SECTION_SCREENS: Record<SectionKey, ComponentType> = {
+  home: Home,
+  people: People,
+  settings: Settings,
+};

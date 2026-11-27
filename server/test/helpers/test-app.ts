@@ -1,0 +1,157 @@
+import { randomBytes } from "node:crypto";
+import pg from "pg";
+import { addMember, createCompany, lockCompanyMembers, type Company, type Member, type Role } from "../../src/accounts.js";
+import { buildApp } from "../../src/app.js";
+import { withTransaction } from "../../src/db.js";
+import { migrate } from "../../src/migrate.js";
+
+const adminUrl = process.env.TEST_DATABASE_URL ?? "postgres://safar_test:safar_test@localhost:5432/postgres";
+
+/** The token of a bot that does not exist: tests sign Telegram's data with it the way Telegram would. */
+export const TEST_BOT_TOKEN = "7000000001:AAF-test-token-of-no-real-bot_0123456789";
+
+/** What the developer does with the admin commands, bound to this app's database. */
+export type TestAdmin = {
+  createCompany(name: string, appName?: string): Promise<Company>;
+  addMember(companyId: number, telegramId: string | number, name: string, role: Role): Promise<Member>;
+};
+
+export type TestApp = {
+  readonly baseUrl: string;
+  readonly admin: TestAdmin;
+  /** The throwaway database, for tests that need a connection of their own. */
+  readonly databaseUrl: string;
+  /** Runs SQL directly. Only for what the API cannot produce or show (storage-level properties). */
+  query<Row = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<Row[]>;
+  /** Moves the application's clock (sessions expire by it, Telegram's data is dated by it). */
+  setNow(date: Date): void;
+  close(): Promise<void>;
+};
+
+type StartOptions = {
+  /** Use this database instead of creating a fresh one (e.g. an unreachable one). */
+  databaseUrl?: string;
+  webDistDir?: string;
+  /** Run as a real server does (NODE_ENV=production): the cross-site session cookie, and no development sign-in. */
+  production?: boolean;
+  publicOrigin?: string;
+  trustProxy?: string | string[];
+  sessionDays?: number;
+  /** The token of the Telegram bot; TEST_BOT_TOKEN unless said. `null` leaves Telegram sign-in unconfigured. */
+  telegramBotToken?: string | null;
+  telegramBotUsername?: string;
+  /** Sign-in by a bare Telegram id: on unless said, it is how most tests sign in. Never on with `production`. */
+  devLogin?: boolean;
+  /** Gets the server's log lines, for tests that look at what is logged. */
+  logStream?: NodeJS.WritableStream;
+};
+
+/**
+ * Starts the real application on an ephemeral port against a real, throwaway PostgreSQL database.
+ * Tests talk to it over HTTP; seeding companies and first members goes through `admin`, the way the developer does it.
+ */
+export async function startTestApp(options: StartOptions = {}): Promise<TestApp> {
+  const blank = options.databaseUrl ? undefined : await createBlankDatabase();
+  const url = options.databaseUrl ?? blank!.url;
+
+  let clock: Date | undefined;
+  let app: Awaited<ReturnType<typeof buildApp>> | undefined;
+  const pool = new pg.Pool({ connectionString: url });
+  // An idle connection cut by the server must not crash the test run.
+  pool.on("error", () => {});
+
+  const stopAll = async () => {
+    await app?.close().catch(() => {});
+    await pool.end().catch(() => {});
+    await blank?.drop().catch(() => {});
+  };
+
+  let baseUrl = "";
+  try {
+    if (blank) await migrate(pool);
+    app = await buildApp({
+      databaseUrl: url,
+      webDistDir: options.webDistDir,
+      production: options.production,
+      publicOrigin: options.publicOrigin,
+      trustProxy: options.trustProxy,
+      sessionDays: options.sessionDays,
+      telegramBotToken: options.telegramBotToken === null ? undefined : (options.telegramBotToken ?? TEST_BOT_TOKEN),
+      telegramBotUsername: options.telegramBotUsername,
+      devLogin: options.devLogin ?? true,
+      logger: options.logStream ? { stream: options.logStream } : undefined,
+      now: () => clock ?? new Date(),
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Test server did not bind to a TCP port");
+    }
+    baseUrl = `http://127.0.0.1:${address.port}`;
+  } catch (error) {
+    // Setup failed half way: do not leave the throwaway database behind.
+    await stopAll();
+    throw error;
+  }
+
+  return {
+    baseUrl,
+    databaseUrl: url,
+    async query<Row>(sql: string, params?: unknown[]) {
+      return (await pool.query(sql, params)).rows as Row[];
+    },
+    admin: {
+      createCompany: (name, appName) => createCompany(pool, { name, appName }),
+      addMember: (companyId, telegramId, name, role) =>
+        withTransaction(pool, null, async (client) => {
+          await lockCompanyMembers(client, companyId);
+          return addMember(client, { companyId, telegramId: String(telegramId), name, role, createdBy: null });
+        }),
+    },
+    setNow(date) {
+      clock = date;
+    },
+    close: stopAll,
+  };
+}
+
+/**
+ * An empty throwaway database, for tests that start something of their own against it (the migrations, say).
+ * `drop` waits for stragglers, then removes it.
+ */
+export async function createBlankDatabase(options: { encoding?: string } = {}): Promise<{ url: string; drop(): Promise<void> }> {
+  const name = `safar_test_${randomBytes(6).toString("hex")}`;
+  // Another encoding needs the plain "C" locale to be allowed next to it.
+  await runAdmin(
+    options.encoding
+      ? `CREATE DATABASE ${name} ENCODING '${options.encoding}' TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C'`
+      : `CREATE DATABASE ${name}`,
+  );
+  const parsed = new URL(adminUrl);
+  parsed.pathname = `/${name}`;
+  return {
+    url: parsed.toString(),
+    async drop() {
+      // Our own connections may still be closing: try plainly first, force only as the last resort.
+      for (let attempt = 0; attempt < 20; attempt++) {
+        try {
+          await runAdmin(`DROP DATABASE ${name}`);
+          return;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      await runAdmin(`DROP DATABASE ${name} WITH (FORCE)`);
+    },
+  };
+}
+
+async function runAdmin(statement: string): Promise<void> {
+  const client = new pg.Client({ connectionString: adminUrl });
+  await client.connect();
+  try {
+    await client.query(statement);
+  } finally {
+    await client.end();
+  }
+}

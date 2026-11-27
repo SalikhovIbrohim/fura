@@ -1,0 +1,112 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export type Config = {
+  host: string;
+  port: number;
+  databaseUrl: string;
+  /** NODE_ENV is "production": the session cookie is `SameSite=None; Secure; Partitioned` (HTTPS only). */
+  production: boolean;
+  /**
+   * The origin browsers reach the app at, like "https://safar.example.com". Unset: every request's own Host (or
+   * X-Forwarded-Host and X-Forwarded-Proto from a trusted proxy) says it. State-changing requests from another
+   * origin are refused.
+   */
+  publicOrigin: string | undefined;
+  /** Folder with the built web app, or undefined when there is none. */
+  webDistDir: string | undefined;
+  /** How many days a session lives without use. */
+  sessionDays: number;
+  /** Reverse proxies whose X-Forwarded-For is believed; undefined when none is trusted. */
+  trustProxy: string[] | undefined;
+  /** The token of the Telegram bot. Unset: signing in through Telegram answers "not configured". */
+  telegramBotToken: string | undefined;
+  /** The bot's username without "@", for the Telegram Login Widget in a browser. */
+  telegramBotUsername: string | undefined;
+  /**
+   * Sign-in by a bare Telegram id, for local runs and tests: DEV_LOGIN=1 and NODE_ENV explicitly "development" or
+   * "test". A server that forgot to set NODE_ENV never has it.
+   */
+  devLogin: boolean;
+};
+
+// server/src/config.ts and server/dist/config.js both sit two levels below the repo root.
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const defaultWebDistDir = resolve(repoRoot, "web/dist");
+
+/**
+ * For local runs: reads the `.env` file at the repo root, when there is one. Variables that are already set win.
+ * A server keeps its settings outside the repository and passes them itself (`node --env-file=...`).
+ */
+export function loadLocalEnvFile(): void {
+  const file = resolve(repoRoot, ".env");
+  if (existsSync(file)) process.loadEnvFile(file);
+}
+
+/** Whether sign-in by a bare Telegram id may exist: asked for, in a run that says it is development or a test. */
+export function devLoginAllowed(env: { DEV_LOGIN?: string; NODE_ENV?: string }): boolean {
+  return env.DEV_LOGIN === "1" && (env.NODE_ENV === "development" || env.NODE_ENV === "test");
+}
+
+/** An origin as browsers write it in the Origin header ("https://host[:port]"), or null when the text is not one. */
+export function parseOrigin(text: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  return url.origin;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const databaseUrl = env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is required (see .env.example)");
+  }
+
+  const port = env.PORT ? Number(env.PORT) : 3000;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`PORT must be a valid port number, got "${env.PORT}"`);
+  }
+
+  const sessionDays = env.SESSION_DAYS ? Number(env.SESSION_DAYS) : 90;
+  if (!Number.isInteger(sessionDays) || sessionDays < 1 || sessionDays > 3650) {
+    throw new Error(`SESSION_DAYS must be a whole number of days, got "${env.SESSION_DAYS}"`);
+  }
+
+  const trustedProxies = (env.TRUST_PROXY ?? "")
+    .split(",")
+    .map((address) => address.trim())
+    .filter(Boolean);
+
+  const botUsername = env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, "") || undefined;
+  if (botUsername !== undefined && !/^[A-Za-z0-9_]{3,64}$/.test(botUsername)) {
+    throw new Error(`TELEGRAM_BOT_USERNAME must be the username of the bot, like safar_fleet_bot, got "${env.TELEGRAM_BOT_USERNAME}"`);
+  }
+
+  const production = env.NODE_ENV === "production";
+  const publicOriginText = env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || undefined;
+  const publicOrigin = publicOriginText === undefined ? undefined : (parseOrigin(publicOriginText) ?? "");
+  // Only the origin itself: a path, a query or a login in it is a mistake, not something to drop quietly.
+  if (publicOrigin !== undefined && publicOrigin !== publicOriginText?.toLowerCase()) {
+    throw new Error(`PUBLIC_ORIGIN must be the address of the app without a path, like https://safar.example.com, got "${env.PUBLIC_ORIGIN}"`);
+  }
+  const webDistDir = env.WEB_DIST_DIR ? resolve(env.WEB_DIST_DIR) : defaultWebDistDir;
+
+  return {
+    host: env.HOST ?? "127.0.0.1",
+    port,
+    databaseUrl,
+    production,
+    publicOrigin,
+    webDistDir: existsSync(webDistDir) ? webDistDir : undefined,
+    sessionDays,
+    trustProxy: trustedProxies.length > 0 ? trustedProxies : undefined,
+    telegramBotToken: env.TELEGRAM_BOT_TOKEN?.trim() || undefined,
+    telegramBotUsername: botUsername,
+    devLogin: devLoginAllowed(env),
+  };
+}

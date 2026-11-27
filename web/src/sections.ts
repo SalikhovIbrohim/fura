@@ -1,0 +1,41 @@
+import { ROLES, type Role } from "./api";
+import type { IconName } from "@/components/icons";
+import type { TextKey } from "./i18n";
+
+type SectionInfo = {
+  /** What the menu calls it. */
+  label: TextKey;
+  icon: IconName;
+  /** Who has it. */
+  roles: readonly Role[];
+};
+
+/**
+ * The places of the app, in the order of the menu: one list for everybody, and the role says who sees which. A new
+ * section is added here (settings stays last) and given its screen in section-screens.tsx, which does not compile
+ * until it has one.
+ */
+export const SECTIONS = {
+  home: { label: "section.home", icon: "home", roles: ROLES },
+  people: { label: "section.people", icon: "people", roles: ["admin"] },
+  settings: { label: "section.settings", icon: "settings", roles: ROLES },
+} as const satisfies Record<string, SectionInfo>;
+
+export type SectionKey = keyof typeof SECTIONS;
+
+const ORDER = Object.keys(SECTIONS) as SectionKey[];
+
+/** The sections of a role, in the order of the menu. */
+export const sectionsOf = (role: Role): SectionKey[] => ORDER.filter((key) => (SECTIONS[key].roles as readonly Role[]).includes(role));
+
+/** How many sections the bottom bar of a phone holds besides the settings. */
+export const TAB_SLOTS = 4;
+
+/**
+ * The buttons of the bottom bar of a phone: the first sections of the person, as many as fit, and the settings last.
+ * The sections that did not fit open from the settings.
+ */
+export function tabsOf(sections: readonly SectionKey[]): SectionKey[] {
+  const others = sections.filter((key) => key !== "settings").slice(0, TAB_SLOTS);
+  return sections.includes("settings") ? [...others, "settings"] : others;
+}

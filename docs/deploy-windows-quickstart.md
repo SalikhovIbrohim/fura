@@ -1,0 +1,275 @@
+# Быстрый запуск Safar на Windows-сервере рядом с Кассой
+
+Короткий путь для первого запуска: Safar ставится на тот же сервер, где уже работает Касса, с отдельной базой в том же PostgreSQL 16 и отдельным адресом. Полные скрипты установки, обновления и резервных копий будут в задаче 20; здесь всё делается руками, шаг за шагом.
+
+Все команды выполняются в **PowerShell от имени администратора**.
+
+> **Что не проверено.** Эти шаги составлены по скриптам Кассы и по коду Safar и ни разу не выполнялись на вашем сервере. Если шаг выдаёт ошибку, остановитесь и пришлите её текст разработчику: следующий шаг делать не нужно.
+
+## Что должно быть заранее
+
+| Что | Как проверить |
+|---|---|
+| Node.js 22.12 или новее | `node -v` |
+| Git | `git --version` |
+| PostgreSQL 16, служба работает | `Get-Service postgresql-x64-16` |
+| Пароль пользователя `postgres` | тот, что задавали при установке PostgreSQL |
+| Бот в Telegram | создан в @BotFather, токен у вас |
+| Адрес для Safar | поддомен, например `safar.example.uz`, его DNS-запись указывает на внешний IP сервера |
+| Ваш Telegram ID | число, его показывает @userinfobot |
+
+Ниже везде вместо `safar.example.uz` подставляйте свой адрес.
+
+## 1. Код и сборка
+
+```powershell
+git clone https://github.com/SalikhovIbrohim/fura.git C:\safar\app
+```
+
+```powershell
+cd C:\safar\app
+```
+
+```powershell
+npm ci
+```
+
+```powershell
+npm run build
+```
+
+Сборка занимает несколько минут. В конце не должно быть слова `error`.
+
+## 2. База данных
+
+Откройте консоль PostgreSQL (спросит пароль пользователя `postgres`):
+
+```powershell
+& "C:\Program Files\PostgreSQL\16\bin\psql.exe" -U postgres
+```
+
+Внутри неё выполните две команды. Пароль придумайте свой, **только из латинских букв и цифр**: он попадёт в адрес подключения, а знаки вроде `@` или `#` его ломают.
+
+```sql
+CREATE ROLE safar LOGIN PASSWORD 'ВашПароль123';
+```
+
+```sql
+CREATE DATABASE safar OWNER safar ENCODING 'UTF8' TEMPLATE template0;
+```
+
+Выход из консоли: `\q`.
+
+База Кассы при этом не затрагивается: у Safar своя база и свой пользователь.
+
+## 3. Файл настроек
+
+```powershell
+New-Item -ItemType Directory -Force C:\safar\config, C:\safar\logs, C:\safar\service
+```
+
+```powershell
+notepad C:\safar\config\safar.env
+```
+
+Вставьте текст ниже и замените четыре значения: пароль базы, токен бота, имя бота и адрес.
+
+```
+DATABASE_URL=postgres://safar:ВашПароль123@127.0.0.1:5432/safar
+PORT=3100
+HOST=127.0.0.1
+NODE_ENV=production
+TRUST_PROXY=127.0.0.1
+PUBLIC_ORIGIN=https://safar.example.uz
+TELEGRAM_BOT_TOKEN=токен-из-BotFather
+TELEGRAM_BOT_USERNAME=имя_бота_без_собаки
+```
+
+Порт `3100` выбран, чтобы не совпасть с Кассой (у неё `3000`). Если `3100` занят, возьмите другой и используйте его же в шагах 6 и 7.
+
+Токен бота это секрет. Он хранится только в этом файле: не отправляйте его в чат и не добавляйте в репозиторий.
+
+## 4. Проверочный запуск
+
+```powershell
+cd C:\safar\app
+```
+
+```powershell
+node --env-file=C:\safar\config\safar.env server\dist\main.js
+```
+
+Сервер сам создаст таблицы и останется работать в этом окне. Откройте **второе** окно PowerShell и проверьте:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:3100/api/health
+```
+
+Ожидаемый ответ: `status: ok`, `database: up`. После проверки вернитесь в первое окно и остановите сервер клавишами `Ctrl+C`.
+
+## 5. Компания и первый админ
+
+```powershell
+node --env-file=C:\safar\config\safar.env server\dist\admin\cli.js create-company --name "Название фирмы" --app-name "Safar"
+```
+
+Команда напечатает номер компании (для первой это `1`). Затем добавьте себя, подставив свой Telegram ID:
+
+```powershell
+node --env-file=C:\safar\config\safar.env server\dist\admin\cli.js add-member --company 1 --telegram-id 123456789 --name "Ваше имя" --role admin
+```
+
+Владельца и водителей потом добавите сами в приложении, в разделе «Люди».
+
+## 6. Адрес и HTTPS
+
+Касса уже держит на этом сервере Caddy (служба `KassaProxy`), который принимает порты 80 и 443 и сам выпускает сертификаты. Safar добавляется к нему одним файлом.
+
+Сначала проверьте, что Caddy Кассы умеет читать сайты других приложений:
+
+```powershell
+Select-String -Path C:\kassa\config\Caddyfile -Pattern "import sites"
+```
+
+Если команда ничего не нашла или файла нет, остановитесь и напишите разработчику: значит, Касса опубликована другим способом, и этот шаг нужно делать иначе.
+
+Если строка нашлась:
+
+```powershell
+New-Item -ItemType Directory -Force C:\kassa\config\sites
+```
+
+```powershell
+notepad C:\kassa\config\sites\safar.caddy
+```
+
+Вставьте (со своим адресом и портом):
+
+```
+safar.example.uz {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	reverse_proxy 127.0.0.1:3100
+}
+```
+
+Заголовок `X-Frame-Options` здесь не ставится намеренно: Telegram показывает приложение во встроенном окне.
+
+Перезапустите прокси. Касса при этом будет недоступна несколько секунд:
+
+```powershell
+Restart-Service KassaProxy
+```
+
+Если после перезапуска Касса не открывается, удалите файл `C:\kassa\config\sites\safar.caddy`, перезапустите `KassaProxy` ещё раз и пришлите разработчику конец файла журнала Caddy из `C:\kassa\logs`.
+
+## 7. Служба Windows
+
+Чтобы Safar работал без открытого окна и поднимался после перезагрузки, он ставится службой через WinSW, тем же способом, что и Касса.
+
+```powershell
+Copy-Item C:\kassa\tools\WinSW-x64.exe C:\safar\service\SafarApp.exe
+```
+
+```powershell
+notepad C:\safar\service\SafarApp.xml
+```
+
+Вставьте:
+
+```xml
+<service>
+  <id>SafarApp</id>
+  <name>SafarApp</name>
+  <description>Safar: the application server (Node.js).</description>
+  <executable>C:\Program Files\nodejs\node.exe</executable>
+  <arguments>--env-file="C:\safar\config\safar.env" server/dist/main.js</arguments>
+  <workingdirectory>C:\safar\app</workingdirectory>
+  <depend>postgresql-x64-16</depend>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <logpath>C:\safar\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>
+```
+
+```powershell
+C:\safar\service\SafarApp.exe install
+```
+
+```powershell
+Start-Service SafarApp
+```
+
+Проверка с самого сервера и снаружи:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:3100/api/health
+```
+
+```powershell
+Invoke-RestMethod https://safar.example.uz/api/health
+```
+
+Первый запрос по HTTPS может занять до минуты: Caddy выпускает сертификат.
+
+## 8. Привязка к боту
+
+В @BotFather:
+
+1. `/setdomain`, выберите бота, отправьте `safar.example.uz`. Это нужно для входа через Telegram в обычном браузере.
+2. `/setmenubutton`, выберите бота, отправьте адрес `https://safar.example.uz` и подпись кнопки, например `Safar`. В чате с ботом появится кнопка, которая открывает приложение.
+
+## 9. Проверка
+
+1. Откройте чат с ботом в Telegram на телефоне и нажмите кнопку меню.
+2. Приложение должно открыться и показать главную страницу с вашим именем и ролью «Администратор».
+3. В разделе «Люди» добавьте владельца по его Telegram ID.
+4. В «Настройках» переключите язык на узбекский и обратно.
+
+Если вместо главной страницы появился экран «нет доступа», значит Telegram ID в шаге 5 введён не тот: экран показывает ваш настоящий ID, добавьте его командой из шага 5.
+
+## Обновление до новой версии
+
+```powershell
+cd C:\safar\app
+```
+
+```powershell
+Stop-Service SafarApp
+```
+
+```powershell
+git pull
+```
+
+```powershell
+npm ci
+```
+
+```powershell
+npm run build
+```
+
+```powershell
+Start-Service SafarApp
+```
+
+## Что этот быстрый путь не делает
+
+- Нет резервных копий базы Safar. До задачи 20 делайте копию вручную перед каждым обновлением: `& "C:\Program Files\PostgreSQL\16\bin\pg_dump.exe" -U postgres -Fc -f C:\safar\safar.dump safar`.
+- Служба работает под системной учётной записью, а не под отдельной с урезанными правами, как у Кассы.
+- Нет автоматического обновления и возврата к прежней версии при сбое.
+
+Всё это входит в задачу 20.
