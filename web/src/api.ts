@@ -16,6 +16,24 @@ export type Config = { botUsername: string | null; devLogin: boolean };
 /** `telegramId` is a string: a Telegram id may be larger than a JavaScript number holds exactly. */
 export type Member = { userId: number; telegramId: string; name: string; role: Role; isActive: boolean };
 
+export type InviteStatus = "pending" | "used" | "revoked" | "expired";
+
+/**
+ * An invite: a personal one-time link that lets a person into the company under this name and role. The links (the
+ * one that opens the app inside Telegram, the one for a browser) are there only while it is pending, and either is
+ * null when the server does not know the bot or its own address.
+ */
+export type Invite = {
+  id: number;
+  name: string;
+  role: Role;
+  status: InviteStatus;
+  createdAt: string;
+  expiresAt: string;
+  telegramLink: string | null;
+  webLink: string | null;
+};
+
 /** What the Telegram Login Widget hands to the page; sent to the server as it is, the server checks `hash`. */
 export type TelegramWidgetUser = {
   id: number;
@@ -56,6 +74,10 @@ const ERROR_TEXT = {
   not_found: "error.not_found",
   already_member: "error.already_member",
   last_admin: "error.last_admin",
+  invite_invalid: "error.invite_invalid",
+  invite_expired: "error.invite_expired",
+  invite_revoked: "error.invite_revoked",
+  invite_used: "error.invite_used",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -63,6 +85,17 @@ const ERROR_TEXT = {
 export function errorTextKey(error: unknown): TextKey {
   const code = error instanceof ApiError ? error.code : typeof error === "string" ? error : "";
   return Object.hasOwn(ERROR_TEXT, code) ? ERROR_TEXT[code as keyof typeof ERROR_TEXT] : "error.unknown";
+}
+
+const INVITE_ERRORS = ["invite_invalid", "invite_expired", "invite_revoked", "invite_used"] as const;
+
+/**
+ * For a sign-in that failed: the text of what is wrong with the invite link the person came by, or null when the
+ * failure is about something else. Such a person is not at fault and nothing is broken: they need a new link.
+ */
+export function inviteErrorKey(error: unknown): TextKey | null {
+  const code = INVITE_ERRORS.find((item) => isApiError(error, item));
+  return code === undefined ? null : ERROR_TEXT[code];
 }
 
 export const isApiError = (error: unknown, code: string): boolean => error instanceof ApiError && error.code === code;
@@ -90,9 +123,17 @@ export const fetchConfig = () => request<Config>("GET", "/api/config");
 export const fetchMe = () => request<Me>("GET", "/api/me");
 export const saveLang = (lang: Lang) => request<Me>("PATCH", "/api/me", { lang });
 
-export const signInWithTelegram = (initData: string) => request<Me>("POST", "/api/auth/telegram", { initData });
-export const signInWithWidget = (user: TelegramWidgetUser) => request<Me>("POST", "/api/auth/telegram-widget", user);
-export const signInDev = (telegramId: number) => request<Me>("POST", "/api/auth/dev", { telegramId });
+/** The body of a sign-in, with the code of the invite link the person came by, when there is one. */
+export function withInvite<Body extends object>(body: Body, invite: string | null): Body & { invite?: string } {
+  return invite === null ? body : { ...body, invite };
+}
+
+export const signInWithTelegram = (initData: string, invite: string | null = null) =>
+  request<Me>("POST", "/api/auth/telegram", withInvite({ initData }, invite));
+export const signInWithWidget = (user: TelegramWidgetUser, invite: string | null = null) =>
+  request<Me>("POST", "/api/auth/telegram-widget", withInvite(user, invite));
+export const signInDev = (telegramId: number, invite: string | null = null) =>
+  request<Me>("POST", "/api/auth/dev", withInvite({ telegramId }, invite));
 export const signOut = () => request<void>("POST", "/api/auth/logout");
 
 export const fetchMembers = () => request<{ members: Member[] }>("GET", "/api/members").then((answer) => answer.members);
@@ -100,3 +141,8 @@ export const addMember = (input: { telegramId: string; name: string; role: Role 
   request<{ member: Member }>("POST", "/api/members", input).then((answer) => answer.member);
 export const changeMember = (userId: number, change: { name?: string; role?: Role; isActive?: boolean }) =>
   request<{ member: Member }>("PATCH", `/api/members/${userId}`, change).then((answer) => answer.member);
+
+export const fetchInvites = () => request<{ invites: Invite[] }>("GET", "/api/invites").then((answer) => answer.invites);
+export const createInvite = (input: { name: string; role: Role }) =>
+  request<{ invite: Invite }>("POST", "/api/invites", input).then((answer) => answer.invite);
+export const revokeInvite = (id: number) => request<{ invite: Invite }>("POST", `/api/invites/${id}/revoke`).then((answer) => answer.invite);

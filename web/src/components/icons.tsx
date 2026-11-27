@@ -9,6 +9,8 @@ const ICONS = {
   plus: "M12 5v14M5 12h14",
   edit: "M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4",
   copy: "M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  send: "M21 3 10 14M21 3l-6.5 18-4.5-7-7-4.5L21 3z",
+  x: "M6 6l12 12M18 6 6 18",
 } as const;
 
 export type IconName = keyof typeof ICONS;

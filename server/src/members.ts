@@ -42,8 +42,8 @@ const USER_PARAMS = {
 } as const;
 
 /** The members of the signed-in admin's company. Every query here is bound to that company and to no other. */
-export async function registerMembers(app: FastifyInstance, options: { pool: pg.Pool }) {
-  const { pool } = options;
+export async function registerMembers(app: FastifyInstance, options: { pool: pg.Pool; now: () => Date }) {
+  const { pool, now } = options;
   const adminOnly = { onRequest: [app.authenticate, app.requireAdmin] };
 
   /**
@@ -108,6 +108,8 @@ export async function registerMembers(app: FastifyInstance, options: { pool: pg.
           name: memberName,
           role: request.body.role,
           isActive: request.body.isActive,
+          actor: auth.user.id,
+          at: now(),
         }),
       );
       if (reply.sent) return reply;

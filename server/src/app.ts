@@ -1,12 +1,13 @@
 import { extname, relative, sep } from "node:path";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import { registerAuth } from "./auth.js";
 import { parseOrigin } from "./config.js";
 import { registerCurrencies } from "./currencies.js";
 import { createDatabase } from "./db.js";
+import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
-import { isApiPath, pathnameOf } from "./paths.js";
+import { isApiPath, pathnameOf, withoutInviteCode } from "./paths.js";
 
 export type AppOptions = {
   databaseUrl: string;
@@ -70,6 +71,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const loggerOptions = {
     // Belt and braces: the default request log has no headers or bodies, and none must ever get in.
     redact: ["req.headers.cookie", "req.headers.authorization", 'res.headers["set-cookie"]'],
+    serializers: {
+      // What Fastify logs of a request by default, except that the code of an invite link ("/?invite=...", a
+      // secret that lets its bearer in) never reaches the log.
+      req(request: FastifyRequest) {
+        return {
+          method: request.method,
+          url: withoutInviteCode(request.url),
+          host: request.host,
+          remoteAddress: request.ip,
+          remotePort: request.socket?.remotePort,
+        };
+      },
+    },
   };
   const app = Fastify({
     logger:
@@ -88,6 +102,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const devLogin = (options.devLogin ?? false) && !production;
   const publicOrigin = options.publicOrigin === undefined ? undefined : parseOrigin(options.publicOrigin);
   if (publicOrigin === null) throw new Error(`publicOrigin must be an http(s) origin, got "${options.publicOrigin}"`);
+
+  /** The origin the app is reached at: the configured one, or what this request (or a trusted proxy) says. */
+  const ownOrigin = (request: FastifyRequest) => publicOrigin ?? parseOrigin(`${request.protocol}://${request.host}`);
 
   // JSON as Fastify reads it, except that nothing at all is no body, not an error: a client that sends
   // "Content-Type: application/json" with an empty POST (sign-out) has asked for nothing wrong.
@@ -123,7 +140,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (!STATE_CHANGING_METHODS.has(request.method) || !isApiPath(pathnameOf(request.url))) return;
     const origin = request.headers.origin;
     if (origin === undefined) return;
-    const own = publicOrigin ?? parseOrigin(`${request.protocol}://${request.host}`);
+    const own = ownOrigin(request);
     if (own === null || parseOrigin(origin) !== own) {
       return reply.code(403).send({ error: "forbidden" });
     }
@@ -144,7 +161,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     telegramBotToken: options.telegramBotToken,
     devLogin,
   });
-  await registerMembers(app, { pool: database.pool });
+  await registerMembers(app, { pool: database.pool, now });
+  await registerInvites(app, { pool: database.pool, now, botUsername: options.telegramBotUsername, ownOrigin });
   await registerCurrencies(app, { pool: database.pool });
 
   // What the sign-in screen needs before anyone is signed in. Public.

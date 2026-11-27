@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { errorTextKey, fetchConfig, fetchMe, isApiError, signInDev, signInWithTelegram, signInWithWidget, type Config, type Me, type TelegramWidgetUser } from "@/api";
+import { errorTextKey, fetchConfig, fetchMe, inviteErrorKey, isApiError, signInDev, signInWithTelegram, signInWithWidget, type Config, type Me, type TelegramWidgetUser } from "@/api";
 import { alertVariants } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { Lang, TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
+import { signInWithInvite } from "@/invite-code";
 import { telegramLaunchData } from "@/telegram";
 import { launchUser, parseTelegramId } from "@/telegram-id";
 
@@ -13,13 +14,17 @@ type Props = {
   /** Inside Telegram: sign in at once, without a press. Not after the person has signed out themselves. */
   auto: boolean;
   onSignedIn: (me: Me) => void;
-  /** The Telegram account is not a member: its id, when it is known. */
-  onNoAccess: (telegramId: string | null) => void;
+  /**
+   * The Telegram account is not a member: its id, when it is known, and, when the person came by an invite link that
+   * did not let them in, the text of what is wrong with the link.
+   */
+  onNoAccess: (telegramId: string | null, inviteProblem: TextKey | null) => void;
 };
 
 /**
  * The sign-in, by Telegram only. Inside Telegram the launch data signs the person in by itself. In a browser the
- * Telegram Login Widget does, and on a developer's machine (the server says so) a form with a Telegram id.
+ * Telegram Login Widget does, and on a developer's machine (the server says so) a form with a Telegram id. Whichever
+ * way, the code of the invite link the person came by goes along (see `pendingInvite`).
  */
 export function SignIn({ auto, onSignedIn, onNoAccess }: Props) {
   const t = useT();
@@ -36,7 +41,8 @@ export function SignIn({ auto, onSignedIn, onNoAccess }: Props) {
       try {
         onSignedIn(await work());
       } catch (caught) {
-        if (isApiError(caught, "no_access")) onNoAccess(telegramId);
+        const inviteProblem = inviteErrorKey(caught);
+        if (isApiError(caught, "no_access") || inviteProblem !== null) onNoAccess(telegramId, inviteProblem);
         else setError(errorTextKey(caught));
         setBusy(false);
       }
@@ -48,7 +54,7 @@ export function SignIn({ auto, onSignedIn, onNoAccess }: Props) {
     if (launch === null) return;
     void attempt(async () => {
       try {
-        return await signInWithTelegram(launch);
+        return await signInWithInvite((invite) => signInWithTelegram(launch, invite));
       } catch (caught) {
         // Launch data older than a day (the app was left open): an earlier sign-in on this phone may still stand.
         if (!isApiError(caught, "expired")) throw caught;
@@ -126,7 +132,7 @@ export function SignIn({ auto, onSignedIn, onNoAccess }: Props) {
         <>
           {config.botUsername ? (
             <div className="grid gap-2">
-              <TelegramLoginWidget botUsername={config.botUsername} onAuth={(user) => void attempt(() => signInWithWidget(user), String(user.id))} />
+              <TelegramLoginWidget botUsername={config.botUsername} onAuth={(user) => void attempt(() => signInWithInvite((invite) => signInWithWidget(user, invite)), String(user.id))} />
               <p className="text-sm text-muted-foreground">{t("signIn.widgetHint")}</p>
             </div>
           ) : (
@@ -138,7 +144,7 @@ export function SignIn({ auto, onSignedIn, onNoAccess }: Props) {
             </p>
           )}
           {failure}
-          {config.devLogin && <DevSignIn busy={busy} onSubmit={(id) => void attempt(() => signInDev(Number(id)), id)} />}
+          {config.devLogin && <DevSignIn busy={busy} onSubmit={(id) => void attempt(() => signInWithInvite((invite) => signInDev(Number(id), invite)), id)} />}
         </>
       )}
     </>

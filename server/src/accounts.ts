@@ -128,10 +128,22 @@ export async function addMember(
  * Refuses a change that would leave the company without an active admin. Taking access away ends the member's
  * sessions in the same transaction, and so does giving it back: a sign-in that raced with the deactivation must not
  * come alive again. A new role needs no such thing, because it is read on every request.
+ *
+ * An admin who stops being one (access taken away, or another role) loses the invites they handed out that nobody has
+ * used yet: they are revoked here, in the same transaction, at `at` and in the name of `actor` (the member of this
+ * company who makes the change; null is the system). Otherwise a link kept in a pocket would let them back in.
  */
 export async function updateMember(
   client: pg.PoolClient,
-  input: { companyId: string | number; userId: string | number; name?: string; role?: Role; isActive?: boolean },
+  input: {
+    companyId: string | number;
+    userId: string | number;
+    name?: string;
+    role?: Role;
+    isActive?: boolean;
+    actor: string | number | null;
+    at: Date;
+  },
 ): Promise<Member> {
   const current = await findMember(client, input.companyId, input.userId);
   if (!current) throw new AccountError("member_not_found");
@@ -157,6 +169,13 @@ export async function updateMember(
       role,
       isActive,
     ]);
+  }
+  if (wasAdmin && !staysAdmin) {
+    await client.query(
+      `UPDATE invites SET revoked_at = $3, revoked_by = $4
+        WHERE company_id = $1 AND created_by = $2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $3`,
+      [input.companyId, input.userId, input.at, input.actor],
+    );
   }
   if (!isActive || !current.is_active) {
     await client.query("DELETE FROM sessions WHERE company_id = $1 AND user_id = $2", [input.companyId, input.userId]);

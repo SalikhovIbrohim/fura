@@ -9,8 +9,11 @@ import {
   isRole,
   listMembers,
   lockCompanyMembers,
+  type Role,
 } from "../accounts.js";
+import { botUsernameOf, publicOriginOf } from "../config.js";
 import { withTransaction } from "../db.js";
+import { createInvite, inviteLinks } from "../invites.js";
 import { migrate } from "../migrate.js";
 import { parseTelegramId } from "../telegram-auth.js";
 
@@ -26,8 +29,13 @@ Commands:
                                       a company with its settings and currencies; prints its id.
                                       One installation normally has one company
   add-member     --company <id> --telegram-id <id> --name <name> --role <${ROLES.join("|")}>
-                                      let a Telegram account into the company. The first admin is added
-                                      this way; after that the admin adds people in the app
+                                      let a Telegram account into the company by its numeric id.
+                                      The app and create-invite do the same without an id
+  create-invite  --company <id> --name <name> --role <${ROLES.join("|")}>
+                                      a personal one-time link that lets a person into the company without
+                                      anybody typing a Telegram id (the first admin too). Prints the link
+                                      for Telegram (needs TELEGRAM_BOT_USERNAME) and the one for a browser
+                                      (needs PUBLIC_ORIGIN); the link is good for 7 days
   list-members   --company <id>
 
 The database is DATABASE_URL (see .env.example).`;
@@ -49,8 +57,25 @@ function companyOption(value: string | undefined): string {
   return id;
 }
 
-/** Runs one admin command against the database of `pool`. `print` gets the lines a person reads. */
-export async function runAdminCommand(pool: pg.Pool, argv: string[], print: (line: string) => void): Promise<void> {
+function roleOption(value: string | undefined): Role {
+  const role = required(value, "--role");
+  if (!isRole(role)) throw new AdminError(`--role must be one of ${ROLES.join(", ")}, got "${role}"`);
+  return role;
+}
+
+/** The settings the invite links are made of, as the server reads them. */
+export type AdminEnv = { TELEGRAM_BOT_USERNAME?: string; PUBLIC_ORIGIN?: string };
+
+/**
+ * Runs one admin command against the database of `pool`. `print` gets the lines a person reads; `env` is where the
+ * settings come from (the same variables the server has).
+ */
+export async function runAdminCommand(
+  pool: pg.Pool,
+  argv: string[],
+  print: (line: string) => void,
+  env: AdminEnv = process.env,
+): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -82,8 +107,7 @@ export async function runAdminCommand(pool: pg.Pool, argv: string[], print: (lin
       const telegramId = parseTelegramId(required(values["telegram-id"], "--telegram-id"));
       if (telegramId === null) throw new AdminError(`--telegram-id must be the number of a Telegram account, got "${values["telegram-id"]}"`);
       const name = nameOption(values.name, "--name");
-      const role = required(values.role, "--role");
-      if (!isRole(role)) throw new AdminError(`--role must be one of ${ROLES.join(", ")}, got "${role}"`);
+      const role = roleOption(values.role);
       try {
         // No signed-in user at the command line: the history shows the system.
         const member = await withTransaction(pool, null, async (client) => {
@@ -98,6 +122,30 @@ export async function runAdminCommand(pool: pg.Pool, argv: string[], print: (lin
         }
         throw error;
       }
+      break;
+    }
+    case "create-invite": {
+      const companyId = companyOption(values.company);
+      const name = nameOption(values.name, "--name");
+      const role = roleOption(values.role);
+      let settings: { botUsername: string | undefined; origin: string | undefined };
+      try {
+        settings = { botUsername: botUsernameOf(env), origin: publicOriginOf(env) };
+      } catch (error) {
+        throw new AdminError((error as Error).message);
+      }
+      // The link is all there is to an invite: without either address there would be nothing to hand over.
+      if (!settings.botUsername && !settings.origin) {
+        throw new AdminError("Set TELEGRAM_BOT_USERNAME or PUBLIC_ORIGIN (see .env.example): an invite link is made of them");
+      }
+      const company = await pool.query("SELECT 1 FROM companies WHERE id = $1", [companyId]);
+      if (company.rowCount !== 1) throw new AdminError(`There is no company ${companyId}`);
+      // No signed-in user at the command line: the history shows the system.
+      const invite = await withTransaction(pool, null, (client) => createInvite(client, { companyId, name, role, createdBy: null, at: new Date() }));
+      const links = inviteLinks(invite.code, settings);
+      print(`Invite ${invite.id} created: ${invite.name}, ${invite.role}, good until ${invite.expires_at.toISOString().slice(0, 10)}, for one person`);
+      print(`Telegram: ${links.telegramLink ?? "(TELEGRAM_BOT_USERNAME is not set)"}`);
+      print(`Browser:  ${links.webLink ?? "(PUBLIC_ORIGIN is not set)"}`);
       break;
     }
     case "list-members": {

@@ -2,8 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { LANGS, type Lang, type Role } from "./accounts.js";
+import { LANGS, lockCompanyMembers, type Lang, type Role } from "./accounts.js";
 import { withTransaction } from "./db.js";
+import { acceptInvite, findInviteByCode, inviteStatus, lockInvite, type InviteRow } from "./invites.js";
 import { checkInitData, checkWidgetData, parseTelegramId, type TelegramCheck } from "./telegram-auth.js";
 
 export const SESSION_COOKIE = "safar_session";
@@ -61,6 +62,9 @@ function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+/** Why a sign-in ends without a session. */
+type SignInRefusal = "no_access" | "invite_invalid" | "invite_expired" | "invite_revoked" | "invite_used";
+
 type SessionRow = {
   session_id: string;
   last_seen_at: Date;
@@ -73,11 +77,14 @@ type SessionRow = {
   role: Role;
 };
 
+/** The code of an invite link, when the person came by one. Whether it is any good is the sign-in's to say. */
+const invite = { type: "string", maxLength: 128 } as const;
+
 const INIT_DATA_BODY = {
   type: "object",
   required: ["initData"],
   additionalProperties: false,
-  properties: { initData: { type: "string", minLength: 1, maxLength: 8192 } },
+  properties: { initData: { type: "string", minLength: 1, maxLength: 8192 }, invite },
 } as const;
 
 const scalar = { anyOf: [{ type: "string", maxLength: 2048 }, { type: "number" }, { type: "boolean" }] } as const;
@@ -85,9 +92,11 @@ const scalar = { anyOf: [{ type: "string", maxLength: 2048 }, { type: "number" }
 const WIDGET_BODY = {
   type: "object",
   required: ["id", "auth_date", "hash"],
-  maxProperties: 20,
+  maxProperties: 21,
   additionalProperties: scalar,
   properties: {
+    // Ours, not Telegram's: taken out before the signature is checked.
+    invite,
     id: { anyOf: [{ type: "integer" }, { type: "string", maxLength: 32 }] },
     auth_date: { anyOf: [{ type: "integer" }, { type: "string", maxLength: 16 }] },
     hash: { type: "string", maxLength: 128 },
@@ -98,7 +107,7 @@ const DEV_BODY = {
   type: "object",
   required: ["telegramId"],
   additionalProperties: false,
-  properties: { telegramId: { anyOf: [{ type: "integer" }, { type: "string", maxLength: 32 }] } },
+  properties: { telegramId: { anyOf: [{ type: "integer" }, { type: "string", maxLength: 32 }] }, invite },
 } as const;
 
 const LANG_BODY = {
@@ -183,25 +192,61 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
    * The account needs an active membership. With several, the person stays in the company this browser is already
    * signed in to (a live session cookie of the same person, whose membership there is still active); otherwise the
    * company with the lowest id is the one. So being added to another company never moves a person out of their own.
+   *
+   * With the code of an invite link, a pending invite makes the account a member of the invite's company first, and
+   * the session is opened there. An invite into a company where the person is an active member already is left
+   * alone, whatever its state. An invite that cannot be used (unknown, run out, revoked, used by somebody else) is
+   * an answer of its own only for a person with no way in: one who has a membership is signed in as without it.
    */
-  const signIn = async (request: FastifyRequest, reply: FastifyReply, telegramId: string) => {
+  const signIn = async (request: FastifyRequest, reply: FastifyReply, telegramId: string, inviteCode?: string) => {
     const token = randomBytes(32).toString("base64url");
     const started = now();
     const previous = request.cookies[SESSION_COOKIE];
     const previousHash = previous ? hashToken(previous) : "";
 
-    const created = await withTransaction(pool, null, async (client) => {
+    const outcome = await withTransaction(pool, null, async (client): Promise<"in" | SignInRefusal> => {
       // The lock makes taking access away wait for this transaction: it then finds the new session and deletes it.
       // One that got there first has already made the membership inactive, and it is not among these rows.
-      const active = await client.query<{ company_id: string; user_id: string }>(
-        `SELECT m.company_id, m.user_id
-           FROM users u JOIN memberships m ON m.user_id = u.id
-          WHERE u.telegram_id = $1 AND m.is_active
-          ORDER BY m.company_id
-            FOR SHARE OF m`,
-        [telegramId],
-      );
-      if (active.rows.length === 0) return false;
+      const activeMemberships = async () =>
+        (
+          await client.query<{ company_id: string; user_id: string }>(
+            `SELECT m.company_id, m.user_id
+               FROM users u JOIN memberships m ON m.user_id = u.id
+              WHERE u.telegram_id = $1 AND m.is_active
+              ORDER BY m.company_id
+                FOR SHARE OF m`,
+            [telegramId],
+          )
+        ).rows;
+      let active = await activeMemberships();
+
+      let invite: InviteRow | null | undefined = inviteCode === undefined ? undefined : await findInviteByCode(client, inviteCode);
+      const usable = () =>
+        invite != null && inviteStatus(invite, started) === "pending" && !active.some((row) => row.company_id === invite!.company_id);
+      let joined: { company_id: string; user_id: string } | undefined;
+      if (invite && usable()) {
+        // What was read so far is a first look. Under the company's lock (no change to its members runs beside
+        // this one) and the invite's own, both are read again: of two people with one link, the second to get here
+        // finds the invite used.
+        await lockCompanyMembers(client, invite.company_id);
+        invite = await lockInvite(client, invite.company_id, invite.id);
+        active = await activeMemberships();
+        if (invite && usable()) joined = await acceptInvite(client, invite, telegramId, started);
+      }
+
+      if (!joined && active.length === 0) {
+        if (inviteCode === undefined) return "no_access";
+        if (!invite) return "invite_invalid";
+        const status = inviteStatus(invite, started);
+        if (status === "expired") return "invite_expired";
+        if (status === "revoked") return "invite_revoked";
+        if (status === "used") {
+          // Their own invite, opened again after access was taken away: the answer is about the access.
+          const user = await client.query("SELECT 1 FROM users WHERE telegram_id = $1 AND id = $2", [telegramId, invite.used_by]);
+          return user.rowCount === 1 ? "no_access" : "invite_used";
+        }
+        return "no_access";
+      }
 
       const current = previous
         ? (
@@ -212,7 +257,7 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
           ).rows[0]
         : undefined;
       const membership =
-        active.rows.find((row) => row.company_id === current?.company_id && row.user_id === current.user_id) ?? active.rows[0]!;
+        joined ?? active.find((row) => row.company_id === current?.company_id && row.user_id === current.user_id) ?? active[0]!;
 
       // The session this browser had is replaced, and what has run out is swept, so the table does not grow
       // with every opening of the Mini App.
@@ -222,9 +267,9 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
          VALUES ($1, $2, $3, $4, $4, $5)`,
         [hashToken(token), membership.company_id, membership.user_id, started, new Date(started.getTime() + lifetimeMs)],
       );
-      return true;
+      return "in";
     });
-    if (!created) return reply.code(403).send({ error: "no_access" });
+    if (outcome !== "in") return reply.code(403).send({ error: outcome });
 
     // Access taken away right after the commit: the session is gone with it.
     const session = await loadSession(token);
@@ -234,9 +279,9 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
     return reply.code(200).send(meBody(session));
   };
 
-  const answerTelegram = (request: FastifyRequest, reply: FastifyReply, checked: TelegramCheck) => {
+  const answerTelegram = (request: FastifyRequest, reply: FastifyReply, checked: TelegramCheck, inviteCode?: string) => {
     if (!checked.ok) return reply.code(401).send({ error: checked.reason });
-    return signIn(request, reply, checked.telegramId);
+    return signIn(request, reply, checked.telegramId, inviteCode);
   };
 
   // Before the body is looked at: without a bot there is nothing to check a signature against.
@@ -244,23 +289,28 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
     if (!telegramBotToken) return reply.code(503).send({ error: "telegram_not_configured" });
   };
 
-  app.post<{ Body: { initData: string } }>(
+  app.post<{ Body: { initData: string; invite?: string } }>(
     "/api/auth/telegram",
     { onRequest: requireBot, schema: { body: INIT_DATA_BODY } },
-    (request, reply) => answerTelegram(request, reply, checkInitData(request.body.initData, telegramBotToken!, now().getTime())),
+    (request, reply) =>
+      answerTelegram(request, reply, checkInitData(request.body.initData, telegramBotToken!, now().getTime()), request.body.invite),
   );
 
-  app.post<{ Body: Record<string, unknown> }>(
+  app.post<{ Body: Record<string, unknown> & { invite?: string } }>(
     "/api/auth/telegram-widget",
     { onRequest: requireBot, schema: { body: WIDGET_BODY } },
-    (request, reply) => answerTelegram(request, reply, checkWidgetData(request.body, telegramBotToken!, now().getTime())),
+    (request, reply) => {
+      // Telegram signed its own fields only.
+      const { invite: inviteCode, ...signed } = request.body;
+      return answerTelegram(request, reply, checkWidgetData(signed, telegramBotToken!, now().getTime()), inviteCode);
+    },
   );
 
   if (options.devLogin) {
-    app.post<{ Body: { telegramId: unknown } }>("/api/auth/dev", { schema: { body: DEV_BODY } }, async (request, reply) => {
+    app.post<{ Body: { telegramId: unknown; invite?: string } }>("/api/auth/dev", { schema: { body: DEV_BODY } }, async (request, reply) => {
       const telegramId = parseTelegramId(request.body.telegramId);
       if (telegramId === null) return reply.code(400).send({ error: "bad_request" });
-      return signIn(request, reply, telegramId);
+      return signIn(request, reply, telegramId, request.body.invite);
     });
   }
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { errorTextKey, fetchMe, isApiError, saveLang, signOut, type Me } from "./api";
 import { guessLang, type Lang, type TextKey } from "./i18n";
 import { I18nProvider, useT } from "./i18n-context";
+import { mayRestoreSession, pendingInvite } from "./invite-code";
 import { chosenLang, forgetChosenLang, langAfterSignIn, rememberChosenLang } from "./lang-choice";
 import { SECTION_SCREENS } from "./section-screens";
 import { sectionsOf, tabsOf, type SectionKey } from "./sections";
@@ -20,7 +21,7 @@ import { toast, Toaster } from "@/components/ui/toast";
 type Stage =
   | { kind: "starting"; error: TextKey | null }
   | { kind: "signIn"; auto: boolean }
-  | { kind: "noAccess"; telegramId: string | null }
+  | { kind: "noAccess"; telegramId: string | null; inviteProblem: TextKey | null }
   | { kind: "in"; me: Me };
 
 const LANG_KEY = "safar.lang";
@@ -102,6 +103,12 @@ export function App() {
   );
 
   const start = useCallback(() => {
+    // With an invite link the person signs in anew, so that the code reaches the server: a session that still
+    // stands (maybe in another company) would otherwise let them in and the invite would never be used.
+    if (!mayRestoreSession(pendingInvite())) {
+      setStage({ kind: "signIn", auto: false });
+      return;
+    }
     setStage({ kind: "starting", error: null });
     fetchMe().then(signedIn, (error: unknown) => {
       if (isApiError(error, "unauthorized")) setStage({ kind: "signIn", auto: false });
@@ -112,12 +119,15 @@ export function App() {
     if (!inTelegram()) start();
   }, [start]);
 
-  const noAccess = useCallback((telegramId: string | null) => setStage({ kind: "noAccess", telegramId }), []);
+  const noAccess = useCallback(
+    (telegramId: string | null, inviteProblem: TextKey | null) => setStage({ kind: "noAccess", telegramId, inviteProblem }),
+    [],
+  );
 
   /** An error that means the person is out: to the sign-in, or to "no access". True when it was one. */
   const lost = useCallback((error: unknown): boolean => {
     if (isApiError(error, "unauthorized")) setStage({ kind: "signIn", auto: false });
-    else if (isApiError(error, "no_access")) setStage({ kind: "noAccess", telegramId: null });
+    else if (isApiError(error, "no_access")) setStage({ kind: "noAccess", telegramId: null, inviteProblem: null });
     else return false;
     return true;
   }, []);
@@ -137,7 +147,7 @@ export function App() {
           {stage.kind === "starting" && <Starting error={stage.error} onRetry={start} />}
           {stage.kind === "signIn" && <SignIn auto={stage.auto} onSignedIn={signedIn} onNoAccess={noAccess} />}
           {/* "Check again" inside Telegram signs in with the launch data again; a browser goes back to the sign-in. */}
-          {stage.kind === "noAccess" && <NoAccess telegramId={stage.telegramId} onRetry={() => setStage({ kind: "signIn", auto: true })} />}
+          {stage.kind === "noAccess" && <NoAccess telegramId={stage.telegramId} inviteProblem={stage.inviteProblem} onRetry={() => setStage({ kind: "signIn", auto: true })} />}
         </AuthFrame>
       )}
       <Toaster />

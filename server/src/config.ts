@@ -61,6 +61,26 @@ export function parseOrigin(text: string): string | null {
   return url.origin;
 }
 
+/** TELEGRAM_BOT_USERNAME without "@", or undefined when it is not set. Throws when it is not a bot's username. */
+export function botUsernameOf(env: { TELEGRAM_BOT_USERNAME?: string }): string | undefined {
+  const botUsername = env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, "") || undefined;
+  if (botUsername !== undefined && !/^[A-Za-z0-9_]{3,64}$/.test(botUsername)) {
+    throw new Error(`TELEGRAM_BOT_USERNAME must be the username of the bot, like safar_fleet_bot, got "${env.TELEGRAM_BOT_USERNAME}"`);
+  }
+  return botUsername;
+}
+
+/** PUBLIC_ORIGIN as an origin, or undefined when it is not set. Throws when it is anything but an origin. */
+export function publicOriginOf(env: { PUBLIC_ORIGIN?: string }): string | undefined {
+  const publicOriginText = env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || undefined;
+  const publicOrigin = publicOriginText === undefined ? undefined : (parseOrigin(publicOriginText) ?? "");
+  // Only the origin itself: a path, a query or a login in it is a mistake, not something to drop quietly.
+  if (publicOrigin !== undefined && publicOrigin !== publicOriginText?.toLowerCase()) {
+    throw new Error(`PUBLIC_ORIGIN must be the address of the app without a path, like https://safar.example.com, got "${env.PUBLIC_ORIGIN}"`);
+  }
+  return publicOrigin;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) {
@@ -82,18 +102,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .map((address) => address.trim())
     .filter(Boolean);
 
-  const botUsername = env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, "") || undefined;
-  if (botUsername !== undefined && !/^[A-Za-z0-9_]{3,64}$/.test(botUsername)) {
-    throw new Error(`TELEGRAM_BOT_USERNAME must be the username of the bot, like safar_fleet_bot, got "${env.TELEGRAM_BOT_USERNAME}"`);
-  }
+  const botUsername = botUsernameOf(env);
 
   const production = env.NODE_ENV === "production";
-  const publicOriginText = env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || undefined;
-  const publicOrigin = publicOriginText === undefined ? undefined : (parseOrigin(publicOriginText) ?? "");
-  // Only the origin itself: a path, a query or a login in it is a mistake, not something to drop quietly.
-  if (publicOrigin !== undefined && publicOrigin !== publicOriginText?.toLowerCase()) {
-    throw new Error(`PUBLIC_ORIGIN must be the address of the app without a path, like https://safar.example.com, got "${env.PUBLIC_ORIGIN}"`);
-  }
+  const publicOrigin = publicOriginOf(env);
   const webDistDir = env.WEB_DIST_DIR ? resolve(env.WEB_DIST_DIR) : defaultWebDistDir;
 
   return {

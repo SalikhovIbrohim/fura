@@ -20,12 +20,12 @@ describe("migrations", () => {
     database = undefined;
   });
 
-  it("apply cleanly to an empty database and create exactly the tables of the foundation", async () => {
+  it("apply cleanly to an empty database and create exactly the tables of the foundation and the invites", async () => {
     const db = await open();
 
     const applied = await migrate(db);
 
-    expect(applied).toEqual(["0001_foundation.sql"]);
+    expect(applied).toEqual(["0001_foundation.sql", "0002_invites.sql"]);
     const tables = await db.query<{ table_name: string }>(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name",
     );
@@ -35,6 +35,7 @@ describe("migrations", () => {
       "company_currencies",
       "company_settings",
       "currencies",
+      "invites",
       "memberships",
       "schema_migrations",
       "sessions",
@@ -48,8 +49,27 @@ describe("migrations", () => {
 
     expect(await migrate(db)).toEqual([]);
 
-    const recorded = await db.query("SELECT name FROM schema_migrations");
-    expect(recorded.rows).toEqual([{ name: "0001_foundation.sql" }]);
+    const recorded = await db.query("SELECT name FROM schema_migrations ORDER BY name");
+    expect(recorded.rows).toEqual([{ name: "0001_foundation.sql" }, { name: "0002_invites.sql" }]);
+  });
+
+  it("add the invites to a database that already runs the foundation, and keep what is in it", async () => {
+    const db = await open();
+    // A server deployed before the invites: the first migration only, and a company with its admin.
+    await migrate(db);
+    await db.query("DROP TABLE invites");
+    await db.query("DELETE FROM schema_migrations WHERE name = '0002_invites.sql'");
+    await db.query("INSERT INTO companies (name) VALUES ('Deployed')");
+    await db.query("INSERT INTO users (telegram_id) VALUES (1001)");
+    await db.query("INSERT INTO memberships (company_id, user_id, name, role) SELECT c.id, u.id, 'Admin', 'admin' FROM companies c, users u");
+
+    expect(await migrate(db)).toEqual(["0002_invites.sql"]);
+
+    expect((await db.query("SELECT name, role FROM memberships")).rows).toEqual([{ name: "Admin", role: "admin" }]);
+    await db.query(
+      "INSERT INTO invites (company_id, code, name, role, created_by, expires_at) SELECT company_id, 'abcdefghijklmnopqrstuv', 'Driver', 'driver', user_id, now() FROM memberships",
+    );
+    expect((await db.query("SELECT table_name FROM audit_log WHERE table_name = 'invites'")).rows).toHaveLength(1);
   });
 
   it("are applied once when two servers start at the same time", async () => {
@@ -57,7 +77,7 @@ describe("migrations", () => {
 
     const runs = await Promise.all([migrate(db), migrate(db)]);
 
-    expect(runs.map((run) => run.length).sort()).toEqual([0, 1]);
+    expect(runs.map((run) => run.length).sort()).toEqual([0, 2]);
   });
 
   it("seed the seven currencies with two decimal places and names in both languages", async () => {

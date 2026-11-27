@@ -42,6 +42,7 @@ type WebApp = {
   setHeaderColor: (color: string) => void;
   setBackgroundColor: (color: string) => void;
   setBottomBarColor?: (color: string) => void;
+  openTelegramLink?: (url: string) => void;
   onEvent: (event: string, handler: () => void) => void;
   BackButton: { show: () => void; hide: () => void; onClick: (handler: () => void) => void; offClick: (handler: () => void) => void };
 };
@@ -62,6 +63,24 @@ function useWebApp(): WebApp | null {
 }
 
 const telegramWebApp = () => (window as unknown as { Telegram?: { WebApp?: WebApp } }).Telegram?.WebApp;
+
+/**
+ * Opens a "t.me" address (the page where a person picks a chat to send a link to). Inside Telegram, Telegram opens it
+ * itself and the app stays where it is; in a browser it is a new tab. Call it from the handler of a press: a browser
+ * opens no tab otherwise.
+ */
+export function openTelegramLink(url: string) {
+  const app = webApp ?? telegramWebApp();
+  if (app?.openTelegramLink) {
+    try {
+      app.openTelegramLink(url);
+      return;
+    } catch {
+      // a Telegram too old for it: the ordinary way below
+    }
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
 
 type Bridge = { postEvent?: (type: string, data: string) => void };
 

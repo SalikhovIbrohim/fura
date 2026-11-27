@@ -6,3 +6,11 @@ export function pathnameOf(url: string): string {
 export function isApiPath(pathname: string): boolean {
   return pathname === "/api" || pathname.startsWith("/api/");
 }
+
+/**
+ * A request URL as it may be logged: the code of an invite link is a secret, and it travels in the query of the page's
+ * address ("?invite=..." in a browser, "?tgWebAppStartParam=..." when Telegram opens the Mini App by a link).
+ */
+export function withoutInviteCode(url: string): string {
+  return url.replace(/([?&](?:invite|tgWebAppStartParam|startapp)=)[^&#]*/gi, "$1[redacted]");
+}
