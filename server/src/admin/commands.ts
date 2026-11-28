@@ -49,7 +49,10 @@ function required(value: string | undefined, flag: string): string {
 
 function nameOption(value: string | undefined, flag: string): string {
   // The rule of the app for a name a person types: not blank to the eye, and without the NUL character.
-  const name = cleanName(required(value, flag));
+  const typed = required(value, flag);
+  // PostgreSQL keeps the NUL character in no text; say so before the general rule about readable names.
+  if (typed.includes("\u0000")) throw new AdminError(`${flag} must not have the NUL character in it`);
+  const name = cleanName(typed);
   if (name === null) throw new AdminError(`${flag} must be a name a person can read`);
   if (name.length > NAME_MAX_LENGTH) throw new AdminError(`${flag} must be at most ${NAME_MAX_LENGTH} characters`);
   return name;
