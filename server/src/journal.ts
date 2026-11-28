@@ -44,6 +44,7 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  *   getDocument, documentVersions: reading a document, and the chain of its versions.
  *   accountTotals, cashBalances: the sums every balance is: by account, dimensions and period, per currency.
  *   accountTotalsBy: the same sums split by one dimension (every driver's wallet, every client's debt) in one query.
+ *   tripTotals: what a trip earned, spent, paid its driver and lost on exchanges, and its profit, for many trips at once.
  *
  * A LINE
  *
@@ -78,8 +79,9 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  *   409  not_reversible   a reversal or a revaluation is never reversed
  *   404  not_found        no such document in this company
  *   400  unbalanced       the lines do not sum to zero in US cents
- *   400  bad_dimensions   a line has a dimension its account forbids, lacks one it requires, or names a row that is
- *                         not this company's
+ *   400  bad_dimensions   a line has a dimension its account forbids, lacks one it requires, names a row that is
+ *                         not this company's, or names two rows that do not belong together (a trip and a truck that
+ *                         is not its truck, a load and a trip or a client that is not its own)
  *   400  bad_currency     a currency the company does not work with
  *   400  bad_amount       an amount or a rate that is no number, does not fit, is zero outside a revaluation, is
  *                         worth less than half a cent, or disagrees with the cents given for it
@@ -605,14 +607,23 @@ const CONSTRAINTS: Record<string, JournalErrorCode> = {
   documents_reversal_target: "not_reversible",
   documents_truck_fkey: "bad_dimensions",
   documents_trip_truck_check: "bad_dimensions",
-  documents_no_trips_yet: "bad_dimensions",
+  // A trip that is not the company's, or a truck that is not the trip's (migration 0007).
+  documents_trip_fkey: "bad_dimensions",
+  documents_trip_truck_fkey: "bad_dimensions",
   entry_lines_dimensions_check: "bad_dimensions",
   entry_lines_load_accrual_check: "bad_dimensions",
-  entry_lines_no_trips_yet: "bad_dimensions",
+  entry_lines_trip_truck_check: "bad_dimensions",
+  entry_lines_load_trip_check: "bad_dimensions",
   entry_lines_driver_fkey: "bad_dimensions",
   entry_lines_client_fkey: "bad_dimensions",
   entry_lines_truck_fkey: "bad_dimensions",
   entry_lines_category_fkey: "bad_dimensions",
+  // A trip or a load that is not the company's; a truck that is not the trip's; a trip or a client that is not the load's.
+  entry_lines_trip_fkey: "bad_dimensions",
+  entry_lines_load_fkey: "bad_dimensions",
+  entry_lines_trip_truck_fkey: "bad_dimensions",
+  entry_lines_load_trip_fkey: "bad_dimensions",
+  entry_lines_load_client_fkey: "bad_dimensions",
   entry_lines_currency_fkey: "bad_currency",
 };
 
@@ -1040,3 +1051,40 @@ export async function accountTotalsBy(db: Queryable, companyId: Id, filter: Tota
  * is carried at in US cents (the sum of the cents, not the amount at today's rate: the two meet at a revaluation).
  */
 export const cashBalances = (db: Queryable, companyId: Id): Promise<Totals[]> => accountTotals(db, companyId, { account: "cash" });
+
+/**
+ * The figures of a trip, in US cents, all from the journal (docs/data-model.md, "Откуда берутся цифры"). `income` is
+ * what its loads accrued; `expenses` what was spent on it, the driver's salary apart; `salary` the salary accrued for
+ * it (the expense lines of the system category "salary"); `fx` what the driver's exchanges lost against the reference
+ * rate (a gain is below zero). `profit` is income minus the other three: minus the sum of every line of the accounts
+ * income, expense and fx_difference that names the trip.
+ */
+export type TripTotals = { incomeUsdMinor: bigint; expensesUsdMinor: bigint; salaryUsdMinor: bigint; fxUsdMinor: bigint; profitUsdMinor: bigint };
+
+/**
+ * The figures of the trips named, by the id of the trip (as text). A trip nothing was posted against yet has zeros.
+ * No filter on hidden documents: a hidden document and its reversal sum to zero in every dimension.
+ */
+export async function tripTotals(db: Queryable, companyId: Id, tripIds: readonly Id[]): Promise<Map<string, TripTotals>> {
+  const totals = new Map<string, TripTotals>(
+    tripIds.map((id) => [String(id), { incomeUsdMinor: 0n, expensesUsdMinor: 0n, salaryUsdMinor: 0n, fxUsdMinor: 0n, profitUsdMinor: 0n }]),
+  );
+  if (totals.size === 0) return totals;
+  const result = await db.query<{ trip_id: string; income: string; expenses: string; salary: string; fx: string }>(
+    `SELECT l.trip_id,
+            COALESCE(-sum(l.usd_minor) FILTER (WHERE l.account = 'income'), 0)::text AS income,
+            COALESCE(sum(l.usd_minor) FILTER (WHERE l.account = 'expense' AND c.system_code IS DISTINCT FROM 'salary'), 0)::text AS expenses,
+            COALESCE(sum(l.usd_minor) FILTER (WHERE l.account = 'expense' AND c.system_code = 'salary'), 0)::text AS salary,
+            COALESCE(sum(l.usd_minor) FILTER (WHERE l.account = 'fx_difference'), 0)::text AS fx
+       FROM entry_lines l
+       LEFT JOIN expense_categories c ON c.company_id = l.company_id AND c.id = l.category_id
+      WHERE l.company_id = $1 AND l.trip_id = ANY($2::bigint[]) AND l.account IN ('income', 'expense', 'fx_difference')
+      GROUP BY l.trip_id`,
+    [companyId, [...totals.keys()]],
+  );
+  for (const row of result.rows) {
+    const [income, expenses, salary, fx] = [BigInt(row.income), BigInt(row.expenses), BigInt(row.salary), BigInt(row.fx)];
+    totals.set(row.trip_id, { incomeUsdMinor: income, expensesUsdMinor: expenses, salaryUsdMinor: salary, fxUsdMinor: fx, profitUsdMinor: income - expenses - salary - fx });
+  }
+  return totals;
+}

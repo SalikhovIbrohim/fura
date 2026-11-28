@@ -13,6 +13,7 @@ import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
 import { isApiPath, pathnameOf, withoutInviteCode } from "./paths.js";
 import { registerRates, startRatesRefresh } from "./rates.js";
+import { registerTrips } from "./trips.js";
 
 export type AppOptions = {
   databaseUrl: string;
@@ -201,6 +202,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerCategories(app, { pool: database.pool });
   await registerRates(app, { pool: database.pool, now, timeZone, fetchImpl });
   await registerCash(app, { pool: database.pool, now, timeZone });
+  await registerTrips(app, { pool: database.pool, now, timeZone });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({
