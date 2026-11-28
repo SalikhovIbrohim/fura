@@ -9,7 +9,11 @@
 --   * nothing is updated, deleted or truncated; a document changes in two ways only: it is hidden, it is replaced;
 --   * lines are added only by the transaction that created their document;
 --   * a document is hidden by its reversal and by nothing else, in the same statement, and the reversal mirrors it;
---   * no document is dated in a closed period.
+--   * no document is dated in a closed period, and a closed period is not opened again.
+--
+-- All of this holds against anything a role can do with INSERT, UPDATE, DELETE and TRUNCATE. It does not hold against
+-- the owner of the tables, who can disable or drop a trigger, or against a superuser, who can also switch every
+-- trigger off for a session (session_replication_role): see "Роль приложения в базе" in docs/data-model.md, 5.4.
 --
 -- `trips` and `loads` come with ticket 6. The columns that will reference them are here with their types and without
 -- those foreign keys; until then a CHECK named `<table>_no_trips_yet` keeps them NULL, so nothing is posted against
@@ -232,6 +236,23 @@ CREATE CONSTRAINT TRIGGER documents_hidden_has_reversal
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW WHEN (NEW.hidden_at IS NOT NULL) EXECUTE FUNCTION documents_hidden_has_reversal();
 
+-- A closed period stays closed: `closed_through` moves forward only. Otherwise the check of the date above would be
+-- worth one UPDATE: open the period, write into it, close it again, and a report of a closed month has changed.
+CREATE FUNCTION company_settings_closed_forward() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.closed_through IS NOT NULL AND (NEW.closed_through IS NULL OR NEW.closed_through < OLD.closed_through) THEN
+    RAISE EXCEPTION 'company %: the periods are closed through %, and a closed period is not opened again', OLD.company_id, OLD.closed_through
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'company_settings_closed_forward';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER company_settings_closed_forward
+  BEFORE UPDATE ON company_settings
+  FOR EACH ROW EXECUTE FUNCTION company_settings_closed_forward();
+
 -- ---------------------------------------------------------------------------------------------------------------
 -- entry_lines
 
@@ -313,7 +334,7 @@ LANGUAGE plpgsql AS $$
 DECLARE
   doc record;
 BEGIN
-  SELECT company_id, kind, created_at, created_by, created_txid, created_xact_at INTO doc FROM documents WHERE id = NEW.document_id;
+  SELECT company_id, kind, hidden_at, created_at, created_by, created_txid, created_xact_at INTO doc FROM documents WHERE id = NEW.document_id;
   IF NOT FOUND OR doc.company_id IS DISTINCT FROM NEW.company_id THEN
     RAISE EXCEPTION 'document % is not a document of company %', NEW.document_id, NEW.company_id
       USING ERRCODE = 'foreign_key_violation', CONSTRAINT = 'entry_lines_document_fkey';
@@ -322,9 +343,18 @@ BEGIN
     RAISE EXCEPTION 'document % was created by another transaction: it takes no more lines', NEW.document_id
       USING ERRCODE = 'check_violation', CONSTRAINT = 'entry_lines_document_open';
   END IF;
-  -- The load stands in a line of a client's debt only where the load is accrued; payments and revaluations name
-  -- the client alone (which load is paid is kept by payment_allocations, and may change).
-  IF NEW.account = 'client_receivable' AND NEW.load_id IS NOT NULL AND doc.kind NOT IN ('load_accrual', 'opening_balance') THEN
+  -- Not even from its own transaction once it is reversed: the reversal has copied its lines, and is compared with
+  -- them when its own lines go in, not when the lines of its target do. Without this a transaction could write a
+  -- document and its reversal, have both checked (SET CONSTRAINTS ALL IMMEDIATE), and then add to the document
+  -- alone: a hidden document that its reversal no longer cancels.
+  IF doc.hidden_at IS NOT NULL THEN
+    RAISE EXCEPTION 'document % is reversed: it takes no more lines', NEW.document_id
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'entry_lines_document_hidden';
+  END IF;
+  -- The load stands in a line of a client's debt only where the load is accrued, and in the reversal of that accrual,
+  -- which copies it line for line (documents_reversal_mirror sees that it copies nothing else); payments and
+  -- revaluations name the client alone (which load is paid is kept by payment_allocations, and may change).
+  IF NEW.account = 'client_receivable' AND NEW.load_id IS NOT NULL AND doc.kind NOT IN ('load_accrual', 'opening_balance', 'reversal') THEN
     RAISE EXCEPTION 'a line of a client''s debt names a load only in the accrual of that load, not in a %', doc.kind
       USING ERRCODE = 'check_violation', CONSTRAINT = 'entry_lines_load_accrual_check';
   END IF;

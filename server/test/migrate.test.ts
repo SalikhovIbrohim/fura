@@ -281,6 +281,8 @@ describe("migrations", () => {
       [companyId, adminId],
     );
     await db.query("INSERT INTO rate_fetches (company_id, last_fetched_at) VALUES ($1, now())", [companyId]);
+    // A period that somebody has closed already, by hand, before the journal was there.
+    await db.query("UPDATE company_settings SET closed_through = '2026-10-31' WHERE company_id = $1", [companyId]);
     const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "income_types", "rates", "rate_fetches", "audit_log", "invites", "sessions"];
     const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
     const before = await snapshot();
@@ -314,6 +316,9 @@ describe("migrations", () => {
     await db.query("COMMIT");
     expect((await db.query("SELECT sum(usd_minor)::int AS total, count(*)::int AS lines FROM entry_lines")).rows).toEqual([{ total: 0, lines: 2 }]);
     await expect(db.query("UPDATE entry_lines SET usd_minor = 1")).rejects.toMatchObject({ constraint: "entry_lines_immutable" });
+    // The period that was closed before the journal came is closed for it, and stays closed.
+    await expect(db.query("INSERT INTO documents (id, company_id, kind, doc_date) VALUES ($1, $2, 'owner_contribution', '2026-10-31')", ["7c2d8e1f-3a4b-4c5d-8e6f-9a0b1c2d3e4f", companyId])).rejects.toMatchObject({ constraint: "documents_period_closed" });
+    await expect(db.query("UPDATE company_settings SET closed_through = NULL WHERE company_id = $1", [companyId])).rejects.toMatchObject({ constraint: "company_settings_closed_forward" });
 
     // A second start of the server changes nothing: no migration runs, and every row is where it was.
     const after = { ...(await snapshot()), journal: (await db.query("SELECT * FROM documents")).rows, lines: (await db.query("SELECT * FROM entry_lines ORDER BY id")).rows };

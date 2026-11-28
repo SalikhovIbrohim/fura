@@ -28,11 +28,14 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  *     -> { original, reversal, document, created }
  *     The correction: reverses `documentId`, posts `document` and marks the old one as replaced by it. The caller
  *     then updates its form and moves the form's pointer to `document.id`. A correction of a document of a closed
- *     period is dated on the current business day, whatever `docDate` says. Asked twice with the same new id and
- *     content, it answers what the first time wrote (`created: false`).
+ *     period is dated on the current business day, whatever `docDate` says, and valued at the reference rates of
+ *     the day of the document it corrects (a line given its own rate keeps it): what did not change is worth what it
+ *     was, so a correction that moves no money moves no dollars into the current period. Asked twice with the same
+ *     new id and content, it answers what the first time wrote (`created: false`).
  *
  *   getDocument, documentVersions: reading a document, and the chain of its versions.
  *   accountTotals, cashBalances: the sums every balance is: by account, dimensions and period, per currency.
+ *   accountTotalsBy: the same sums split by one dimension (every driver's wallet, every client's debt) in one query.
  *
  * A LINE
  *
@@ -61,6 +64,8 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  *   409  period_closed    the date is in a closed period
  *   409  future_date      the date is after the current business day
  *   409  id_conflict      the id is taken by a document with another content (or of another company)
+ *   409  duplicate        the id is free, but the document is a second one where the database lets one stand (a
+ *                         second live accrual of the salary of a trip); `constraint` names the unique set it broke
  *   409  already_hidden   the document is reversed already
  *   409  not_reversible   a reversal or a revaluation is never reversed
  *   404  not_found        no such document in this company
@@ -114,6 +119,7 @@ export type JournalErrorCode =
   | "period_closed"
   | "future_date"
   | "id_conflict"
+  | "duplicate"
   | "already_hidden"
   | "not_reversible"
   | "not_found"
@@ -123,11 +129,15 @@ export type JournalErrorCode =
   | "bad_amount"
   | "bad_document";
 
-/** A refusal of the journal. `code` is for the route to answer with; `detail` is for the log and for tests. */
+/**
+ * A refusal of the journal. `code` is for the route to answer with; `detail` is for the log and for tests;
+ * `constraint` is there on a `duplicate`: the unique set of the database the document would have broken.
+ */
 export class JournalError extends Error {
   constructor(
     readonly code: JournalErrorCode,
     readonly detail = "",
+    readonly constraint?: string,
   ) {
     super(detail === "" ? code : `${code}: ${detail}`);
     this.name = "JournalError";
@@ -139,6 +149,7 @@ const STATUS: Record<JournalErrorCode, number> = {
   period_closed: 409,
   future_date: 409,
   id_conflict: 409,
+  duplicate: 409,
   already_hidden: 409,
   not_reversible: 409,
   not_found: 404,
@@ -251,9 +262,11 @@ export type PostedDocument = {
 // Exact arithmetic
 
 const INT64_MAX = 9223372036854775807n;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The nil UUID is what a client that failed to make an id sends: under it, different operations would pass for one sent twice. */
+export const UUID_PATTERN = "^(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+const UUID = new RegExp(UUID_PATTERN);
 
-/** Whether the text is a UUID as the journal takes one: lower case, with the hyphens. */
+/** Whether the text is a UUID as the journal takes one: lower case, with the hyphens, and not the nil UUID (all zeros). */
 export const isUuid = (text: string): boolean => UUID.test(text);
 
 const abs = (value: bigint): bigint => (value < 0n ? -value : value);
@@ -586,6 +599,7 @@ async function guarded<Result>(work: () => Promise<Result>): Promise<Result> {
   try {
     return await work();
   } catch (error) {
+    if (error instanceof JournalError) throw error;
     const constraint = (error as { constraint?: unknown }).constraint;
     const code = typeof constraint === "string" ? CONSTRAINTS[constraint] : undefined;
     if (code === undefined) throw error;
@@ -611,8 +625,11 @@ const isClosed = (day: string, closedThrough: string | null): boolean => closedT
 
 type ValuedLine = AskedLine & { amountMinor: bigint; unitsPerUsd: string; usdMinor: bigint };
 
-/** The lines with their rates and cents: the reference rate of the day where none was given, the remainder on the balancing line. */
-async function value(client: pg.PoolClient, companyId: Id, asked: Asked): Promise<ValuedLine[]> {
+/**
+ * The lines with their rates and cents: the reference rate of `rateDay` where none was given, the remainder on the
+ * balancing line. `rateDay` is the date of the document, except in a correction of a document of a closed period.
+ */
+async function value(client: pg.PoolClient, companyId: Id, asked: Asked, rateDay: string): Promise<ValuedLine[]> {
   const codes = [...new Set(asked.lines.map((line) => line.currency))];
   const known = await client.query<{ code: string; minor_exponent: number }>(
     `SELECT cc.currency_code AS code, c.minor_exponent
@@ -628,7 +645,7 @@ async function value(client: pg.PoolClient, companyId: Id, asked: Asked): Promis
     let rate = dayRates.get(line.currency);
     if (rate === undefined) {
       try {
-        rate = await rateOn(client, companyId, line.currency, asked.docDate);
+        rate = await rateOn(client, companyId, line.currency, rateDay);
       } catch (error) {
         if (error instanceof NoRateError) throw new JournalError("no_rate", error.message);
         throw error;
@@ -705,24 +722,47 @@ export type PostResult = {
   created: boolean;
 };
 
-/** Writes what was asked for, once the id is known to be free and the date to be allowed. */
-async function write(client: pg.PoolClient, acting: Acting, asked: Asked, mirror: boolean): Promise<PostResult> {
-  const lines = await value(client, acting.companyId, asked);
+const DOCUMENT_SQL = `INSERT INTO documents (id, company_id, kind, doc_date, trip_id, truck_id, created_at, created_by)
+   VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8)`;
+
+/** The unique sets of `documents` the id of a document stands in. */
+const ID_CONSTRAINTS: readonly string[] = ["documents_pkey", "documents_company_id_key", "documents_kind_key"];
+
+/**
+ * Writes what was asked for, once the id is known to be free and the date to be allowed. `rateDay` is the day whose
+ * reference rates value the lines: the date of the document unless said.
+ */
+async function write(client: pg.PoolClient, acting: Acting, asked: Asked, mirror: boolean, rateDay = asked.docDate): Promise<PostResult> {
+  const lines = await value(client, acting.companyId, asked, rateDay);
   return guarded(async () => {
+    const document = [asked.id, acting.companyId, asked.kind, asked.docDate, asked.tripId, asked.truckId, acting.at, acting.actor];
     // No index is named after ON CONFLICT: the id stands in three unique sets of the table (alone, with the company,
     // with the company and the kind), and two inserts of one id at the same moment may meet on any of them. Named,
     // only the first would be a quiet "nothing to do"; the others would be an error.
-    const inserted = await client.query(
-      `INSERT INTO documents (id, company_id, kind, doc_date, trip_id, truck_id, created_at, created_by)
-       VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8)
-       ON CONFLICT DO NOTHING`,
-      [asked.id, acting.companyId, asked.kind, asked.docDate, asked.tripId, asked.truckId, acting.at, acting.actor],
-    );
+    const inserted = await client.query(`${DOCUMENT_SQL} ON CONFLICT DO NOTHING`, document);
     if (inserted.rowCount !== 1) {
       // The same id was posted by a request that ran beside this one and has now committed.
       const other = await findAnywhere(client, asked.id);
-      if (other === null) throw new JournalError("id_conflict", `document ${asked.id} could not be written`);
-      return again(other, acting.companyId, asked);
+      if (other !== null) return again(other, acting.companyId, asked);
+      // The id is free: the row met another unique set of the table (one live accrual of the salary per trip), which
+      // ON CONFLICT kept quiet about as well. The same INSERT without it says which one; a savepoint keeps the
+      // caller's transaction alive to be answered.
+      await client.query("SAVEPOINT journal_document");
+      try {
+        await client.query(DOCUMENT_SQL, document);
+        // What stood in the way is gone (hidden by a request that ran beside this one): the document is written.
+        await client.query("RELEASE SAVEPOINT journal_document");
+      } catch (error) {
+        await client.query("ROLLBACK TO SAVEPOINT journal_document");
+        const failure = error as { code?: string; constraint?: string };
+        if (failure.code !== "23505" || failure.constraint === undefined) throw error;
+        if (ID_CONSTRAINTS.includes(failure.constraint)) {
+          const taken = await findAnywhere(client, asked.id);
+          if (taken !== null) return again(taken, acting.companyId, asked);
+          throw new JournalError("id_conflict", `document ${asked.id} could not be written`);
+        }
+        throw new JournalError("duplicate", `document ${asked.id} is a second one in ${failure.constraint}`, failure.constraint);
+      }
     }
     await client.query(
       `INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor,
@@ -863,7 +903,10 @@ export async function replaceDocument(client: pg.PoolClient, input: ReplaceInput
   if (isClosed(asked.docDate, closedThrough)) throw new JournalError("period_closed", `${asked.docDate} is in a period closed through ${closedThrough}`);
 
   const { reversal } = await reverse(client, input, original, closedThrough);
-  const posted = await write(client, input, asked, input.document.mirror !== false);
+  // A correction of a document of a closed period is dated today and valued at the rates of the day it corrects, as
+  // its reversal is: what the correction leaves as it was is worth what it was, and only what it changes shows in
+  // the current period. At today's rate, changing a category would move dollars though no money moved.
+  const posted = await write(client, input, asked, input.document.mirror !== false, fromClosedPeriod ? original.docDate : asked.docDate);
   if (!posted.created) throw new JournalError("id_conflict", `document ${asked.id} is there already`);
   await guarded(() => client.query("UPDATE documents SET replaced_by_document_id = $3 WHERE company_id = $1 AND id = $2", [input.companyId, original.id, asked.id]));
   return { original: (await getDocument(client, input.companyId, original.id))!, reversal, document: posted.document, created: true };
@@ -903,6 +946,20 @@ const DIMENSION_COLUMNS: Record<Dimension, string> = {
  * reversal sum to zero.
  */
 export async function accountTotals(db: Queryable, companyId: Id, filter: TotalsFilter): Promise<Totals[]> {
+  const { from, where, params } = linesOf(companyId, filter);
+  const result = await db.query<{ currency: string; amount_minor: string; usd_minor: string }>(
+    `SELECT l.currency_code AS currency, sum(l.amount_minor)::text AS amount_minor, sum(l.usd_minor)::text AS usd_minor
+       FROM ${from}
+      WHERE ${where}
+      GROUP BY l.currency_code
+      ORDER BY l.currency_code`,
+    params,
+  );
+  return result.rows.map((row) => ({ currency: row.currency, amountMinor: BigInt(row.amount_minor), usdMinor: BigInt(row.usd_minor) }));
+}
+
+/** The lines a filter picks, as the FROM and the WHERE of a query over `entry_lines l`, with its parameters. */
+function linesOf(companyId: Id, filter: TotalsFilter): { from: string; where: string; params: unknown[] } {
   const params: unknown[] = [companyId, typeof filter.account === "string" ? [filter.account] : [...filter.account]];
   const where = ["l.company_id = $1", "l.account = ANY($2::text[])"];
   const bind = (value: unknown): string => `$${params.push(value)}`;
@@ -915,15 +972,45 @@ export async function accountTotals(db: Queryable, companyId: Id, filter: Totals
   const dated = filter.from !== undefined || filter.through !== undefined;
   if (filter.from !== undefined) where.push(`d.doc_date >= ${bind(filter.from)}::date`);
   if (filter.through !== undefined) where.push(`d.doc_date <= ${bind(filter.through)}::date`);
-  const result = await db.query<{ currency: string; amount_minor: string; usd_minor: string }>(
-    `SELECT l.currency_code AS currency, sum(l.amount_minor)::text AS amount_minor, sum(l.usd_minor)::text AS usd_minor
-       FROM entry_lines l ${dated ? "JOIN documents d ON d.id = l.document_id" : ""}
-      WHERE ${where.join(" AND ")}
-      GROUP BY l.currency_code
-      ORDER BY l.currency_code`,
+  return { from: `entry_lines l${dated ? " JOIN documents d ON d.id = l.document_id" : ""}`, where: where.join(" AND "), params };
+}
+
+/** The dimension the sums are split by. */
+export type TotalsGroup = "driver" | "client" | "trip" | "truck" | "load" | "category";
+
+const GROUP_COLUMNS: Record<TotalsGroup, string> = {
+  driver: "driver_id",
+  client: "client_id",
+  trip: "trip_id",
+  truck: "truck_id",
+  load: "load_id",
+  category: "category_id",
+};
+
+/** The sum of the lines of one currency that name one row of the dimension; `key` null: the lines that name none. */
+export type GroupedTotals = Totals & { key: string | null };
+
+/**
+ * The sums of `accountTotals`, split by one dimension: one row per row of the dimension and currency, in the order
+ * of the ids and then of the codes (the lines that name no row of the dimension come last, under `key` null). All
+ * the wallets are {account: "driver_wallet", groupBy: "driver"}, all the debts of the clients {account:
+ * "client_receivable", groupBy: "client"}, the balances a revaluation works from the same with `through`. The rest
+ * of the filter narrows the lines as it does in `accountTotals`. A row whose lines sum to zero is still a row: the
+ * dimension has moved, and a revaluation looks at a balance of no amount that still carries cents.
+ */
+export async function accountTotalsBy(db: Queryable, companyId: Id, filter: TotalsFilter & { groupBy: TotalsGroup }): Promise<GroupedTotals[]> {
+  const column = GROUP_COLUMNS[filter.groupBy];
+  if (column === undefined) throw new JournalError("bad_dimensions", `"${String(filter.groupBy)}" is not a dimension to group by`);
+  const { from, where, params } = linesOf(companyId, filter);
+  const result = await db.query<{ key: string | null; currency: string; amount_minor: string; usd_minor: string }>(
+    `SELECT l.${column}::text AS key, l.currency_code AS currency, sum(l.amount_minor)::text AS amount_minor, sum(l.usd_minor)::text AS usd_minor
+       FROM ${from}
+      WHERE ${where}
+      GROUP BY l.${column}, l.currency_code
+      ORDER BY l.${column} NULLS LAST, l.currency_code`,
     params,
   );
-  return result.rows.map((row) => ({ currency: row.currency, amountMinor: BigInt(row.amount_minor), usdMinor: BigInt(row.usd_minor) }));
+  return result.rows.map((row) => ({ key: row.key, currency: row.currency, amountMinor: BigInt(row.amount_minor), usdMinor: BigInt(row.usd_minor) }));
 }
 
 /**

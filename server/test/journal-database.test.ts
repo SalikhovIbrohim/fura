@@ -827,6 +827,43 @@ describe("the database of the journal", () => {
       expect(await reversed([["expense", "UZS", -100000000, "12650.5", -7905, expense], ["cash", "UZS", 100000000, "12650.5", 7905, {}]])).toEqual(ACCEPTED);
     });
 
+    it("a reversed document takes no more lines, not even from the transaction that wrote it", async () => {
+      // One transaction writes a document and its reversal, has both checked at once instead of at the commit, and
+      // then adds to the document alone. The reversal is not looked at again when the lines of its target go in: the
+      // hidden document would stand with 7 777.00 dollars more than its reversal takes back.
+      const id = uuid();
+      const reversal = uuid();
+      const answer = await attempt(pool, async (client) => {
+        await insertPair(client, first, id);
+        await insertReversal(client, first, id, reversal, "2026-11-20");
+        await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+        await client.query("SET CONSTRAINTS ALL DEFERRED");
+        await insertLine(client, first, id, "cash", "USD", 777700, 1, 777700);
+        await insertLine(client, first, id, "owner_equity", "USD", -777700, 1, -777700);
+      });
+
+      expect(answer).toEqual({ code: CHECK, constraint: "entry_lines_document_hidden" });
+      expect(await count("SELECT 1 FROM documents WHERE id = ANY($1::uuid[])", [[id, reversal]])).toBe(0);
+
+      // The same without the detour, and with the lines of the document written after its reversal.
+      const late = await attempt(pool, async (client) => {
+        await insertDocument(client, first, id);
+        await insertDocument(client, first, reversal, "reversal", "2026-11-20", { reverses_document_id: id });
+        await insertLine(client, first, id, "cash", "USD", 10000, 1, 10000);
+      });
+      expect(late).toEqual({ code: CHECK, constraint: "entry_lines_document_hidden" });
+
+      // A reversal is checked again whenever a line of its own goes in, immediate or not.
+      const more = await attempt(pool, async (client) => {
+        await insertPair(client, first, id);
+        await insertReversal(client, first, id, reversal, "2026-11-20");
+        await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+        await insertLine(client, first, reversal, "cash", "USD", 500, 1, 500);
+      });
+      expect(more.code).toBe(CHECK);
+      expect(await count("SELECT 1 FROM documents WHERE id = ANY($1::uuid[])", [[id, reversal]])).toBe(0);
+    });
+
     it("carries the date of its target while that date is in an open period", async () => {
       const id = await committed();
 
@@ -1005,6 +1042,33 @@ describe("the database of the journal", () => {
       } finally {
         posting.release();
       }
+    });
+
+    it("is not opened again: the day it is closed through moves forward only", async () => {
+      const company = await newCompany("Reopened");
+      const closedThrough = () => one<{ day: string | null }>("SELECT to_char(closed_through, 'YYYY-MM-DD') AS day FROM company_settings WHERE company_id = $1", [company]);
+      const move = (day: string | null) => rejected(pool, "UPDATE company_settings SET closed_through = $2 WHERE company_id = $1", [company, day]);
+      const forward = { code: CHECK, constraint: "company_settings_closed_forward" };
+      expect(await move("2026-10-31")).toEqual(ACCEPTED);
+
+      // Open October, write into it, close it again: the report of a closed month would have changed.
+      expect(await move(null)).toEqual(forward);
+      expect(await move("2026-10-30")).toEqual(forward);
+      expect(await move("2026-09-30")).toEqual(forward);
+      expect(await rejected(pool, "UPDATE company_settings SET closed_through = closed_through - 1 WHERE company_id = $1", [company])).toEqual(forward);
+      expect(
+        await rejected(pool, "INSERT INTO company_settings (company_id, app_name) VALUES ($1, 'Safar') ON CONFLICT (company_id) DO UPDATE SET closed_through = NULL", [company]),
+      ).toEqual(forward);
+      expect(await closedThrough()).toEqual({ day: "2026-10-31" });
+      expect(await attempt(pool, (client) => insertPair(client, company, uuid(), "owner_contribution", "2026-10-15"))).toEqual({ code: CHECK, constraint: "documents_period_closed" });
+
+      // The same day again, a later day, and the other settings of the company are changed as before.
+      expect(await move("2026-10-31")).toEqual(ACCEPTED);
+      expect(await rejected(pool, "UPDATE company_settings SET payment_due_days = 45 WHERE company_id = $1", [company])).toEqual(ACCEPTED);
+      expect(await move("2026-11-30")).toEqual(ACCEPTED);
+      expect(await closedThrough()).toEqual({ day: "2026-11-30" });
+      // A company that has closed nothing closes its first period on any day.
+      expect(await rejected(pool, "UPDATE company_settings SET closed_through = '2020-01-31' WHERE company_id = $1", [second])).toEqual(ACCEPTED);
     });
 
     it("a company without settings has no documents", async () => {

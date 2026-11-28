@@ -4,6 +4,7 @@ import { withTransaction } from "../src/db.js";
 import {
   JournalError,
   accountTotals,
+  accountTotalsBy,
   cashBalances,
   documentVersions,
   getDocument,
@@ -401,6 +402,9 @@ describe("the journal", () => {
 
       expect(await refusal(post(main, { id: "not-a-uuid", lines: usd }))).toBe("bad_document");
       expect(await refusal(post(main, { id: uuid().toUpperCase(), lines: usd }))).toBe("bad_document");
+      // The nil UUID is what a client that could not make an id sends: every such request would pass for the first one sent again.
+      expect(await refusal(post(main, { id: "00000000-0000-0000-0000-000000000000", lines: usd }))).toBe("bad_document");
+      expect(await getDocument(pool, main.id, "00000000-0000-0000-0000-000000000000")).toBeNull();
       expect(await refusal(post(main, { kind: "reversal" as DocumentContent["kind"], lines: usd }))).toBe("bad_document");
       expect(await refusal(post(main, { kind: "gift" as DocumentContent["kind"], lines: usd }))).toBe("bad_document");
       expect(await refusal(post(main, { docDate: "2026-02-30", lines: usd }))).toBe("bad_document");
@@ -792,10 +796,90 @@ describe("the journal", () => {
 
       expect(result.reversal.docDate).toBe(TODAY);
       expect(result.document.docDate).toBe(TODAY);
-      // The reversal at the rate of the original, the new document at the rate of its own day.
+      // Both at the rate of the day of the original (12 650.5), not of today (12 700): 1 200 000.00 soums are 94.86.
       expect(short(result.reversal)[0]).toBe("expense UZS -100000000 @12650.50000000 = -7905");
-      expect(short(result.document)[0]).toBe("expense UZS 120000000 @12700.00000000 = 9449");
+      expect(short(result.document)[0]).toBe("expense UZS 120000000 @12650.50000000 = 9486");
       expect(await accountTotals(pool, company.id, { account: "expense", through: "2026-11-22" })).toEqual([{ currency: "UZS", amountMinor: 100_000_000n, usdMinor: 7905n }]);
+    });
+
+    describe("a correction of a document of a closed period is valued at the rates of the day it corrects", () => {
+      /** 500 000.00 soums of tyres on the 22nd of October at 12 000 (41.67 dollars); October is closed; today the rate is 12 700. */
+      const october = async (name: string) => {
+        const company = await newCompany(name);
+        await rate(company.id, "UZS", "2026-10-22", "12000");
+        await rate(company.id, "RUB", "2026-10-01", "90");
+        const old = (await expense(company, "2026-10-22", 50_000_000n)).document;
+        await pool.query("UPDATE company_settings SET closed_through = '2026-10-31' WHERE company_id = $1", [company.id]);
+        const insurance = await idOf("SELECT id FROM expense_categories WHERE company_id = $1 AND name_ru = 'Страховка'", [company.id]);
+        return { company, old, insurance };
+      };
+      const november = (company: Company, extra: object = {}) => accountTotals(pool, company.id, { account: "expense", from: "2026-11-01", ...extra });
+
+      it("a correction of the category alone moves no dollars into the current period", async () => {
+        const { company, old, insurance } = await october("Category only");
+
+        const result = await replace(company, old.id, { id: uuid(), docDate: "2026-10-22", truckId: company.truckId, lines: [
+          { account: "expense", currency: "UZS", amountMinor: 50_000_000n, categoryId: insurance, truckId: company.truckId },
+          { account: "cash", currency: "UZS", amountMinor: -50_000_000n },
+        ] });
+
+        expect(result.reversal.docDate).toBe(TODAY);
+        expect(result.document.docDate).toBe(TODAY);
+        expect(short(result.reversal)).toEqual(["expense UZS -50000000 @12000.00000000 = -4167", "cash UZS 50000000 @12000.00000000 = 4167"]);
+        // At today's 12 700 this would be 3937, and November would show 2.30 dollars less of expenses out of nothing.
+        expect(short(result.document)).toEqual(["expense UZS 50000000 @12000.00000000 = 4167", "cash UZS -50000000 @12000.00000000 = -4167"]);
+        expect(await november(company)).toEqual([{ currency: "UZS", amountMinor: 0n, usdMinor: 0n }]);
+        expect(await november(company, { categoryId: company.categoryId })).toEqual([{ currency: "UZS", amountMinor: -50_000_000n, usdMinor: -4167n }]);
+        expect(await november(company, { categoryId: insurance })).toEqual([{ currency: "UZS", amountMinor: 50_000_000n, usdMinor: 4167n }]);
+        expect(await accountTotals(pool, company.id, { account: "cash", from: "2026-11-01" })).toEqual([{ currency: "UZS", amountMinor: 0n, usdMinor: 0n }]);
+        // October reads as it did.
+        expect(await accountTotals(pool, company.id, { account: "expense", through: "2026-10-31" })).toEqual([{ currency: "UZS", amountMinor: 50_000_000n, usdMinor: 4167n }]);
+      });
+
+      it("a correction of the amount shows the difference at that rate", async () => {
+        const { company, old } = await october("Amount");
+
+        const result = await replace(company, old.id, { id: uuid(), docDate: TODAY, truckId: company.truckId, lines: lines(company, 70_000_000n) });
+
+        // 700 000.00 soums at 12 000 are 58.33 (at today's 12 700 they would be 55.12, and the difference 13.45).
+        expect(short(result.document)).toEqual(["expense UZS 70000000 @12000.00000000 = 5833", "cash UZS -70000000 @12000.00000000 = -5833"]);
+        // The 200 000.00 soums more, at 12 000: 58.33 - 41.67.
+        expect(await november(company)).toEqual([{ currency: "UZS", amountMinor: 20_000_000n, usdMinor: 1666n }]);
+      });
+
+      it("also a currency the old document did not have; without a rate on that day or before it, no_rate", async () => {
+        const { company, old } = await october("Currency");
+
+        // The som has its first rate on the 1st of November: none on the 22nd of October or before it.
+        expect(await refusal(replace(company, old.id, { id: uuid(), docDate: TODAY, truckId: company.truckId, lines: lines(company, 100_000n, "KGS") }))).toBe("no_rate");
+        expect((await getDocument(pool, company.id, old.id))!.hiddenAt).toBeNull();
+
+        // The rouble was 90 on the 1st of October; it is 95.37 today.
+        const result = await replace(company, old.id, { id: uuid(), docDate: TODAY, truckId: company.truckId, lines: lines(company, 900_000n, "RUB") });
+        expect(short(result.document)).toEqual(["expense RUB 900000 @90.00000000 = 10000", "cash RUB -900000 @90.00000000 = -10000"]);
+      });
+
+      it("a line that is given its rate keeps it", async () => {
+        const { company, old } = await october("Given");
+
+        const result = await replace(company, old.id, { id: uuid(), docDate: TODAY, truckId: company.truckId, lines: [
+          { account: "expense", currency: "UZS", amountMinor: 50_000_000n, unitsPerUsd: "12500", categoryId: company.categoryId, truckId: company.truckId },
+          { account: "cash", currency: "UZS", amountMinor: -50_000_000n, unitsPerUsd: "12500" },
+        ] });
+
+        expect(short(result.document)).toEqual(["expense UZS 50000000 @12500.00000000 = 4000", "cash UZS -50000000 @12500.00000000 = -4000"]);
+      });
+
+      it("a document of an open period is corrected at the rate of the day the new one carries, as before", async () => {
+        const { company } = await october("Open");
+        const open = (await expense(company, "2026-11-20", 50_000_000n)).document;
+
+        const result = await replace(company, open.id, { id: uuid(), docDate: TODAY, truckId: company.truckId, lines: lines(company, 50_000_000n) });
+
+        expect(result.reversal.docDate).toBe("2026-11-20");
+        expect(short(result.reversal)[0]).toBe("expense UZS -50000000 @12650.50000000 = -3952");
+        expect(short(result.document)[0]).toBe("expense UZS 50000000 @12700.00000000 = 3937");
+      });
     });
 
     it("a document of an open period is not moved into a closed one, or into the future", async () => {
@@ -950,6 +1034,136 @@ describe("the journal", () => {
       const all = await accountTotals(pool, company.id, { account: ["cash", "advance_pending", "driver_wallet", "client_receivable", "driver_payable", "income", "expense", "fx_difference", "owner_equity"] });
 
       expect(all.reduce((sum, total) => sum + total.usdMinor, 0n)).toBe(0n);
+    });
+  });
+
+  describe("the balances split by a dimension", () => {
+    let company: Company;
+    let second: { driverId: number; clientId: number };
+    let third: { driverId: number };
+    let fuel: number;
+
+    beforeAll(async () => {
+      company = await newCompany("Grouped");
+      second = {
+        driverId: await idOf("INSERT INTO drivers (company_id, name) VALUES ($1, 'Second driver') RETURNING id", [company.id]),
+        clientId: await idOf("INSERT INTO clients (company_id, name) VALUES ($1, 'Second client') RETURNING id", [company.id]),
+      };
+      third = { driverId: await idOf("INSERT INTO drivers (company_id, name) VALUES ($1, 'Third driver') RETURNING id", [company.id]) };
+      fuel = await idOf("SELECT id FROM expense_categories WHERE company_id = $1 AND name_ru = 'Дизель'", [company.id]);
+      const wallet = (driverId: number, currency: string, amountMinor: bigint, docDate: string) =>
+        post(company, { kind: "advance_confirm", docDate, lines: [
+          { account: "driver_wallet", currency, amountMinor, driverId },
+          { account: "advance_pending", currency, amountMinor: -amountMinor, driverId },
+        ] });
+      const spent = (driverId: number, currency: string, amountMinor: bigint, docDate: string, categoryId: number, truckId: number | null) =>
+        post(company, { kind: "driver_expense", docDate, truckId, lines: [
+          { account: "expense", currency, amountMinor, categoryId, truckId, driverId },
+          { account: "driver_wallet", currency, amountMinor: -amountMinor, driverId },
+        ] });
+      const debt = (clientId: number, currency: string, amountMinor: bigint, docDate: string) =>
+        post(company, { kind: "opening_balance", docDate, lines: [
+          { account: "client_receivable", currency, amountMinor, clientId },
+          { account: "owner_equity", currency, amountMinor: -amountMinor },
+        ] });
+      // The first driver: 9 000.00 roubles on the 10th (94.74 at 95), 3 000.00 of them spent on tyres of the truck
+      // today (31.46 at 95.37). The second: 1 000 000.00 soums on the 20th (79.05 at 12 650.5) and 100.00 dollars,
+      // 40.00 of them spent on fuel of no truck. The third: 50.00 dollars in and out again.
+      await wallet(company.driverId, "RUB", 900_000n, "2026-11-10");
+      await spent(company.driverId, "RUB", 300_000n, TODAY, company.categoryId, company.truckId);
+      await wallet(second.driverId, "UZS", 100_000_000n, "2026-11-20");
+      await wallet(second.driverId, "USD", 10_000n, "2026-11-20");
+      await spent(second.driverId, "USD", 4_000n, "2026-11-25", fuel, null);
+      await wallet(third.driverId, "USD", 5_000n, "2026-11-20");
+      await spent(third.driverId, "USD", 5_000n, "2026-11-25", fuel, null);
+      // The clients: 2 000.00 dollars and 5 000 000.00 soums (395.24 at 12 650.5) owed by the first, 300.00 dollars by the second.
+      await debt(company.clientId, "USD", 200_000n, "2026-11-20");
+      await debt(company.clientId, "UZS", 500_000_000n, "2026-11-20");
+      await debt(second.clientId, "USD", 30_000n, "2026-11-25");
+      // Another company's wallet is another company's.
+      await withTransaction(pool, other.adminId, (client) =>
+        postDocument(client, { ...acting(other), id: uuid(), kind: "advance_confirm", docDate: TODAY, lines: [
+          { account: "driver_wallet", currency: "USD", amountMinor: 77_700n, driverId: other.driverId },
+          { account: "advance_pending", currency: "USD", amountMinor: -77_700n, driverId: other.driverId },
+        ] }),
+      );
+    });
+
+    it("every wallet in one query: a row per driver and currency, in the order of the ids and the codes", async () => {
+      expect(await accountTotalsBy(pool, company.id, { account: "driver_wallet", groupBy: "driver" })).toEqual([
+        { key: String(company.driverId), currency: "RUB", amountMinor: 600_000n, usdMinor: 6_328n },
+        { key: String(second.driverId), currency: "USD", amountMinor: 6_000n, usdMinor: 6_000n },
+        { key: String(second.driverId), currency: "UZS", amountMinor: 100_000_000n, usdMinor: 7_905n },
+        // In and out again: the wallet has moved, and stands at nothing.
+        { key: String(third.driverId), currency: "USD", amountMinor: 0n, usdMinor: 0n },
+      ]);
+    });
+
+    it("says what accountTotals says of each row", async () => {
+      const grouped = await accountTotalsBy(pool, company.id, { account: "driver_wallet", groupBy: "driver" });
+
+      for (const driverId of [company.driverId, second.driverId, third.driverId]) {
+        const one = await accountTotals(pool, company.id, { account: "driver_wallet", driverId });
+        expect(grouped.filter((row) => row.key === String(driverId)).map(({ currency, amountMinor, usdMinor }) => ({ currency, amountMinor, usdMinor }))).toEqual(one);
+      }
+    });
+
+    it("every debt of the clients; narrowed by the currency and by the days of the documents", async () => {
+      expect(await accountTotalsBy(pool, company.id, { account: "client_receivable", groupBy: "client" })).toEqual([
+        { key: String(company.clientId), currency: "USD", amountMinor: 200_000n, usdMinor: 200_000n },
+        { key: String(company.clientId), currency: "UZS", amountMinor: 500_000_000n, usdMinor: 39_524n },
+        { key: String(second.clientId), currency: "USD", amountMinor: 30_000n, usdMinor: 30_000n },
+      ]);
+      expect(await accountTotalsBy(pool, company.id, { account: "client_receivable", groupBy: "client", currency: "UZS" })).toEqual([
+        { key: String(company.clientId), currency: "UZS", amountMinor: 500_000_000n, usdMinor: 39_524n },
+      ]);
+      // What a revaluation on the 24th works from: the balances by that day.
+      expect(await accountTotalsBy(pool, company.id, { account: "client_receivable", groupBy: "client", through: "2026-11-24" })).toEqual([
+        { key: String(company.clientId), currency: "USD", amountMinor: 200_000n, usdMinor: 200_000n },
+        { key: String(company.clientId), currency: "UZS", amountMinor: 500_000_000n, usdMinor: 39_524n },
+      ]);
+      expect(await accountTotalsBy(pool, company.id, { account: "driver_wallet", groupBy: "driver", through: "2026-11-20" })).toEqual([
+        { key: String(company.driverId), currency: "RUB", amountMinor: 900_000n, usdMinor: 9_474n },
+        { key: String(second.driverId), currency: "USD", amountMinor: 10_000n, usdMinor: 10_000n },
+        { key: String(second.driverId), currency: "UZS", amountMinor: 100_000_000n, usdMinor: 7_905n },
+        { key: String(third.driverId), currency: "USD", amountMinor: 5_000n, usdMinor: 5_000n },
+      ]);
+      expect(await accountTotalsBy(pool, company.id, { account: "driver_wallet", groupBy: "driver", from: "2026-11-25", through: "2026-11-25" })).toEqual([
+        { key: String(second.driverId), currency: "USD", amountMinor: -4_000n, usdMinor: -4_000n },
+        { key: String(third.driverId), currency: "USD", amountMinor: -5_000n, usdMinor: -5_000n },
+      ]);
+    });
+
+    it("the expenses by truck, by category and by who paid; the lines that name no row come last, under null", async () => {
+      expect(await accountTotalsBy(pool, company.id, { account: "expense", groupBy: "truck" })).toEqual([
+        { key: String(company.truckId), currency: "RUB", amountMinor: 300_000n, usdMinor: 3_146n },
+        { key: null, currency: "USD", amountMinor: 9_000n, usdMinor: 9_000n },
+      ]);
+      expect(await accountTotalsBy(pool, company.id, { account: "expense", groupBy: "category" })).toEqual(
+        [
+          { key: String(company.categoryId), currency: "RUB", amountMinor: 300_000n, usdMinor: 3_146n },
+          { key: String(fuel), currency: "USD", amountMinor: 9_000n, usdMinor: 9_000n },
+        ].sort((a, b) => Number(a.key) - Number(b.key)),
+      );
+      // The other filters narrow the lines as they do in accountTotals: the fuel, by who paid for it.
+      expect(await accountTotalsBy(pool, company.id, { account: "expense", groupBy: "driver", categoryId: fuel })).toEqual([
+        { key: String(second.driverId), currency: "USD", amountMinor: 4_000n, usdMinor: 4_000n },
+        { key: String(third.driverId), currency: "USD", amountMinor: 5_000n, usdMinor: 5_000n },
+      ]);
+      expect(await accountTotalsBy(pool, company.id, { account: "expense", groupBy: "driver", truckId: null, driverId: second.driverId })).toEqual([
+        { key: String(second.driverId), currency: "USD", amountMinor: 4_000n, usdMinor: 4_000n },
+      ]);
+    });
+
+    it("several accounts at once, nothing of another company, and no dimension that is not one", async () => {
+      // What each driver holds, confirmed or not: the wallet and the advances on the way net to what was spent.
+      expect(await accountTotalsBy(pool, company.id, { account: ["driver_wallet", "advance_pending"], groupBy: "driver", currency: "USD" })).toEqual([
+        { key: String(second.driverId), currency: "USD", amountMinor: -4_000n, usdMinor: -4_000n },
+        { key: String(third.driverId), currency: "USD", amountMinor: -5_000n, usdMinor: -5_000n },
+      ]);
+      expect((await accountTotalsBy(pool, company.id, { account: "driver_wallet", groupBy: "driver" })).some((row) => row.key === String(other.driverId))).toBe(false);
+      expect(await accountTotalsBy(pool, company.id, { account: "income", groupBy: "trip" })).toEqual([]);
+      expect(await refusal(accountTotalsBy(pool, company.id, { account: "cash", groupBy: "currency_code; DROP TABLE documents" as "driver" }))).toBe("bad_dimensions");
     });
   });
 });

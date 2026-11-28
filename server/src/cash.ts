@@ -12,6 +12,7 @@ import {
   reverseDocument,
   type Acting,
   type LineInput,
+  UUID_PATTERN,
 } from "./journal.js";
 import { ID, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 
@@ -32,7 +33,6 @@ export type CashKind = (typeof CASH_KINDS)[number];
 
 const CASH_ROLES: readonly Role[] = ["admin", "owner"];
 
-export const UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 const UUID = { type: "string", pattern: UUID_PATTERN } as const;
 const DAY = { type: "string", pattern: DAY_PATTERN } as const;
 const CURRENCY = { type: "string", pattern: "^[A-Z]{3}$" } as const;

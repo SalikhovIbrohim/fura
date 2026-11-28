@@ -46,6 +46,8 @@ type Fleet = {
 };
 type ExpenseBody = { id: string; expenseId: string; docDate: string; categoryId: number; scope: string; truckId?: number | null; currency: string; amountMinor: string };
 
+const NIL = "00000000-0000-0000-0000-000000000000";
+
 describe("the cash desk", () => {
   let app: TestApp;
   let fleet: Fleet;
@@ -651,22 +653,31 @@ describe("the cash desk", () => {
       const corrected = await posted(await edit(company.owner, body.expenseId, editBody(body, { amountMinor: "30000000" })), 200);
 
       expect(corrected.docDate).toBe(TODAY);
-      // 300 000.00 UZS at 12 700, the rate of today: 23.62.
-      expect(corrected.usdMinor).toBe("-2362");
+      // 300 000.00 UZS at 12 650.5, the rate of the 20th, not at today's 12 700: 23.71.
+      expect(corrected.usdMinor).toBe("-2371");
       const all = (await operationsOf(company.owner, "?hidden=1")).operations;
       expect(all.map((operation) => `${operation.docDate} ${operation.kind} ${operation.amountMinor} ${operation.usdMinor}`)).toEqual([
-        `${TODAY} cash_expense -30000000 -2362`,
+        `${TODAY} cash_expense -30000000 -2371`,
         // The reversal: today's date, the rate of the 20th.
         `${TODAY} reversal 25000000 1976`,
         "2026-11-20 cash_expense -25000000 -1976",
       ]);
       expect((await operationsOf(company.owner, "?hidden=1&to=2026-11-22")).operations.map((operation) => operation.amountMinor)).toEqual(["-25000000"]);
-      // A cancellation of a document of a closed period does the same.
+
+      // A cancellation of a document of a closed period is dated today as well.
+      const closing = await newFleet("Closed too");
       const old = moneyBody("USD", "100");
-      await app.query("UPDATE company_settings SET closed_through = NULL WHERE company_id = $1", [company.id]);
-      await posted(await contribute(company.owner, { ...old, docDate: "2026-11-21" }));
-      await app.query("UPDATE company_settings SET closed_through = '2026-11-22' WHERE company_id = $1", [company.id]);
-      await posted(await cancel(company.owner, old.id), 200);
+      const tyres = expenseBody(closing, { currency: "UZS", amountMinor: "10000000", docDate: "2026-11-20" });
+      await posted(await contribute(closing.owner, { ...old, docDate: "2026-11-21" }));
+      // 100 000.00 UZS at 12 650.5: 7.90.
+      expect((await posted(await spend(closing.owner, tyres))).usdMinor).toBe("-790");
+      await app.query("UPDATE company_settings SET closed_through = '2026-11-22' WHERE company_id = $1", [closing.id]);
+      await posted(await cancel(closing.owner, old.id), 200);
+      // A correction that changes what the expense is for, and not the money, moves no dollars into the open period
+      // (at today's 12 700 the same soums would be 7.87).
+      const moved = await posted(await edit(closing.owner, tyres.expenseId, editBody(tyres, { categoryId: closing.category["Страховка"]! })), 200);
+      expect(moved).toMatchObject({ docDate: TODAY, amountMinor: "-10000000", usdMinor: "-790" });
+      expect(await balancesOf(closing.owner)).toEqual({ USD: "0 / 0", UZS: "-10000000 / -790" });
       expect(await app.query("SELECT to_char(doc_date, 'YYYY-MM-DD') AS doc_date FROM documents WHERE reverses_document_id = $1", [old.id])).toEqual([{ doc_date: TODAY }]);
     });
 
@@ -926,6 +937,8 @@ describe("the cash desk", () => {
         { ...money, id: undefined },
         { ...money, id: "not-a-uuid" },
         { ...money, id: money.id.toUpperCase() },
+        // The nil UUID: what a client that could not make an id sends for every operation.
+        { ...money, id: NIL },
         { ...money, amountMinor: "0" },
         { ...money, amountMinor: "-5000" },
         { ...money, amountMinor: "50.5" },
@@ -952,6 +965,8 @@ describe("the cash desk", () => {
       const badExpense: object[] = [
         { ...expense, expenseId: undefined },
         { ...expense, expenseId: "x" },
+        { ...expense, expenseId: NIL },
+        { ...expense, id: NIL },
         { ...expense, categoryId: undefined },
         { ...expense, categoryId: "5" },
         { ...expense, categoryId: 0 },
@@ -972,14 +987,19 @@ describe("the cash desk", () => {
       for (const body of badExpense) await refused(await spend(fleet.owner, body), 400, "bad_request");
       const existing = expenseBody(fleet);
       await posted(await spend(fleet.owner, existing));
-      for (const body of badExpense.slice(2)) {
+      // The first four are about the ids of a new expense; a correction names its expense in the path.
+      for (const body of badExpense.slice(4)) {
         const { expenseId: _id, ...rest } = body as ExpenseBody;
         await refused(await edit(fleet.owner, existing.expenseId, { ...rest, id: uuid() }), 400, "bad_request");
       }
       await refused(await edit(fleet.owner, "not-a-uuid", editBody(existing)), 400, "bad_request");
       await refused(await edit(fleet.owner, existing.expenseId, { ...editBody(existing), expenseId: existing.expenseId }), 400, "bad_request");
+      await refused(await edit(fleet.owner, NIL, editBody(existing)), 400, "bad_request");
+      await refused(await edit(fleet.owner, existing.expenseId, editBody(existing, { id: NIL })), 400, "bad_request");
       await refused(await cancel(fleet.owner, "not-a-uuid"), 400, "bad_request");
+      await refused(await cancel(fleet.owner, NIL), 400, "bad_request");
       await refused(await get(app, "/api/cash/documents/42/history", fleet.owner), 400, "bad_request");
+      await refused(await get(app, `/api/cash/documents/${NIL}/history`, fleet.owner), 400, "bad_request");
 
       expect(await journalOf(fleet.id)).toEqual({ ...before, documents: before.documents + 1, lines: before.lines + 2, expenses: before.expenses + 1, outbox: before.outbox + 2 });
     });
