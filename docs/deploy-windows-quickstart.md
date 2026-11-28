@@ -272,29 +272,15 @@ node --env-file=C:\safar\config\safar.env server\dist\admin\cli.js create-invite
 
 ## Обновление до новой версии
 
-```powershell
-cd C:\safar\app
-```
+Одной строкой, в PowerShell от имени администратора:
 
 ```powershell
-Stop-Service SafarApp
+cd C:\safar\app; git pull; powershell -ExecutionPolicy Bypass -File deploy\windows\update.ps1
 ```
 
-```powershell
-git pull
-```
+Скрипт останавливает службу, берёт новый код, ставит пакеты, собирает, запускает службу и ждёт, пока приложение ответит. Новые таблицы в базе приложение создаёт само при запуске. Приложение недоступно одну-две минуты.
 
-```powershell
-npm ci
-```
-
-```powershell
-npm run build
-```
-
-```powershell
-Start-Service SafarApp
-```
+В конце скрипт пишет зелёным `Updated: ...`. Если написал красным `NOT UPDATED`, служба всё равно запущена снова на том, что было собрано; пришлите текст ошибки разработчику.
 
 ## Что этот быстрый путь не делает
 
