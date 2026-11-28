@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Me } from "./api";
 import { useT } from "./i18n-context";
-import { SECTIONS, type SectionKey } from "./sections";
+import { SECTIONS, TAB_SLOTS, type SectionKey } from "./sections";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -195,7 +195,10 @@ function TabBar({ tabs, active, onOpen }: { tabs: readonly SectionKey[]; active:
             data-tab={key}
             aria-current={key === active ? "page" : undefined}
             className={cn(
-              "relative z-[1] flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-[3px] rounded-[27px] text-[10.5px] font-semibold tracking-[.01em] text-muted-foreground -outline-offset-2 transition-colors",
+              "relative z-[1] flex min-w-0 cursor-pointer flex-col items-center justify-center gap-[3px] rounded-[27px] text-[10.5px] font-semibold tracking-[.01em] text-muted-foreground -outline-offset-2 transition-colors",
+              // Up to four buttons share the bar alike. A full bar of five gives each the width of its word and an
+              // equal part of what is left: alike, the longest word would be cut off on a phone 360 wide.
+              tabs.length > TAB_SLOTS ? "flex-auto" : "flex-1",
               key === active && "text-foreground",
             )}
             onClick={() => onOpen(key)}

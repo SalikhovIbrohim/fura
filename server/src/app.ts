@@ -2,6 +2,7 @@ import { extname, relative, sep } from "node:path";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import { registerAuth } from "./auth.js";
+import { registerCash } from "./cash.js";
 import { registerCategories } from "./categories.js";
 import { parseOrigin } from "./config.js";
 import { registerCurrencies } from "./currencies.js";
@@ -199,6 +200,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerFleet(app, { pool: database.pool });
   await registerCategories(app, { pool: database.pool });
   await registerRates(app, { pool: database.pool, now, timeZone, fetchImpl });
+  await registerCash(app, { pool: database.pool, now, timeZone });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({

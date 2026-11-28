@@ -5,7 +5,7 @@ import { createCompany } from "../src/accounts.js";
 import { DatabaseSetupError, MigrationFailedError, migrate } from "../src/migrate.js";
 import { createBlankDatabase } from "./helpers/test-app.js";
 
-const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql"];
+const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql"];
 
 /**
  * Brings an empty database to where a server stood after the migrations named: each file run as the server runs it
@@ -36,7 +36,7 @@ describe("migrations", () => {
     database = undefined;
   });
 
-  it("apply cleanly to an empty database and create exactly the tables of the foundation, the invites, the reference lists and the rates", async () => {
+  it("apply cleanly to an empty database and create exactly the tables of the foundation, the invites, the reference lists, the rates and the journal", async () => {
     const db = await open();
 
     const applied = await migrate(db);
@@ -53,11 +53,15 @@ describe("migrations", () => {
       "company_currencies",
       "company_settings",
       "currencies",
+      "documents",
       "drivers",
+      "entry_lines",
       "expense_categories",
+      "expenses",
       "income_types",
       "invites",
       "memberships",
+      "outbox_messages",
       "rate_fetches",
       "rates",
       "schema_migrations",
@@ -107,7 +111,7 @@ describe("migrations", () => {
     await db.query("INSERT INTO memberships (company_id, user_id, name, role) SELECT c.id, u.id, 'Admin', 'admin' FROM companies c, users u WHERE c.name = 'Deployed'");
     const historyBefore = (await db.query("SELECT count(*)::int AS n FROM audit_log")).rows[0].n;
 
-    expect(await migrate(db)).toEqual(["0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql"]);
+    expect(await migrate(db)).toEqual(["0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql"]);
 
     // What was there is kept.
     expect((await db.query("SELECT name FROM companies ORDER BY id")).rows).toEqual([{ name: "Deployed" }, { name: "Another" }]);
@@ -193,7 +197,7 @@ describe("migrations", () => {
     expect(before.trucks).toHaveLength(4);
     expect(before.categories).toHaveLength(25);
 
-    expect(await migrate(db)).toEqual(["0005_rates.sql"]);
+    expect(await migrate(db)).toEqual(["0005_rates.sql", "0006_journal.sql"]);
 
     // Every row is as it was, the subcategory under the system category included, and nothing was added to the history.
     expect((await db.query("SELECT * FROM trucks ORDER BY id")).rows).toEqual(before.trucks);
@@ -251,7 +255,71 @@ describe("migrations", () => {
     // A person says which truck is which, and the server starts.
     await db.query("UPDATE trucks SET plate = '01 A 123 BD' WHERE plate = '01A123BC'");
     await db.query("UPDATE trucks SET plate = '01 A 123 BE' WHERE plate = '01  a 123 bc'");
-    expect(await migrate(db)).toEqual(["0005_rates.sql"]);
+    expect(await migrate(db)).toEqual(["0005_rates.sql", "0006_journal.sql"]);
+  });
+
+  it("add the journal to a database that already works with a company, its trucks, its categories and its rates, and keep every row", async () => {
+    const db = await open();
+    // The production server as it stands before the journal: the first five migrations, a company with the starting
+    // set, its people, trucks with their history, rates read from the bank and corrected by hand.
+    await applyOnly(db, ALL.slice(0, 5));
+    const companyId = (await db.query<{ id: string }>("INSERT INTO companies (name) VALUES ('Deployed') RETURNING id")).rows[0]!.id;
+    await db.query("INSERT INTO company_settings (company_id, app_name) VALUES ($1, 'Logistics')", [companyId]);
+    await db.query("INSERT INTO company_currencies (company_id, currency_code) SELECT $1, code FROM currencies", [companyId]);
+    await db.query("SELECT seed_company_defaults($1)", [companyId]);
+    const adminId = (await db.query<{ id: string }>("INSERT INTO users (telegram_id) VALUES (1001) RETURNING id")).rows[0]!.id;
+    const ownerId = (await db.query<{ id: string }>("INSERT INTO users (telegram_id) VALUES (1002) RETURNING id")).rows[0]!.id;
+    await db.query("INSERT INTO memberships (company_id, user_id, name, role) VALUES ($1, $2, 'Admin', 'admin'), ($1, $3, 'Owner', 'owner')", [companyId, adminId, ownerId]);
+    for (const plate of ["01 A 123 BC", "01 A 124 BC", "01 A 125 BC"]) {
+      await db.query("INSERT INTO trucks (company_id, plate, trailer_type, created_by) VALUES ($1, $2, 'tent', $3)", [companyId, plate, adminId]);
+    }
+    await db.query("INSERT INTO drivers (company_id, name) VALUES ($1, 'Sardor')", [companyId]);
+    await db.query("INSERT INTO clients (company_id, name) VALUES ($1, 'Client')", [companyId]);
+    await db.query(
+      `INSERT INTO rates (company_id, currency_code, day, units_per_usd, source, updated_by)
+       VALUES ($1, 'UZS', '2026-11-25', 12650, 'cbu', NULL), ($1, 'UZS', '2026-11-26', 12650.5, 'manual', $2), ($1, 'RUB', '2026-11-26', 95.37, 'cbu', NULL)`,
+      [companyId, adminId],
+    );
+    await db.query("INSERT INTO rate_fetches (company_id, last_fetched_at) VALUES ($1, now())", [companyId]);
+    const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "income_types", "rates", "rate_fetches", "audit_log", "invites", "sessions"];
+    const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const before = await snapshot();
+    expect(before.trucks).toHaveLength(3);
+    expect(before.expense_categories).toHaveLength(22);
+    expect(before.rates).toHaveLength(3);
+
+    expect(await migrate(db)).toEqual(["0006_journal.sql"]);
+
+    // Nothing that was there has changed, the history included.
+    expect(await snapshot()).toEqual(before);
+    // The journal starts empty.
+    for (const table of ["documents", "entry_lines", "expenses", "outbox_messages"]) {
+      expect((await db.query(`SELECT count(*)::int AS n FROM ${table}`)).rows, table).toEqual([{ n: 0 }]);
+    }
+    // And works with the rows that were there: an expense of a truck in soums at the rate set by hand, by the owner.
+    const truckId = (await db.query<{ id: string }>("SELECT id FROM trucks WHERE plate = '01 A 123 BC'")).rows[0]!.id;
+    const categoryId = (await db.query<{ id: string }>("SELECT id FROM expense_categories WHERE name_ru = 'Шины'")).rows[0]!.id;
+    const documentId = "5b1f6f0e-9a53-4c1e-8a44-1d6b7c9e2f10";
+    await db.query("BEGIN");
+    await db.query("INSERT INTO documents (id, company_id, kind, doc_date, truck_id, created_by) VALUES ($1, $2, 'cash_expense', '2026-11-26', $3, $4)", [documentId, companyId, truckId, ownerId]);
+    await db.query(
+      `INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor, truck_id, category_id)
+       VALUES ($1, $2, 'expense', 'UZS', 100000000, 12650.5, 7905, $3, $4), ($1, $2, 'cash', 'UZS', -100000000, 12650.5, -7905, NULL, NULL)`,
+      [companyId, documentId, truckId, categoryId],
+    );
+    await db.query(
+      "INSERT INTO expenses (id, company_id, document_id, doc_kind, category_id, paid_from, scope, truck_id, amount_minor, currency_code, created_by) VALUES ($1, $2, $3, 'cash_expense', $4, 'cash', 'truck', $5, 100000000, 'UZS', $6)",
+      ["0e9c6f3a-5d3c-4c0b-9b62-3f0d0a7b1c22", companyId, documentId, categoryId, truckId, ownerId],
+    );
+    await db.query("COMMIT");
+    expect((await db.query("SELECT sum(usd_minor)::int AS total, count(*)::int AS lines FROM entry_lines")).rows).toEqual([{ total: 0, lines: 2 }]);
+    await expect(db.query("UPDATE entry_lines SET usd_minor = 1")).rejects.toMatchObject({ constraint: "entry_lines_immutable" });
+
+    // A second start of the server changes nothing: no migration runs, and every row is where it was.
+    const after = { ...(await snapshot()), journal: (await db.query("SELECT * FROM documents")).rows, lines: (await db.query("SELECT * FROM entry_lines ORDER BY id")).rows };
+    expect(await migrate(db)).toEqual([]);
+    expect({ ...(await snapshot()), journal: (await db.query("SELECT * FROM documents")).rows, lines: (await db.query("SELECT * FROM entry_lines ORDER BY id")).rows }).toEqual(after);
+    expect((await db.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((row) => row.name)).toEqual(ALL);
   });
 
   it("add the categories to a database without a company: there is nothing to seed, and a company made later gets the set", async () => {

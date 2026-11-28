@@ -12,6 +12,10 @@ const ICONS = {
   copy: "M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
   send: "M21 3 10 14M21 3l-6.5 18-4.5-7-7-4.5L21 3z",
   x: "M6 6l12 12M18 6 6 18",
+  // A banknote, and the three dots of "more".
+  cash: "M4 7h16a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1zM12 9.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8zM6.5 10.5v3M17.5 10.5v3",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  history: "M4 12a8 8 0 1 0 2.6-5.9M4 5v4h4M12 8v4.5l3 1.8",
 } as const;
 
 export type IconName = keyof typeof ICONS;

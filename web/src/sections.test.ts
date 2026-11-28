@@ -4,14 +4,22 @@ import { DICTIONARY } from "./i18n";
 import { SECTIONS, sectionsOf, TAB_SLOTS, tabsOf, type SectionKey } from "./sections";
 
 describe("the sections of a role", () => {
-  it("gives the admin the home, the people, the reference lists and the settings", () => {
-    expect(sectionsOf("admin")).toEqual(["home", "people", "reference", "settings"]);
+  it("gives the admin the home, the cash desk, the people, the reference lists and the settings", () => {
+    expect(sectionsOf("admin")).toEqual(["home", "cash", "people", "reference", "settings"]);
   });
 
-  it("gives the owner, the driver and the office the home and the settings", () => {
-    expect(sectionsOf("owner")).toEqual(["home", "settings"]);
+  it("gives the owner the home, the cash desk and the settings", () => {
+    expect(sectionsOf("owner")).toEqual(["home", "cash", "settings"]);
+  });
+
+  it("gives the driver and the office the home and the settings", () => {
     expect(sectionsOf("driver")).toEqual(["home", "settings"]);
     expect(sectionsOf("office")).toEqual(["home", "settings"]);
+  });
+
+  it("keeps the cash desk for the owner and the admin", () => {
+    expect(SECTIONS.cash.roles).toEqual(["admin", "owner"]);
+    for (const role of ["driver", "office"] as const) expect(sectionsOf(role), role).not.toContain("cash");
   });
 
   it("keeps the people and the reference lists for the admin alone", () => {
@@ -29,6 +37,8 @@ describe("the sections of a role", () => {
       expect(DICTIONARY.uz[SECTIONS[key].label], key).toBeTruthy();
     }
     expect(DICTIONARY.ru[SECTIONS.reference.label]).toBe("Справочники");
+    expect(DICTIONARY.ru[SECTIONS.cash.label]).toBe("Касса");
+    expect(DICTIONARY.uz[SECTIONS.cash.label]).toBe("Kassa");
   });
 
   it("starts every role at the home and ends it at the settings", () => {
@@ -42,7 +52,8 @@ describe("the sections of a role", () => {
 
 describe("the bottom bar of a phone", () => {
   it("holds every section while they fit", () => {
-    expect(tabsOf(sectionsOf("admin"))).toEqual(["home", "people", "reference", "settings"]);
+    expect(tabsOf(sectionsOf("admin"))).toEqual(["home", "cash", "people", "reference", "settings"]);
+    expect(tabsOf(sectionsOf("owner"))).toEqual(["home", "cash", "settings"]);
     expect(tabsOf(sectionsOf("driver"))).toEqual(["home", "settings"]);
   });
 

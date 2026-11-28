@@ -99,6 +99,55 @@ export type Rate = { currency: string; unitsPerUsd: string | null; day: string |
 /** The rates of a day. `stale`: the bank's rates have not been read for a day and a half, or never. */
 export type Rates = { day: string; stale: boolean; lastFetchedAt: string | null; rates: Rate[] };
 
+/** The kinds of documents the cash desk writes; a "reversal" is the document that cancelled one of them. */
+export const CASH_KINDS = ["opening_balance", "owner_contribution", "owner_withdrawal", "cash_expense"] as const;
+export type CashKind = (typeof CASH_KINDS)[number];
+
+/**
+ * The cash desk in one currency. Amounts are decimal strings of minor units (tiyin, kopecks, cents), never numbers:
+ * see cash.ts. `usdMinor` is what the journal carries the balance at in US cents (each operation at the reference
+ * rate of its day), `negative` marks a balance below zero, `hasMovements` a currency money ever moved in.
+ */
+export type CashBalance = { currency: string; amountMinor: string; usdMinor: string; negative: boolean; hasMovements: boolean };
+
+/** The balances of the desk, with the server's "today" (the last day an operation may carry) and the day the periods are closed through. */
+export type Cash = { today: string; closedThrough: string | null; balances: CashBalance[]; totalUsdMinor: string };
+
+type CategoryName = { id: number; nameRu: string; nameUz: string };
+
+/**
+ * An operation of the cash desk. `amountMinor` and `usdMinor` are what it did to the desk, signed: plus for money
+ * in, minus for money out (a reversal carries the opposite of what it cancels). `expenseId` is there on the current
+ * document of an expense (the one that can be corrected); `hiddenAt` on a cancelled or corrected document,
+ * `replacedBy` on a corrected one, `reverses` on a reversal. `createdBy` and `hiddenBy` are names; null is the system.
+ */
+export type CashOperation = {
+  id: string;
+  seq: string;
+  kind: CashKind | "reversal";
+  docDate: string;
+  currency: string;
+  amountMinor: string;
+  usdMinor: string;
+  expenseId: string | null;
+  scope: "truck" | "company" | null;
+  category: (CategoryName & { parent: CategoryName | null }) | null;
+  truck: { id: number; plate: string } | null;
+  createdBy: string | null;
+  createdAt: string;
+  hiddenAt: string | null;
+  hiddenBy: string | null;
+  replacedBy: string | null;
+  reverses: { id: string; kind: CashKind } | null;
+};
+
+/** A page of operations, newest first; `nextBefore` asks for the page after it, null when there is none. */
+export type CashOperations = { operations: CashOperation[]; nextBefore: string | null };
+
+/** What the money forms send. `id` is the UUID the form made when it opened: sent twice, recorded once. */
+export type CashMoneyInput = { id: string; docDate: string; currency: string; amountMinor: string };
+export type CashExpenseInput = CashMoneyInput & { categoryId: number; scope: "truck" | "company"; truckId: number | null };
+
 /** What the Telegram Login Widget hands to the page; sent to the server as it is, the server checks `hash`. */
 export type TelegramWidgetUser = {
   id: number;
@@ -151,6 +200,13 @@ const ERROR_TEXT = {
   system_category: "error.system_category",
   system_parent: "error.system_parent",
   bank_unavailable: "error.bank_unavailable",
+  no_rate: "error.no_rate",
+  period_closed: "error.period_closed",
+  future_date: "error.future_date",
+  id_conflict: "error.id_conflict",
+  already_hidden: "error.already_hidden",
+  category_not_allowed: "error.category_not_allowed",
+  inactive: "error.inactive",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -266,3 +322,28 @@ export const setRate = (input: { currency: string; day: string; unitsPerUsd: str
 export const resetRate = (input: { currency: string; day: string }) => request<{ rate: Rate }>("POST", "/api/rates/reset", input).then((answer) => answer.rate);
 /** Reads today's rates from the central bank now; answers with the rates of today. */
 export const refreshRates = () => request<Rates>("POST", "/api/rates/refresh");
+
+const CASH_PATHS = { opening_balance: "opening", owner_contribution: "contributions", owner_withdrawal: "withdrawals" } as const;
+
+export const fetchCash = () => request<Cash>("GET", "/api/cash");
+/** A page of the operations: with `hidden`, the cancelled and corrected ones and their reversals too; `before` is `nextBefore` of the page before. */
+export const fetchCashOperations = (options: { hidden?: boolean; before?: string | null; limit?: number } = {}) => {
+  const query = new URLSearchParams();
+  if (options.hidden) query.set("hidden", "1");
+  if (options.before) query.set("before", options.before);
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  const text = query.toString();
+  return request<CashOperations>("GET", text === "" ? "/api/cash/operations" : `/api/cash/operations?${text}`);
+};
+/** The opening balance, a contribution or a withdrawal. */
+export const addCashMoney = (kind: Exclude<CashKind, "cash_expense">, input: CashMoneyInput) =>
+  request<{ operation: CashOperation }>("POST", `/api/cash/${CASH_PATHS[kind]}`, input).then((answer) => answer.operation);
+/** An expense from the desk; `expenseId` is the id of the expense itself, which stays when the expense is corrected. */
+export const addCashExpense = (input: CashExpenseInput & { expenseId: string }) =>
+  request<{ operation: CashOperation }>("POST", "/api/cash/expenses", input).then((answer) => answer.operation);
+/** Corrects an expense: `input.id` is the id of the new document the correction writes. */
+export const changeCashExpense = (expenseId: string, input: CashExpenseInput) =>
+  request<{ operation: CashOperation }>("PUT", `/api/cash/expenses/${expenseId}`, input).then((answer) => answer.operation);
+export const cancelCashDocument = (id: string) => request<{ operation: CashOperation }>("POST", `/api/cash/documents/${id}/cancel`).then((answer) => answer.operation);
+/** The versions of an operation, oldest first. */
+export const fetchCashHistory = (id: string) => request<{ versions: CashOperation[] }>("GET", `/api/cash/documents/${id}/history`).then((answer) => answer.versions);
