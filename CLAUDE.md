@@ -20,7 +20,7 @@ Management accounting for a small trucking fleet: trucks, round trips with loads
 
 ## Rules
 
-- **Migrations that are deployed are never edited.** `0001_foundation.sql` and `0002_invites.sql` are live on a production server (PostgreSQL 18; tests run on 16, so use nothing newer than 16). A schema change is a new numbered file.
+- **A migration that is in `main` is never edited.** The production server (PostgreSQL 18; tests run on 16, so use nothing newer than 16) is updated from `main` at any moment, so every file already there counts as deployed. A schema change is a new numbered file, and it must apply cleanly on top of a database that holds real rows.
 - **Every relationship is enforced in the database** the way docs/data-model.md says: composite `(company_id, ...)` foreign keys, people referenced through `memberships`, currencies through `company_currencies`, text plus CHECK for enumerations. Prove each constraint with a test that tries to break it.
 - **Nothing is deleted.** Reference rows have `is_active`. No `DELETE` in application code.
 - **No free text in accounting forms.** Everything a person picks comes from a list the admin keeps. Names of reference items are the only typed text.
