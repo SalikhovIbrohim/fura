@@ -197,6 +197,45 @@ describe("the database of the journal", () => {
     });
   });
 
+  describe("the value date of a document", () => {
+    const valueDate = (id: string) => one<{ day: string }>("SELECT to_char(value_date, 'YYYY-MM-DD') AS day FROM documents WHERE id = $1", [id]);
+
+    it("is the date of the document unless said, and never after it", async () => {
+      const plain = await committed(first, "owner_contribution", "2026-11-20");
+      const earlier = await committed(first, "owner_contribution", "2026-11-20", { value_date: "2026-10-22" });
+
+      expect(await valueDate(plain)).toEqual({ day: "2026-11-20" });
+      expect(await valueDate(earlier)).toEqual({ day: "2026-10-22" });
+      expect(await attempt(pool, (client) => insertPair(client, first, uuid(), "owner_contribution", "2026-11-20", { value_date: "2026-11-21" }))).toEqual({ code: CHECK, constraint: "documents_value_date_check" });
+      expect(await attempt(pool, (client) => insertPair(client, first, uuid(), "owner_contribution", "2026-11-20", { value_date: "2026-11-20" }))).toEqual(ACCEPTED);
+    });
+
+    it("does not change afterwards", async () => {
+      const id = await committed(first, "owner_contribution", "2026-11-20", { value_date: "2026-10-22" });
+      const immutable = { code: CHECK, constraint: "documents_immutable" };
+
+      expect(await rejected(pool, "UPDATE documents SET value_date = '2026-11-20' WHERE id = $1", [id])).toEqual(immutable);
+      expect(await rejected(pool, "UPDATE documents SET value_date = '2026-10-21' WHERE id = $1", [id])).toEqual(immutable);
+      expect(await rejected(pool, "UPDATE documents SET value_date = NULL WHERE id = $1", [id])).toEqual(immutable);
+      expect(await valueDate(id)).toEqual({ day: "2026-10-22" });
+    });
+
+    it("of a reversal is that of its target, as its rates are", async () => {
+      const id = await committed(first, "owner_contribution", "2026-11-20", { value_date: "2026-10-22" });
+      const mirror = { code: CHECK, constraint: "documents_reversal_mirror" };
+
+      // Its own date (what the column takes when nothing is said), and a day that is neither.
+      expect(await attempt(pool, (client) => insertReversal(client, first, id, uuid(), "2026-11-20", { value_date: null }))).toEqual(mirror);
+      expect(await attempt(pool, (client) => insertReversal(client, first, id, uuid(), "2026-11-20", { value_date: "2026-11-20" }))).toEqual(mirror);
+      expect(await attempt(pool, (client) => insertReversal(client, first, id, uuid(), "2026-11-20", { value_date: "2026-10-23" }))).toEqual(mirror);
+      expect(await one("SELECT hidden_at FROM documents WHERE id = $1", [id])).toEqual({ hidden_at: null });
+
+      const reversal = uuid();
+      expect(await attempt(pool, (client) => insertReversal(client, first, id, reversal, "2026-11-20", { value_date: "2026-10-22" }))).toEqual(ACCEPTED);
+      expect(await valueDate(reversal)).toEqual({ day: "2026-10-22" });
+    });
+  });
+
   describe("lines only from the transaction that created the document", () => {
     it("a line added later, by another transaction, is refused at once", async () => {
       const id = await committed();
@@ -867,9 +906,12 @@ describe("the database of the journal", () => {
     it("carries the date of its target while that date is in an open period", async () => {
       const id = await committed();
 
-      for (const date of ["2026-11-19", "2026-11-21", "2026-12-01"]) {
+      for (const date of ["2026-11-21", "2026-12-01"]) {
         expect(await attempt(pool, (client) => insertReversal(client, first, id, uuid(), date)), date).toEqual({ code: CHECK, constraint: "documents_reversal_date" });
       }
+      // An earlier day is before the value date of the target as well; with a value date of its own it is still not the day of the target.
+      expect(await attempt(pool, (client) => insertReversal(client, first, id, uuid(), "2026-11-19"))).toEqual({ code: CHECK, constraint: "documents_value_date_check" });
+      expect(await attempt(pool, (client) => insertReversal(client, first, id, uuid(), "2026-11-19", { value_date: "2026-11-19" }))).toEqual({ code: CHECK, constraint: "documents_reversal_date" });
       expect(await attempt(pool, (client) => insertReversal(client, first, id, uuid(), "2026-11-20"))).toEqual(ACCEPTED);
     });
   });

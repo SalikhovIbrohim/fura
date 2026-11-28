@@ -123,7 +123,9 @@ export async function insertPair(db: Db, companyId: number | string, id: string,
 
 /** The reversal of a document, as the server writes it: the document of kind "reversal" and the lines with the signs turned. */
 export async function insertReversal(db: Db, companyId: number | string, originalId: string, id: string, docDate: string, extra: Record<string, unknown> = {}): Promise<void> {
-  await insertDocument(db, companyId, id, "reversal", docDate, { reverses_document_id: originalId, ...extra });
+  // The value date of the target, as the server copies it: a reversal with another one is refused.
+  const target = await db.query<{ value_date: string }>("SELECT to_char(value_date, 'YYYY-MM-DD') AS value_date FROM documents WHERE id = $1", [originalId]);
+  await insertDocument(db, companyId, id, "reversal", docDate, { reverses_document_id: originalId, value_date: target.rows[0]?.value_date ?? docDate, ...extra });
   await db.query(
     `INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor, driver_id, client_id, trip_id, truck_id, load_id, category_id)
      SELECT company_id, $1, account, currency_code, -amount_minor, units_per_usd, -usd_minor, driver_id, client_id, trip_id, truck_id, load_id, category_id

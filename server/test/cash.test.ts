@@ -678,6 +678,11 @@ describe("the cash desk", () => {
       const moved = await posted(await edit(closing.owner, tyres.expenseId, editBody(tyres, { categoryId: closing.category["Страховка"]! })), 200);
       expect(moved).toMatchObject({ docDate: TODAY, amountMinor: "-10000000", usdMinor: "-790" });
       expect(await balancesOf(closing.owner)).toEqual({ USD: "0 / 0", UZS: "-10000000 / -790" });
+      // And so does a second one, of the document the first one wrote: it is dated today, in an open period, and is
+      // still valued as the expense was on the 20th.
+      const back = await posted(await edit(closing.owner, tyres.expenseId, editBody(tyres, { docDate: TODAY, categoryId: closing.category["Шины"]! })), 200);
+      expect(back).toMatchObject({ docDate: TODAY, amountMinor: "-10000000", usdMinor: "-790" });
+      expect(await balancesOf(closing.owner)).toEqual({ USD: "0 / 0", UZS: "-10000000 / -790" });
       expect(await app.query("SELECT to_char(doc_date, 'YYYY-MM-DD') AS doc_date FROM documents WHERE reverses_document_id = $1", [old.id])).toEqual([{ doc_date: TODAY }]);
     });
 

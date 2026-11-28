@@ -274,14 +274,14 @@ describe("the journal", () => {
       });
 
       it("is one line at most, is not given its cents, and must agree with an amount it is given", async () => {
-        const two = post(main, { lines: [{ account: "cash", currency: "USD", balancing: true }, { account: "owner_equity", currency: "USD", balancing: true }] });
-        const withCents = post(main, { lines: [{ account: "cash", currency: "USD", amountMinor: 100n }, { account: "owner_equity", currency: "USD", usdMinor: -100n, balancing: true }] });
-        const disagreeing = post(main, { lines: [{ account: "cash", currency: "USD", amountMinor: 100n }, { account: "owner_equity", currency: "USD", amountMinor: -90n, balancing: true }] });
+        const two = refusal(post(main, { lines: [{ account: "cash", currency: "USD", balancing: true }, { account: "owner_equity", currency: "USD", balancing: true }] }));
+        const withCents = refusal(post(main, { lines: [{ account: "cash", currency: "USD", amountMinor: 100n }, { account: "owner_equity", currency: "USD", usdMinor: -100n, balancing: true }] }));
+        const disagreeing = refusal(post(main, { lines: [{ account: "cash", currency: "USD", amountMinor: 100n }, { account: "owner_equity", currency: "USD", amountMinor: -90n, balancing: true }] }));
         const alone = post(main, { lines: [{ account: "cash", currency: "USD", amountMinor: -100n }, { account: "fx_difference", currency: "USD", balancing: true }] });
 
-        expect(await refusal(two)).toBe("bad_document");
-        expect(await refusal(withCents)).toBe("bad_document");
-        expect(await refusal(disagreeing)).toBe("unbalanced");
+        expect(await two).toBe("bad_document");
+        expect(await withCents).toBe("bad_document");
+        expect(await disagreeing).toBe("unbalanced");
         // One real line and a balancing one that takes all of it: a document of two lines, and a fair one.
         expect(short((await alone).document)).toEqual(["cash USD -100 @1.00000000 = -100", "fx_difference USD 100 @1.00000000 = 100"]);
       });
@@ -349,12 +349,13 @@ describe("the journal", () => {
 
     it("refuses lines that do not sum to zero in US cents: unbalanced", async () => {
       const id = uuid();
-      const off = post(main, { id, lines: [{ account: "cash", currency: "USD", amountMinor: 10_000n }, { account: "owner_equity", currency: "USD", amountMinor: -9_999n }] });
+      // Each is given to `refusal` at once: a promise that is refused while nobody listens to it yet fails the run.
+      const off = refusal(post(main, { id, lines: [{ account: "cash", currency: "USD", amountMinor: 10_000n }, { account: "owner_equity", currency: "USD", amountMinor: -9_999n }] }));
       // Equal amounts of two currencies are not equal money.
-      const mixed = post(main, { lines: [{ account: "cash", currency: "UZS", amountMinor: 10_000n }, { account: "owner_equity", currency: "RUB", amountMinor: -10_000n }] });
+      const mixed = refusal(post(main, { lines: [{ account: "cash", currency: "UZS", amountMinor: 10_000n }, { account: "owner_equity", currency: "RUB", amountMinor: -10_000n }] }));
 
-      expect(await refusal(off)).toBe("unbalanced");
-      expect(await refusal(mixed)).toBe("unbalanced");
+      expect(await off).toBe("unbalanced");
+      expect(await mixed).toBe("unbalanced");
       expect(await getDocument(pool, main.id, id)).toBeNull();
       expect(journalStatus("unbalanced")).toBe(400);
     });
@@ -574,6 +575,55 @@ describe("the journal", () => {
           expect(await count("SELECT 1 FROM entry_lines WHERE document_id = $1", [id])).toBe(2);
         }
       });
+    });
+  });
+
+  describe("the value date", () => {
+    const soums = (amountMinor: bigint): LineInput[] => contribution("UZS", amountMinor);
+
+    it("is the date of the document unless said, and the day whose rates value the lines", async () => {
+      const plain = (await post(main, { docDate: TODAY, lines: soums(100_000_000n) })).document;
+      const earlier = (await post(main, { docDate: TODAY, valueDate: "2026-11-20", lines: soums(100_000_000n) })).document;
+
+      // Today 12 700 (the rate of the 25th); on the 20th 12 650.5.
+      expect(plain).toMatchObject({ docDate: TODAY, valueDate: TODAY });
+      expect(short(plain)[0]).toBe("cash UZS 100000000 @12700.00000000 = 7874");
+      expect(earlier).toMatchObject({ docDate: TODAY, valueDate: "2026-11-20" });
+      expect(short(earlier)[0]).toBe("cash UZS 100000000 @12650.50000000 = 7905");
+      expect((await getDocument(pool, main.id, earlier.id))!.valueDate).toBe("2026-11-20");
+    });
+
+    it("is never after the date of the document, and is a day", async () => {
+      const documents = await count("SELECT 1 FROM documents");
+
+      expect(await refusal(post(main, { docDate: "2026-11-25", valueDate: TODAY, lines: soums(100_000_000n) }))).toBe("bad_document");
+      expect(await refusal(post(main, { docDate: TODAY, valueDate: "2026-02-30", lines: soums(100_000_000n) }))).toBe("bad_document");
+      expect(await refusal(post(main, { docDate: TODAY, valueDate: 20261120 as unknown as string, lines: soums(100_000_000n) }))).toBe("bad_document");
+      // A day without a rate on it or before it is a day without a rate, whatever the date of the document.
+      expect(await refusal(post(main, { docDate: TODAY, valueDate: "2026-11-19", lines: soums(100_000_000n) }))).toBe("no_rate");
+      expect(await count("SELECT 1 FROM documents")).toBe(documents);
+    });
+
+    it("is part of what the same id again is compared by", async () => {
+      const id = uuid();
+      const first = await post(main, { id, docDate: TODAY, valueDate: "2026-11-20", lines: soums(100_000_000n) });
+
+      expect((await post(main, { id, docDate: TODAY, valueDate: "2026-11-20", lines: soums(100_000_000n) })).document).toEqual(first.document);
+      expect(await refusal(post(main, { id, docDate: TODAY, valueDate: "2026-11-25", lines: soums(100_000_000n) }))).toBe("id_conflict");
+      // Not said is the date of the document: another day than the one that was written.
+      expect(await refusal(post(main, { id, docDate: TODAY, lines: soums(100_000_000n) }))).toBe("id_conflict");
+      const plain = uuid();
+      await post(main, { id: plain, docDate: TODAY, lines: soums(100_000_000n) });
+      expect((await post(main, { id: plain, docDate: TODAY, valueDate: TODAY, lines: soums(100_000_000n) })).created).toBe(false);
+    });
+
+    it("goes to the reversal with the rates", async () => {
+      const { document } = await post(main, { docDate: TODAY, valueDate: "2026-11-20", lines: soums(100_000_000n) });
+
+      const { reversal } = await reverse(main, document.id, new Date("2026-12-15T07:00:00Z"));
+
+      expect(reversal).toMatchObject({ docDate: TODAY, valueDate: "2026-11-20" });
+      expect(short(reversal)[0]).toBe("cash UZS -100000000 @12650.50000000 = -7905");
     });
   });
 
@@ -879,6 +929,85 @@ describe("the journal", () => {
         expect(result.reversal.docDate).toBe("2026-11-20");
         expect(short(result.reversal)[0]).toBe("expense UZS -50000000 @12650.50000000 = -3952");
         expect(short(result.document)[0]).toBe("expense UZS 50000000 @12700.00000000 = 3937");
+      });
+
+      it("and so is every later correction of it, however long the chain: the value date goes along", async () => {
+        const { company, old, insurance } = await october("Chain");
+        await rate(company.id, "UZS", "2026-12-10", "13100");
+        const tyres = (categoryId: number, amountMinor = 50_000_000n): LineInput[] => [
+          { account: "expense", currency: "UZS", amountMinor, categoryId, truckId: company.truckId },
+          { account: "cash", currency: "UZS", amountMinor: -amountMinor },
+        ];
+        const since = (day: string) => accountTotals(pool, company.id, { account: ["expense", "cash"], from: day });
+        const nothing = [{ currency: "UZS", amountMinor: 0n, usdMinor: 0n }];
+
+        // The category alone, on the 26th of November (the rate is 12 700).
+        const first = await replace(company, old.id, { id: uuid(), docDate: "2026-10-22", truckId: company.truckId, lines: tyres(insurance) });
+        expect(first.document).toMatchObject({ docDate: TODAY, valueDate: "2026-10-22" });
+        expect(first.reversal).toMatchObject({ docDate: TODAY, valueDate: "2026-10-22" });
+        expect(await accountTotals(pool, company.id, { account: "expense", from: "2026-11-01" })).toEqual(nothing);
+
+        // The category alone again, weeks later (the rate is 13 100): the form shows the date the document carries.
+        const december = new Date("2026-12-15T07:00:00Z");
+        const second = await replace(company, first.document.id, { id: uuid(), docDate: TODAY, truckId: company.truckId, lines: tyres(company.categoryId) }, december);
+        // November is open, so the two documents stay on the 26th; they are valued as the expense was on the 22nd of October.
+        expect(second.reversal).toMatchObject({ docDate: TODAY, valueDate: "2026-10-22" });
+        expect(second.document).toMatchObject({ docDate: TODAY, valueDate: "2026-10-22" });
+        expect(short(second.reversal)).toEqual(["expense UZS -50000000 @12000.00000000 = -4167", "cash UZS 50000000 @12000.00000000 = 4167"]);
+        expect(short(second.document)).toEqual(["expense UZS 50000000 @12000.00000000 = 4167", "cash UZS -50000000 @12000.00000000 = -4167"]);
+        expect(await accountTotals(pool, company.id, { account: "expense", from: "2026-11-01" })).toEqual(nothing);
+        expect(await accountTotals(pool, company.id, { account: "cash", from: "2026-11-01" })).toEqual(nothing);
+        expect(await accountTotals(pool, company.id, { account: "expense" })).toEqual([{ currency: "UZS", amountMinor: 50_000_000n, usdMinor: 4167n }]);
+
+        // November is closed too; then the amount is corrected: 700 000.00 soums, still at the 12 000 of October.
+        await pool.query("UPDATE company_settings SET closed_through = '2026-11-30' WHERE company_id = $1", [company.id]);
+        const third = await replace(company, second.document.id, { id: uuid(), docDate: TODAY, truckId: company.truckId, lines: tyres(company.categoryId, 70_000_000n) }, new Date("2026-12-16T07:00:00Z"));
+        expect(third.document).toMatchObject({ docDate: "2026-12-16", valueDate: "2026-10-22" });
+        expect(short(third.document)).toEqual(["expense UZS 70000000 @12000.00000000 = 5833", "cash UZS -70000000 @12000.00000000 = -5833"]);
+        // December shows the 200 000.00 soums more at that rate, and nothing else.
+        expect(await since("2026-12-01")).toEqual([{ currency: "UZS", amountMinor: 0n, usdMinor: 0n }]);
+        expect(await accountTotals(pool, company.id, { account: "expense", from: "2026-12-01" })).toEqual([{ currency: "UZS", amountMinor: 20_000_000n, usdMinor: 1666n }]);
+        expect(await accountTotals(pool, company.id, { account: "expense" })).toEqual([{ currency: "UZS", amountMinor: 70_000_000n, usdMinor: 5833n }]);
+      });
+
+      it("a correction that moves the operation to another day of an open period is valued at that day", async () => {
+        const { company, old } = await october("Moved");
+        const open = (await expense(company, "2026-11-20", 50_000_000n)).document;
+
+        // From the 20th (12 650.5) to the 25th (12 700).
+        const moved = await replace(company, open.id, { id: uuid(), docDate: "2026-11-25", truckId: company.truckId, lines: lines(company, 50_000_000n) });
+        expect(moved.reversal).toMatchObject({ docDate: "2026-11-20", valueDate: "2026-11-20" });
+        expect(moved.document).toMatchObject({ docDate: "2026-11-25", valueDate: "2026-11-25" });
+        expect(short(moved.document)[0]).toBe("expense UZS 50000000 @12700.00000000 = 3937");
+        // Corrected again without moving it: the day of the rates stays the 25th.
+        const kept = await replace(company, moved.document.id, { id: uuid(), docDate: "2026-11-25", truckId: company.truckId, lines: lines(company, 60_000_000n) }, new Date("2026-12-15T07:00:00Z"));
+        expect(kept.document).toMatchObject({ docDate: "2026-11-25", valueDate: "2026-11-25" });
+
+        // The correction of the October expense stands on the 26th at the value date of October; moved to the 25th by
+        // a later correction, it is an operation of the 25th and is valued so.
+        const first = await replace(company, old.id, { id: uuid(), docDate: "2026-10-22", truckId: company.truckId, lines: lines(company, 50_000_000n) });
+        expect(first.document).toMatchObject({ docDate: TODAY, valueDate: "2026-10-22" });
+        const again = await replace(company, first.document.id, { id: uuid(), docDate: "2026-11-25", truckId: company.truckId, lines: lines(company, 50_000_000n) });
+        expect(again.reversal).toMatchObject({ docDate: TODAY, valueDate: "2026-10-22" });
+        expect(again.document).toMatchObject({ docDate: "2026-11-25", valueDate: "2026-11-25" });
+        expect(short(again.document)[0]).toBe("expense UZS 50000000 @12700.00000000 = 3937");
+      });
+
+      it("asked again, a correction is the same request with the value date it wrote, and another with another", async () => {
+        const { company, old, insurance } = await october("Repeat");
+        const document = { id: uuid(), docDate: "2026-10-22", truckId: company.truckId, lines: [
+          { account: "expense" as const, currency: "UZS", amountMinor: 50_000_000n, categoryId: insurance, truckId: company.truckId },
+          { account: "cash" as const, currency: "UZS", amountMinor: -50_000_000n },
+        ] };
+        const first = await replace(company, old.id, document);
+
+        const second = await replace(company, old.id, document, new Date("2026-12-15T07:00:00Z"));
+
+        expect(second.created).toBe(false);
+        expect(second.document).toEqual(first.document);
+        // The value date is not the caller's to say in a correction: one that is slipped in is not looked at.
+        const slipped = await replace(company, old.id, { ...document, valueDate: "2026-11-26" } as typeof document);
+        expect(slipped.document.valueDate).toBe("2026-10-22");
       });
     });
 

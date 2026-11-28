@@ -36,6 +36,11 @@ CREATE TABLE documents (
                             'opening_balance', 'reversal')),
   -- The day of the operation, picked by a person; the accounts go by it.
   doc_date                date NOT NULL,
+  -- The day whose reference rates value the document: doc_date unless said (the trigger fills it in). The two part
+  -- when a document of a closed period is corrected: the new document is dated today and keeps the value date of the
+  -- one it corrects, and so does every later correction of it, so what a correction leaves as it was is worth what
+  -- it was. A reversal carries the value date of its target, with its rates.
+  value_date              date NOT NULL,
   -- What the document is about, for the mirror (the topic of the truck) and for the guard of the salary.
   trip_id                 bigint,
   truck_id                bigint,
@@ -58,6 +63,8 @@ CREATE TABLE documents (
   -- What the pointers of the forms reference, so a form of one kind cannot point at a document of another.
   CONSTRAINT documents_kind_key UNIQUE (company_id, id, kind),
   CONSTRAINT documents_seq_key UNIQUE (company_id, seq),
+  -- Never the rates of a day the operation had not seen yet.
+  CONSTRAINT documents_value_date_check CHECK (value_date <= doc_date),
   CONSTRAINT documents_reversal_check CHECK ((kind = 'reversal') = (reverses_document_id IS NOT NULL)),
   CONSTRAINT documents_reverses_self_check CHECK (reverses_document_id <> id),
   -- A document is reversed once.
@@ -95,6 +102,7 @@ DECLARE
 BEGIN
   NEW.created_txid := pg_current_xact_id();
   NEW.created_xact_at := transaction_timestamp();
+  IF NEW.value_date IS NULL THEN NEW.value_date := NEW.doc_date; END IF;
   IF NEW.hidden_at IS NOT NULL OR NEW.hidden_by IS NOT NULL OR NEW.replaced_by_document_id IS NOT NULL THEN
     RAISE EXCEPTION 'document %: a new document is neither hidden nor replaced', NEW.id
       USING ERRCODE = 'check_violation', CONSTRAINT = 'documents_new_check';
@@ -392,8 +400,8 @@ CREATE TRIGGER entry_lines_no_truncate
 --     (cents * rate * 10^exponent = amount * 100, give or take rate * 10^exponent). The balancing line of a document
 --     is the remainder and not a division, so "exactly" would be too much to ask; a cent is all the slack there is.
 --   * A reversal is its target with the signs turned: the same accounts, currencies, rates and dimensions, line for
---     line, and the same trip and truck on the document. So a hidden document and its reversal sum to zero in every
---     account and every dimension, and no sum over the journal needs a filter.
+--     line, and the same trip, truck and value date on the document. So a hidden document and its reversal sum to
+--     zero in every account and every dimension, and no sum over the journal needs a filter.
 CREATE FUNCTION journal_assert_document(p_id uuid) RETURNS void
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -427,7 +435,8 @@ BEGIN
   END IF;
   IF doc.kind = 'reversal' THEN
     SELECT * INTO target FROM documents WHERE id = doc.reverses_document_id;
-    IF doc.trip_id IS DISTINCT FROM target.trip_id OR doc.truck_id IS DISTINCT FROM target.truck_id OR EXISTS (
+    IF doc.trip_id IS DISTINCT FROM target.trip_id OR doc.truck_id IS DISTINCT FROM target.truck_id
+       OR doc.value_date IS DISTINCT FROM target.value_date OR EXISTS (
          (SELECT account, currency_code, -amount_minor, units_per_usd, -usd_minor, driver_id, client_id, trip_id, truck_id, load_id, category_id
             FROM entry_lines WHERE document_id = target.id
           EXCEPT ALL

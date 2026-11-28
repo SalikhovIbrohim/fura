@@ -13,7 +13,7 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  * Everything here runs inside the caller's transaction (`withTransaction` in db.ts): pass its client. A form and
  * its document are written together, and the database checks the document when that transaction commits.
  *
- *   postDocument(client, { companyId, id, kind, docDate, lines, actor, at, timeZone, tripId?, truckId?, mirror? })
+ *   postDocument(client, { companyId, id, kind, docDate, lines, actor, at, timeZone, valueDate?, tripId?, truckId?, mirror? })
  *     -> { document, created }
  *     Writes a document and its lines, and the mirror rows of the event "created". `id` is the UUID the client
  *     made. Posting an id that is there already writes nothing: the same content answers the document that is
@@ -28,10 +28,18 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  *     -> { original, reversal, document, created }
  *     The correction: reverses `documentId`, posts `document` and marks the old one as replaced by it. The caller
  *     then updates its form and moves the form's pointer to `document.id`. A correction of a document of a closed
- *     period is dated on the current business day, whatever `docDate` says, and valued at the reference rates of
- *     the day of the document it corrects (a line given its own rate keeps it): what did not change is worth what it
- *     was, so a correction that moves no money moves no dollars into the current period. Asked twice with the same
- *     new id and content, it answers what the first time wrote (`created: false`).
+ *     period is dated on the current business day, whatever `docDate` says. Asked twice with the same new id and
+ *     content, it answers what the first time wrote (`created: false`).
+ *
+ * THE DAY OF THE RATES
+ *
+ * A document has two days. `docDate` is the day of the operation: the accounts and the periods go by it. `valueDate`
+ * is the day whose reference rates value it, never later than `docDate`, and the same day unless said. They part
+ * when a document of a closed period is corrected: the new document is dated today and keeps the value date of the
+ * one it corrects, as the reversal does, so what the correction left as it was is worth what it was and only what it
+ * changed shows in the current period. A correction inherits the value date whenever it leaves the date of the
+ * operation as it is, or the old document is of a closed period, however long the chain of corrections; a
+ * correction that moves the operation to another day of an open period is valued at that day.
  *
  *   getDocument, documentVersions: reading a document, and the chain of its versions.
  *   accountTotals, cashBalances: the sums every balance is: by account, dimensions and period, per currency.
@@ -44,7 +52,7 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  *
  * `amountMinor` is signed (a debit is plus, a credit is minus), in minor units of the currency, a BigInt or a
  * decimal string; never a JavaScript number. How its value in US cents is found:
- *   - by default: the reference rate of the document's date (`rateOn`), divided exactly and rounded half up (half
+ *   - by default: the reference rate of the document's value date (`rateOn`), divided exactly and rounded half up (half
  *     away from zero, so a debit and a credit of one amount cancel);
  *   - `unitsPerUsd` given: by that rate instead (a transfer at the carrying value copies the rate of the document
  *     that brought the money in);
@@ -60,7 +68,7 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  * it with. A refusal means nothing of the call was kept: roll the transaction back (some refusals come from the
  * database, and the transaction is then dead anyway).
  *
- *   409  no_rate          a currency has no reference rate on the document's date or before it
+ *   409  no_rate          a currency has no reference rate on the document's value date or before it
  *   409  period_closed    the date is in a closed period
  *   409  future_date      the date is after the current business day
  *   409  id_conflict      the id is taken by a document with another content (or of another company)
@@ -213,6 +221,8 @@ export type DocumentContent = {
   kind: Exclude<DocumentKind, "reversal">;
   /** "YYYY-MM-DD": not after the current business day, not in a closed period. */
   docDate: string;
+  /** "YYYY-MM-DD": the day whose reference rates value the lines; not after `docDate`, and `docDate` unless said. */
+  valueDate?: string;
   /** What the document is about, for the mirror. A trip never comes without its truck. */
   tripId?: Id | null;
   truckId?: Id | null;
@@ -247,6 +257,8 @@ export type PostedDocument = {
   seq: string;
   kind: DocumentKind;
   docDate: string;
+  /** The day whose reference rates value the document: see "THE DAY OF THE RATES" at the top of this file. */
+  valueDate: string;
   tripId: string | null;
   truckId: string | null;
   reversesDocumentId: string | null;
@@ -329,6 +341,8 @@ type Asked = {
   id: string;
   kind: DocumentKind;
   docDate: string;
+  /** As the caller gave it, or the date of the document; a correction puts the day its rule says here. */
+  valueDate: string;
   tripId: string | null;
   truckId: string | null;
   lines: AskedLine[];
@@ -377,6 +391,9 @@ function ask(content: Omit<DocumentContent, "kind">, kind: DocumentKind): Asked 
   if (typeof content.id !== "string" || !isUuid(content.id)) throw new JournalError("bad_document", "the id is not a UUID");
   if (!(DOCUMENT_KINDS as readonly string[]).includes(kind) || kind === "reversal") throw new JournalError("bad_document", `"${kind}" is not a kind to post`);
   if (typeof content.docDate !== "string" || !isDay(content.docDate)) throw new JournalError("bad_document", `"${content.docDate}" is not a day`);
+  const valueDate = content.valueDate ?? content.docDate;
+  if (typeof valueDate !== "string" || !isDay(valueDate)) throw new JournalError("bad_document", `"${valueDate}" is not a day`);
+  if (valueDate > content.docDate) throw new JournalError("bad_document", `the value date ${valueDate} is after the date of the document, ${content.docDate}`);
   const tripId = idText(content.tripId);
   const truckId = idText(content.truckId);
   if (tripId !== null && truckId === null) throw new JournalError("bad_dimensions", "a trip comes with its truck");
@@ -423,7 +440,7 @@ function ask(content: Omit<DocumentContent, "kind">, kind: DocumentKind): Asked 
     }
     return { account: line.account, currency: line.currency, dimensions, amount, rate, usd: cents, balancing };
   });
-  return { id: content.id, kind, docDate: content.docDate, tripId, truckId, lines };
+  return { id: content.id, kind, docDate: content.docDate, valueDate, tripId, truckId, lines };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -435,6 +452,7 @@ type DocumentRow = {
   seq: string;
   kind: DocumentKind;
   doc_date: string;
+  value_date: string;
   trip_id: string | null;
   truck_id: string | null;
   reverses_document_id: string | null;
@@ -461,7 +479,7 @@ type LineRow = {
 };
 
 // The date as text: `pg` would make a JavaScript Date of it, in the time zone of the machine.
-const DOCUMENT_COLUMNS = `id, company_id, seq, kind, to_char(doc_date, 'YYYY-MM-DD') AS doc_date, trip_id, truck_id,
+const DOCUMENT_COLUMNS = `id, company_id, seq, kind, to_char(doc_date, 'YYYY-MM-DD') AS doc_date, to_char(value_date, 'YYYY-MM-DD') AS value_date, trip_id, truck_id,
   reverses_document_id, replaced_by_document_id, hidden_at, hidden_by, created_at, created_by`;
 const LINE_COLUMNS = `id, account, currency_code, amount_minor, units_per_usd::text AS units_per_usd, usd_minor,
   driver_id, client_id, trip_id, truck_id, load_id, category_id`;
@@ -474,6 +492,7 @@ async function withLines(db: Queryable, row: DocumentRow): Promise<PostedDocumen
     seq: row.seq,
     kind: row.kind,
     docDate: row.doc_date,
+    valueDate: row.value_date,
     tripId: row.trip_id,
     truckId: row.truck_id,
     reversesDocumentId: row.reverses_document_id,
@@ -551,13 +570,15 @@ function sameLine(stored: PostedLine, asked: AskedLine): boolean {
 
 /**
  * Whether the document that is there is what is asked for again. What the caller said is compared: the kind, the
- * date, the trip and truck, and of every line the account, the currency, the dimensions, the amount, and the rate
- * and cents where they were given. What the journal worked out itself (the rate of the day, the cents) is not: the
- * same request sent again is the same request even if a rate was corrected in between.
+ * date, the value date, the trip and truck, and of every line the account, the currency, the dimensions, the amount,
+ * and the rate and cents where they were given. What the journal worked out itself (the rate of the day, the cents)
+ * is not: the same request sent again is the same request even if a rate was corrected in between. `orValueDate` is
+ * a second value date that is as good as the one asked for (see the repeat of a correction).
  */
-function matches(stored: PostedDocument, asked: Asked, options: { anyDate?: boolean } = {}): boolean {
+function matches(stored: PostedDocument, asked: Asked, options: { anyDate?: boolean; orValueDate?: string } = {}): boolean {
   if (stored.kind !== asked.kind || stored.tripId !== asked.tripId || stored.truckId !== asked.truckId) return false;
   if (!options.anyDate && stored.docDate !== asked.docDate) return false;
+  if (stored.valueDate !== asked.valueDate && stored.valueDate !== options.orValueDate) return false;
   let lines = asked.lines;
   if (stored.lines.length === lines.length - 1) {
     // A balancing line in dollars with nothing left to balance was not written.
@@ -625,11 +646,8 @@ const isClosed = (day: string, closedThrough: string | null): boolean => closedT
 
 type ValuedLine = AskedLine & { amountMinor: bigint; unitsPerUsd: string; usdMinor: bigint };
 
-/**
- * The lines with their rates and cents: the reference rate of `rateDay` where none was given, the remainder on the
- * balancing line. `rateDay` is the date of the document, except in a correction of a document of a closed period.
- */
-async function value(client: pg.PoolClient, companyId: Id, asked: Asked, rateDay: string): Promise<ValuedLine[]> {
+/** The lines with their rates and cents: the reference rate of the value date where none was given, the remainder on the balancing line. */
+async function value(client: pg.PoolClient, companyId: Id, asked: Asked): Promise<ValuedLine[]> {
   const codes = [...new Set(asked.lines.map((line) => line.currency))];
   const known = await client.query<{ code: string; minor_exponent: number }>(
     `SELECT cc.currency_code AS code, c.minor_exponent
@@ -645,7 +663,7 @@ async function value(client: pg.PoolClient, companyId: Id, asked: Asked, rateDay
     let rate = dayRates.get(line.currency);
     if (rate === undefined) {
       try {
-        rate = await rateOn(client, companyId, line.currency, rateDay);
+        rate = await rateOn(client, companyId, line.currency, asked.valueDate);
       } catch (error) {
         if (error instanceof NoRateError) throw new JournalError("no_rate", error.message);
         throw error;
@@ -722,20 +740,17 @@ export type PostResult = {
   created: boolean;
 };
 
-const DOCUMENT_SQL = `INSERT INTO documents (id, company_id, kind, doc_date, trip_id, truck_id, created_at, created_by)
-   VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8)`;
+const DOCUMENT_SQL = `INSERT INTO documents (id, company_id, kind, doc_date, value_date, trip_id, truck_id, created_at, created_by)
+   VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9)`;
 
 /** The unique sets of `documents` the id of a document stands in. */
 const ID_CONSTRAINTS: readonly string[] = ["documents_pkey", "documents_company_id_key", "documents_kind_key"];
 
-/**
- * Writes what was asked for, once the id is known to be free and the date to be allowed. `rateDay` is the day whose
- * reference rates value the lines: the date of the document unless said.
- */
-async function write(client: pg.PoolClient, acting: Acting, asked: Asked, mirror: boolean, rateDay = asked.docDate): Promise<PostResult> {
-  const lines = await value(client, acting.companyId, asked, rateDay);
+/** Writes what was asked for, once the id is known to be free and the date to be allowed. */
+async function write(client: pg.PoolClient, acting: Acting, asked: Asked, mirror: boolean): Promise<PostResult> {
+  const lines = await value(client, acting.companyId, asked);
   return guarded(async () => {
-    const document = [asked.id, acting.companyId, asked.kind, asked.docDate, asked.tripId, asked.truckId, acting.at, acting.actor];
+    const document = [asked.id, acting.companyId, asked.kind, asked.docDate, asked.valueDate, asked.tripId, asked.truckId, acting.at, acting.actor];
     // No index is named after ON CONFLICT: the id stands in three unique sets of the table (alone, with the company,
     // with the company and the kind), and two inserts of one id at the same moment may meet on any of them. Named,
     // only the first would be a quiet "nothing to do"; the others would be an error.
@@ -831,9 +846,10 @@ async function reverse(client: pg.PoolClient, acting: Acting, original: PostedDo
   const id = randomUUID();
   return guarded(async () => {
     await client.query(
-      `INSERT INTO documents (id, company_id, kind, doc_date, trip_id, truck_id, reverses_document_id, created_at, created_by)
-       VALUES ($1, $2, 'reversal', $3::date, $4, $5, $6, $7, $8)`,
-      [id, acting.companyId, docDate, original.tripId, original.truckId, original.id, acting.at, acting.actor],
+      `INSERT INTO documents (id, company_id, kind, doc_date, value_date, trip_id, truck_id, reverses_document_id, created_at, created_by)
+       VALUES ($1, $2, 'reversal', $3::date, $4::date, $5, $6, $7, $8, $9)`,
+      // The value date of the original, with its rates: the two are one valuation.
+      [id, acting.companyId, docDate, original.valueDate, original.tripId, original.truckId, original.id, acting.at, acting.actor],
     );
     // The lines of the original with the signs turned: the same rates, so it is cancelled to the cent.
     await client.query(
@@ -873,8 +889,8 @@ export async function reverseDocument(client: pg.PoolClient, input: ReverseInput
 export type ReplaceInput = Acting & {
   /** The document to correct. */
   documentId: string;
-  /** The corrected one. Its kind is that of the old document unless said. */
-  document: Omit<DocumentContent, "kind"> & { kind?: DocumentContent["kind"] };
+  /** The corrected one. Its kind is that of the old document unless said; its value date is not the caller's to say. */
+  document: Omit<DocumentContent, "kind" | "valueDate"> & { kind?: DocumentContent["kind"] };
 };
 export type ReplaceResult = ReverseResult & PostResult;
 
@@ -882,16 +898,25 @@ export type ReplaceResult = ReverseResult & PostResult;
 export async function replaceDocument(client: pg.PoolClient, input: ReplaceInput): Promise<ReplaceResult> {
   const closedThrough = await lockPeriod(client, input.companyId);
   const original = await lockForReversal(client, input.companyId, input.documentId);
-  const asked = ask(input.document, input.document.kind ?? original.kind);
+  const asked = ask({ ...input.document, valueDate: undefined }, input.document.kind ?? original.kind);
   if (asked.id === original.id) throw new JournalError("id_conflict", "a document is not replaced by itself");
   const today = businessDay(input.at, input.timeZone);
   const fromClosedPeriod = isClosed(original.docDate, closedThrough);
+  // The day of the rates. The correction keeps that of the document it corrects while the operation stays on its
+  // day, and always when that day is in a closed period (the new document is then dated today, and what the
+  // correction left as it was must be worth what it was). Moved to another day of an open period, the operation is
+  // valued at that day. So a chain of corrections, however long, is valued at the day the operation happened.
+  const moved = asked.docDate !== original.docDate;
+  asked.valueDate = fromClosedPeriod || !moved ? original.valueDate : asked.docDate;
 
   if (original.hiddenAt !== null) {
-    // Asked a second time (the answer to the first was lost): what the first time wrote is the answer.
+    // Asked a second time (the answer to the first was lost): what the first time wrote is the answer. The period
+    // may have been closed since: the first time then went by the rule of an open period, for the value date as for the date.
     const replacement = original.replacedByDocumentId === asked.id ? await getDocument(client, input.companyId, asked.id) : null;
     if (replacement === null) throw new JournalError("already_hidden", `document ${original.id} is reversed already`);
-    if (!matches(replacement, asked, { anyDate: fromClosedPeriod })) throw new JournalError("id_conflict", `document ${asked.id} is there with another content`);
+    if (!matches(replacement, asked, { anyDate: fromClosedPeriod, orValueDate: fromClosedPeriod && moved ? asked.docDate : undefined })) {
+      throw new JournalError("id_conflict", `document ${asked.id} is there with another content`);
+    }
     const reversal = await client.query<{ id: string }>("SELECT id FROM documents WHERE company_id = $1 AND reverses_document_id = $2", [input.companyId, original.id]);
     return { original, reversal: (await getDocument(client, input.companyId, reversal.rows[0]!.id))!, document: replacement, created: false };
   }
@@ -903,10 +928,7 @@ export async function replaceDocument(client: pg.PoolClient, input: ReplaceInput
   if (isClosed(asked.docDate, closedThrough)) throw new JournalError("period_closed", `${asked.docDate} is in a period closed through ${closedThrough}`);
 
   const { reversal } = await reverse(client, input, original, closedThrough);
-  // A correction of a document of a closed period is dated today and valued at the rates of the day it corrects, as
-  // its reversal is: what the correction leaves as it was is worth what it was, and only what it changes shows in
-  // the current period. At today's rate, changing a category would move dollars though no money moved.
-  const posted = await write(client, input, asked, input.document.mirror !== false, fromClosedPeriod ? original.docDate : asked.docDate);
+  const posted = await write(client, input, asked, input.document.mirror !== false);
   if (!posted.created) throw new JournalError("id_conflict", `document ${asked.id} is there already`);
   await guarded(() => client.query("UPDATE documents SET replaced_by_document_id = $3 WHERE company_id = $1 AND id = $2", [input.companyId, original.id, asked.id]));
   return { original: (await getDocument(client, input.companyId, original.id))!, reversal, document: posted.document, created: true };
