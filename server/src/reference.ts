@@ -15,6 +15,13 @@ export const REFERENCE_NAME_MAX_LENGTH = 100;
 /** A name of a reference item, the only text a person types. Blank is refused by `cleanName`. */
 export const NAME = { type: "string", minLength: 1, maxLength: REFERENCE_NAME_MAX_LENGTH } as const;
 
+/**
+ * An id of a row in the body of a request (the member a card is linked to, the category a subcategory hangs on). An
+ * integer a JSON number carries exactly: one beyond that is not an id of anything, and PostgreSQL would not even take
+ * it as a bigint.
+ */
+export const ID = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const;
+
 export const ID_PARAMS = {
   type: "object",
   required: ["id"],
@@ -57,10 +64,13 @@ export const badRequest = () => new Refusal(400, "bad_request");
 /** A row of another company is, from here, no row at all. */
 export const notFound = () => new Refusal(404, "not_found");
 
-/** A name as it is stored: without the spaces around it. A blank one is a bad request. */
+/**
+ * A name as it is stored: without the spaces around it. A blank one is a bad request, and so is one with the NUL
+ * character in it, which PostgreSQL keeps in no text.
+ */
 export function cleanName(value: string): string {
   const name = value.trim();
-  if (name === "") throw badRequest();
+  if (name === "" || name.includes("\u0000")) throw badRequest();
   return name;
 }
 

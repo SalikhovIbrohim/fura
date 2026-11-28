@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import {
+  ID,
   ID_PARAMS,
   LIST_QUERY,
   NAME,
@@ -171,7 +172,7 @@ const SETTINGS_PROPERTIES = {
 const CATEGORY_PROPERTIES = { nameRu: NAME, nameUz: NAME, ...SETTINGS_PROPERTIES };
 
 const CATEGORY_CREATE_BODY = createBody(
-  { ...CATEGORY_PROPERTIES, parentId: { anyOf: [{ type: "integer", minimum: 1 }, { type: "null" }] } },
+  { ...CATEGORY_PROPERTIES, parentId: { anyOf: [ID, { type: "null" }] } },
   ["nameRu", "nameUz"],
 );
 // No parentId: the place of a row in the tree never changes.

@@ -35,6 +35,8 @@ const LISTS: PlainList[] = [
       { plate: 123, trailerType: "tent" },
       { plate: "01 B 222 BB", trailerType: "tent", driverId: 1 },
       { plate: "01 B 222 BB", trailerType: "tent", telegramThreadId: 5 },
+      // The NUL character: PostgreSQL keeps it in no text.
+      { plate: "01 B\u0000222 BB", trailerType: "tent" },
     ],
   },
   {
@@ -59,6 +61,10 @@ const LISTS: PlainList[] = [
       { name: "A", defaultSalaryMinor: 10_000_000_001 },
       { name: "A", userId: 0 },
       { name: "A", userId: "7" },
+      // Integers to JSON, but beyond any id: the second is one more than the largest bigint.
+      { name: "A", userId: 1e30 },
+      { name: "A", userId: 2 ** 63 },
+      { name: "A\u0000B" },
       { name: "A", truckId: 1 },
     ],
   },
@@ -70,7 +76,7 @@ const LISTS: PlainList[] = [
     create: { name: " Mega Trade ", phone: "+7 (999) 123-45-67" },
     created: { name: "Mega Trade", phone: "+7 (999) 123-45-67", isActive: true },
     change: { name: "Mega Trade LLC", phone: "" },
-    bad: [{}, { phone: "+79991234567" }, { name: "" }, { name: "  " }, { name: "x".repeat(101) }, { name: "A", phone: "abc" }, { name: "A", note: "free text" }],
+    bad: [{}, { phone: "+79991234567" }, { name: "" }, { name: "  " }, { name: "x".repeat(101) }, { name: "A", phone: "abc" }, { name: "A", note: "free text" }, { name: "A\u0000B" }],
   },
   {
     path: "/api/cities",
@@ -80,7 +86,7 @@ const LISTS: PlainList[] = [
     create: { nameRu: " Ташкент ", nameUz: " Toshkent " },
     created: { nameRu: "Ташкент", nameUz: "Toshkent", isActive: true },
     change: { nameUz: "Toshkent shahri" },
-    bad: [{}, { nameRu: "Самарканд" }, { nameUz: "Samarqand" }, { nameRu: "", nameUz: "Samarqand" }, { nameRu: "Самарканд", nameUz: "   " }, { nameRu: "Самарканд", nameUz: "Samarqand", name: "x" }],
+    bad: [{}, { nameRu: "Самарканд" }, { nameUz: "Samarqand" }, { nameRu: "", nameUz: "Samarqand" }, { nameRu: "Самарканд", nameUz: "   " }, { nameRu: "Самарканд", nameUz: "Samarqand", name: "x" }, { nameRu: "Самар\u0000канд", nameUz: "Samarqand" }, { nameRu: "Самарканд", nameUz: "Samar\u0000qand" }],
   },
 ];
 
@@ -289,6 +295,18 @@ describe("the reference lists of the fleet and its people", () => {
         const response = await patchJson(app, `/api/drivers/${card.id}`, { userId }, admin);
         expect(response.status).toBe(404);
         expect(await response.json()).toEqual({ error: "not_found" });
+      }
+      expect(await listOf(DRIVERS, admin)).toContainEqual(card);
+    });
+
+    it("refuses to link a number that is no id of anything: it is a bad request, not an error of the server", async () => {
+      const card = await add(DRIVERS, { name: "Unlinked" });
+
+      // Both are integers to JSON; neither fits the bigint an id is kept in.
+      for (const userId of [1e30, 2 ** 63]) {
+        const response = await patchJson(app, `/api/drivers/${card.id}`, { userId }, admin);
+        expect(response.status, String(userId)).toBe(400);
+        expect(await response.json()).toEqual({ error: "bad_request" });
       }
       expect(await listOf(DRIVERS, admin)).toContainEqual(card);
     });

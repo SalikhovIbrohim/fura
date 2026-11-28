@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { lockCompanyMembers } from "./accounts.js";
-import { MAX_MINOR, NAME, Refusal, cleanName, createBody, idOf, minorToNumber, notFound, patchBody, registerList, type Columns } from "./reference.js";
+import { ID, MAX_MINOR, NAME, Refusal, cleanName, createBody, idOf, minorToNumber, notFound, patchBody, registerList, type Columns } from "./reference.js";
 
 /** The reference lists of the fleet and its people: trucks, drivers, clients, cities. See docs/data-model.md, 5.1 and 5.2. */
 
@@ -82,7 +82,7 @@ export async function registerFleet(app: FastifyInstance, options: { pool: pg.Po
     phone: PHONE,
     // US cents.
     defaultSalaryMinor: { type: "integer", minimum: 0, maximum: MAX_MINOR },
-    userId: { anyOf: [{ type: "integer", minimum: 1 }, { type: "null" }] },
+    userId: { anyOf: [ID, { type: "null" }] },
   };
   type DriverRow = {
     id: string;

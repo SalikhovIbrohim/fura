@@ -223,11 +223,11 @@ export function describePlainList(list: PlainList, context: () => ListContext) {
       expect(await listOf(admin)).toEqual(before);
     });
 
-    it("refuses a change that changes nothing, names a field it does not know or blanks a name", async () => {
+    it("refuses a change that changes nothing, names a field it does not know, blanks a name or puts a NUL character in it", async () => {
       const { app, admin, otherCompanyId } = context();
       const [nameField] = Object.keys(list.created);
 
-      for (const body of [{}, { isActive: "no" }, { id: 5 }, { companyId: otherCompanyId }, { createdBy: 1 }, { [nameField!]: "  " }]) {
+      for (const body of [{}, { isActive: "no" }, { id: 5 }, { companyId: otherCompanyId }, { createdBy: 1 }, { [nameField!]: "  " }, { [nameField!]: "a\u0000b" }]) {
         const response = await patchJson(app, `${list.path}/${row.id}`, body, admin);
         expect(response.status, JSON.stringify(body)).toBe(400);
         expect(await response.json()).toEqual({ error: "bad_request" });

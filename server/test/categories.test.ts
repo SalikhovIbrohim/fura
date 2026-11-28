@@ -74,6 +74,9 @@ const INCOME_TYPES: PlainList = {
     { nameRu: "Аванс", nameUz: "   " },
     { nameRu: "x".repeat(101), nameUz: "Avans" },
     { nameRu: "Аванс", nameUz: "Avans", onecCode: "7" },
+    // The NUL character: PostgreSQL keeps it in no text.
+    { nameRu: "Ава\u0000нс", nameUz: "Avans" },
+    { nameRu: "Аванс", nameUz: "Ava\u0000ns" },
   ],
 };
 
@@ -392,6 +395,12 @@ describe("expense categories and income types", () => {
       { nameRu: "Мойка", nameUz: "Yuvish", scopeTrip: 1 },
       { nameRu: "Мойка", nameUz: "Yuvish", parentId: "1" },
       { nameRu: "Мойка", nameUz: "Yuvish", parentId: 0 },
+      // Integers to JSON, but beyond any id: the second is one more than the largest bigint.
+      { nameRu: "Мойка", nameUz: "Yuvish", parentId: 1e30 },
+      { nameRu: "Мойка", nameUz: "Yuvish", parentId: 2 ** 63 },
+      // The NUL character: PostgreSQL keeps it in no text.
+      { nameRu: "Мой\u0000ка", nameUz: "Yuvish" },
+      { nameRu: "Мойка", nameUz: "Yu\u0000vish" },
       { nameRu: "Мойка", nameUz: "Yuvish", systemCode: "salary" },
       { nameRu: "Мойка", nameUz: "Yuvish", isActive: false },
       { nameRu: "Мойка", nameUz: "Yuvish", note: "free text" },
@@ -554,7 +563,7 @@ describe("expense categories and income types", () => {
       ]);
     });
 
-    it.each([{}, { nameRu: "" }, { nameUz: "  " }, { proof: "video" }, { isActive: "no" }, { hasFuelFields: 1 }, { id: 5 }, { companyId: 2 }, { createdBy: 1 }])(
+    it.each([{}, { nameRu: "" }, { nameUz: "  " }, { nameRu: "Ши\u0000ны" }, { nameUz: "Shi\u0000nalar" }, { proof: "video" }, { isActive: "no" }, { hasFuelFields: 1 }, { id: 5 }, { companyId: 2 }, { createdBy: 1 }])(
       "refuses the change %j",
       async (body) => {
         const tires = await byName("Шины");
