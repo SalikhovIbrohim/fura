@@ -18,6 +18,7 @@ type SectionInfo = {
 export const SECTIONS = {
   home: { label: "section.home", icon: "home", roles: ROLES },
   people: { label: "section.people", icon: "people", roles: ["admin"] },
+  reference: { label: "section.reference", icon: "book", roles: ["admin"] },
   settings: { label: "section.settings", icon: "settings", roles: ROLES },
 } as const satisfies Record<string, SectionInfo>;
 

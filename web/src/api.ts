@@ -34,6 +34,57 @@ export type Invite = {
   webLink: string | null;
 };
 
+export const TRAILER_TYPES = ["tent", "ref"] as const;
+export type TrailerType = (typeof TRAILER_TYPES)[number];
+
+/** The rows of the reference lists. Every row has `isActive`: nothing is deleted, a row not used any more is switched off. */
+export type Truck = { id: number; plate: string; trailerType: TrailerType; isActive: boolean };
+
+/**
+ * A driver's card. `defaultSalaryMinor` is US cents. `userId` is the member (a Telegram account with the role
+ * "driver") who signs in as this driver, `userName` the name of that member; both null while there is none.
+ */
+export type Driver = {
+  id: number;
+  name: string;
+  phone: string | null;
+  defaultSalaryMinor: number;
+  userId: number | null;
+  userName: string | null;
+  isActive: boolean;
+};
+export type Client = { id: number; name: string; phone: string | null; isActive: boolean };
+/** A row named in both languages: a city, an income type. */
+export type NamedPair = { id: number; nameRu: string; nameUz: string; isActive: boolean };
+export type City = NamedPair;
+export type IncomeType = NamedPair;
+
+export const PROOFS = ["none", "photo", "photo_or_video"] as const;
+export type Proof = (typeof PROOFS)[number];
+
+/** What the admin sets on an expense category: who picks it, what an expense of it is tied to, the proof, the extra fields. */
+export type CategorySettings = {
+  allowDriver: boolean;
+  allowOwner: boolean;
+  scopeTrip: boolean;
+  scopeTruck: boolean;
+  scopeCompany: boolean;
+  proof: Proof;
+  hasFuelFields: boolean;
+  hasLoadField: boolean;
+};
+
+/** A category, or a subcategory (`parentId` says of which). `systemCode` marks the two the app itself uses. */
+export type Category = CategorySettings & {
+  id: number;
+  parentId: number | null;
+  nameRu: string;
+  nameUz: string;
+  systemCode: "salary" | "other" | null;
+  isActive: boolean;
+};
+export type CategoryNode = Category & { subcategories: Category[] };
+
 /** What the Telegram Login Widget hands to the page; sent to the server as it is, the server checks `hash`. */
 export type TelegramWidgetUser = {
   id: number;
@@ -78,6 +129,12 @@ const ERROR_TEXT = {
   invite_expired: "error.invite_expired",
   invite_revoked: "error.invite_revoked",
   invite_used: "error.invite_used",
+  duplicate: "error.duplicate",
+  not_a_driver: "error.not_a_driver",
+  already_linked: "error.already_linked",
+  driver_card_linked: "error.driver_card_linked",
+  too_deep: "error.too_deep",
+  system_category: "error.system_category",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -146,3 +203,39 @@ export const fetchInvites = () => request<{ invites: Invite[] }>("GET", "/api/in
 export const createInvite = (input: { name: string; role: Role }) =>
   request<{ invite: Invite }>("POST", "/api/invites", input).then((answer) => answer.invite);
 export const revokeInvite = (id: number) => request<{ invite: Invite }>("POST", `/api/invites/${id}/revoke`).then((answer) => answer.invite);
+
+/** The calls of a plain reference list: read it, add a row, change a row (its fields, or switch it off and on). */
+export type ListApi<Item, Input> = {
+  fetch: () => Promise<Item[]>;
+  add: (input: Input) => Promise<Item>;
+  change: (id: number, change: Partial<Input> & { isActive?: boolean }) => Promise<Item>;
+};
+
+function listApi<Item, Input>(path: string, plural: string, singular: string): ListApi<Item, Input> {
+  return {
+    fetch: () => request<Record<string, Item[]>>("GET", path).then((answer) => answer[plural] ?? []),
+    add: (input) => request<Record<string, Item>>("POST", path, input).then((answer) => answer[singular]!),
+    change: (id, change) => request<Record<string, Item>>("PATCH", `${path}/${id}`, change).then((answer) => answer[singular]!),
+  };
+}
+
+export type TruckInput = { plate: string; trailerType: TrailerType };
+/** `phone` null is no phone; `userId` null is no Telegram account. */
+export type DriverInput = { name: string; phone: string | null; defaultSalaryMinor: number; userId: number | null };
+export type ClientInput = { name: string; phone: string | null };
+export type NamedPairInput = { nameRu: string; nameUz: string };
+
+export const trucksApi = listApi<Truck, TruckInput>("/api/trucks", "trucks", "truck");
+export const driversApi = listApi<Driver, DriverInput>("/api/drivers", "drivers", "driver");
+export const clientsApi = listApi<Client, ClientInput>("/api/clients", "clients", "client");
+export const citiesApi = listApi<City, NamedPairInput>("/api/cities", "cities", "city");
+export const incomeTypesApi = listApi<IncomeType, NamedPairInput>("/api/income-types", "incomeTypes", "incomeType");
+
+export type CategoryInput = CategorySettings & { nameRu: string; nameUz: string };
+
+export const fetchCategories = () => request<{ categories: CategoryNode[] }>("GET", "/api/expense-categories").then((answer) => answer.categories);
+/** A new category, or with `parentId` a subcategory of that category. */
+export const addCategory = (input: CategoryInput & { parentId?: number }) =>
+  request<{ category: Category }>("POST", "/api/expense-categories", input).then((answer) => answer.category);
+export const changeCategory = (id: number, change: Partial<CategoryInput> & { isActive?: boolean }) =>
+  request<{ category: Category }>("PATCH", `/api/expense-categories/${id}`, change).then((answer) => answer.category);

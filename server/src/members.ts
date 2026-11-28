@@ -66,7 +66,9 @@ export async function registerMembers(app: FastifyInstance, options: { pool: pg.
       if (error instanceof AccountError) {
         // A member of another company is, from here, no member at all.
         if (error.code === "member_not_found") return reply.code(404).send({ error: "not_found" });
-        if (error.code === "already_member" || error.code === "last_admin") return reply.code(409).send({ error: error.code });
+        if (error.code === "already_member" || error.code === "last_admin" || error.code === "driver_card_linked") {
+          return reply.code(409).send({ error: error.code });
+        }
       }
       throw error;
     }

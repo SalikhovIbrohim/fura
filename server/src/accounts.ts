@@ -22,7 +22,7 @@ export type Member = {
   isActive: boolean;
 };
 
-export type AccountErrorCode = "company_not_found" | "already_member" | "member_not_found" | "last_admin";
+export type AccountErrorCode = "company_not_found" | "already_member" | "member_not_found" | "last_admin" | "driver_card_linked";
 
 /** A change that the rules of accounts refuse. The code is for the caller to turn into an answer. */
 export class AccountError extends Error {
@@ -51,8 +51,19 @@ function toMember(row: MemberRow): Member {
 export type Company = { id: number; name: string; appName: string };
 
 /**
- * Creates a company with everything it cannot live without, in one transaction: its settings row and all
- * currencies of the global list. The acting user is the system (no membership exists yet).
+ * Gives a company the starting set of its reference lists: the expense categories with their subcategories and the
+ * income types. The set is written once, in SQL (`seed_company_defaults` in migrations/0004_categories.sql), which
+ * the migration itself calls for the companies that were there before it. A list that has rows already is left as
+ * it is, so calling this again changes nothing.
+ */
+export async function seedCompanyDefaults(client: pg.Pool | pg.PoolClient, companyId: string | number): Promise<void> {
+  await client.query("SELECT seed_company_defaults($1)", [companyId]);
+}
+
+/**
+ * Creates a company with everything it cannot live without, in one transaction: its settings row, all currencies
+ * of the global list, and the starting set of expense categories and income types. The acting user is the system
+ * (no membership exists yet).
  */
 export async function createCompany(pool: pg.Pool, input: { name: string; appName?: string }): Promise<Company> {
   const name = input.name.trim();
@@ -65,6 +76,7 @@ export async function createCompany(pool: pg.Pool, input: { name: string; appNam
       "INSERT INTO company_currencies (company_id, currency_code) SELECT $1, code FROM currencies ORDER BY code",
       [id],
     );
+    await seedCompanyDefaults(client, id);
     return { id: Number(id), name, appName };
   });
 }
@@ -132,6 +144,10 @@ export async function addMember(
  * An admin who stops being one (access taken away, or another role) loses the invites they handed out that nobody has
  * used yet: they are revoked here, in the same transaction, at `at` and in the name of `actor` (the member of this
  * company who makes the change; null is the system). Otherwise a link kept in a pocket would let them back in.
+ *
+ * A member whose account a driver's card is linked to (`drivers.user_id`) stays a driver: another role is refused
+ * with "driver_card_linked" until the card is unlinked. Linking a card takes the same company lock, so the two
+ * cannot pass each other.
  */
 export async function updateMember(
   client: pg.PoolClient,
@@ -158,6 +174,11 @@ export async function updateMember(
       [input.companyId, input.userId],
     );
     if (others.rowCount === 0) throw new AccountError("last_admin");
+  }
+
+  if (current.role === "driver" && role !== "driver") {
+    const card = await client.query("SELECT 1 FROM drivers WHERE company_id = $1 AND user_id = $2", [input.companyId, input.userId]);
+    if (card.rowCount !== 0) throw new AccountError("driver_card_linked");
   }
 
   const name = input.name ?? current.name;

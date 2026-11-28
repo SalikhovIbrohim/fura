@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ROLES } from "./api";
+import { DICTIONARY } from "./i18n";
 import { SECTIONS, sectionsOf, TAB_SLOTS, tabsOf, type SectionKey } from "./sections";
 
 describe("the sections of a role", () => {
-  it("gives the admin the home, the people and the settings", () => {
-    expect(sectionsOf("admin")).toEqual(["home", "people", "settings"]);
+  it("gives the admin the home, the people, the reference lists and the settings", () => {
+    expect(sectionsOf("admin")).toEqual(["home", "people", "reference", "settings"]);
   });
 
   it("gives the owner, the driver and the office the home and the settings", () => {
@@ -13,8 +14,21 @@ describe("the sections of a role", () => {
     expect(sectionsOf("office")).toEqual(["home", "settings"]);
   });
 
-  it("keeps the people for the admin alone", () => {
+  it("keeps the people and the reference lists for the admin alone", () => {
     expect(SECTIONS.people.roles).toEqual(["admin"]);
+    expect(SECTIONS.reference.roles).toEqual(["admin"]);
+    for (const role of ROLES.filter((item) => item !== "admin")) {
+      expect(sectionsOf(role), role).not.toContain("people");
+      expect(sectionsOf(role), role).not.toContain("reference");
+    }
+  });
+
+  it("names every section with a text both languages have", () => {
+    for (const key of Object.keys(SECTIONS) as SectionKey[]) {
+      expect(DICTIONARY.ru[SECTIONS[key].label], key).toBeTruthy();
+      expect(DICTIONARY.uz[SECTIONS[key].label], key).toBeTruthy();
+    }
+    expect(DICTIONARY.ru[SECTIONS.reference.label]).toBe("Справочники");
   });
 
   it("starts every role at the home and ends it at the settings", () => {
@@ -28,7 +42,7 @@ describe("the sections of a role", () => {
 
 describe("the bottom bar of a phone", () => {
   it("holds every section while they fit", () => {
-    expect(tabsOf(sectionsOf("admin"))).toEqual(["home", "people", "settings"]);
+    expect(tabsOf(sectionsOf("admin"))).toEqual(["home", "people", "reference", "settings"]);
     expect(tabsOf(sectionsOf("driver"))).toEqual(["home", "settings"]);
   });
 

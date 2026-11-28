@@ -2,9 +2,11 @@ import { extname, relative, sep } from "node:path";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import { registerAuth } from "./auth.js";
+import { registerCategories } from "./categories.js";
 import { parseOrigin } from "./config.js";
 import { registerCurrencies } from "./currencies.js";
 import { createDatabase } from "./db.js";
+import { registerFleet } from "./fleet.js";
 import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
 import { isApiPath, pathnameOf, withoutInviteCode } from "./paths.js";
@@ -164,6 +166,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerMembers(app, { pool: database.pool, now });
   await registerInvites(app, { pool: database.pool, now, botUsername: options.telegramBotUsername, ownOrigin });
   await registerCurrencies(app, { pool: database.pool });
+  await registerFleet(app, { pool: database.pool });
+  await registerCategories(app, { pool: database.pool });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({

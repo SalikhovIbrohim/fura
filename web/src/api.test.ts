@@ -24,7 +24,23 @@ describe("the code of a failed answer", () => {
 
 describe("the text of an error", () => {
   it("is the dictionary's for every code of the contract", () => {
-    for (const code of ["bad_signature", "expired", "no_access", "unauthorized", "forbidden", "bad_request", "already_member", "last_admin"]) {
+    for (const code of [
+      "bad_signature",
+      "expired",
+      "no_access",
+      "unauthorized",
+      "forbidden",
+      "bad_request",
+      "already_member",
+      "last_admin",
+      // The reference lists.
+      "duplicate",
+      "not_a_driver",
+      "already_linked",
+      "driver_card_linked",
+      "too_deep",
+      "system_category",
+    ]) {
       expect(errorTextKey(new ApiError(code, 400)), code).toBe(`error.${code}`);
       expect(errorTextKey(code), code).toBe(`error.${code}`);
     }

@@ -26,7 +26,8 @@ Commands:
   migrate                             apply the database migrations that have not run yet
                                       (the server does this at start too)
   create-company --name <name> [--app-name <name>]
-                                      a company with its settings and currencies; prints its id.
+                                      a company with its settings, currencies and the starting expense
+                                      categories and income types; prints its id.
                                       One installation normally has one company
   add-member     --company <id> --telegram-id <id> --name <name> --role <${ROLES.join("|")}>
                                       let a Telegram account into the company by its numeric id.

@@ -138,6 +138,11 @@ export async function acceptInvite(
   let userId = existing.rows[0]?.user_id;
   if (userId !== undefined) {
     // Was here before and lost access: back in, as whom the invite says. Sessions left from before end here too.
+    // A driver's card linked to the account goes with the role of a driver only: an invite into another role takes
+    // the link off (the card itself stays), in the name of the admin who invited.
+    if (invite.role !== "driver") {
+      await client.query("UPDATE drivers SET user_id = NULL WHERE company_id = $1 AND user_id = $2", [invite.company_id, userId]);
+    }
     await updateMember(client, {
       companyId: invite.company_id,
       userId,
