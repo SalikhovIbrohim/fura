@@ -102,6 +102,49 @@ describe("the words of the cash desk", () => {
   });
 });
 
+describe("the words of trips and loads", () => {
+  const tripKeys = (Object.keys(DICTIONARY.ru) as TextKey[]).filter((key) => key.startsWith("trips.") || key === "section.trips");
+  const cashKeys: TextKey[] = ["cash.field.trip", "cash.field.load", "cash.badTrip", "cash.badLoad", "cash.noTrips", "cash.noLoads", "cash.tripOf"];
+  const errorCodes = ["wrong_status", "trip_in_use", "truck_busy", "driver_busy", "number_taken", "client_fixed", "load_cancelled", "load_in_use"];
+
+  it("are there in both languages, each a text of its own", () => {
+    expect(tripKeys.length).toBeGreaterThanOrEqual(80);
+    for (const key of [...tripKeys, ...cashKeys, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
+      expect(DICTIONARY.ru[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).not.toBe(DICTIONARY.ru[key]);
+    }
+  });
+
+  it("name the section, the four states of a trip and the action that sends it on its way", () => {
+    expect(translate("ru", "section.trips")).toBe("Рейсы");
+    expect(translate("uz", "section.trips")).toBe("Reyslar");
+    expect((["created", "in_transit", "closed_by_driver", "confirmed"] as const).map((status) => translate("ru", `trips.status.${status}`))).toEqual(["Создан", "В пути", "Закрыт водителем", "Подтверждён"]);
+    expect((["created", "in_transit", "closed_by_driver", "confirmed"] as const).map((status) => translate("uz", `trips.status.${status}`))).toEqual(["Yaratilgan", "Yoʻlda", "Haydovchi yopgan", "Tasdiqlangan"]);
+    expect(translate("ru", "trips.new")).toBe("Новый рейс");
+    expect(translate("ru", "trips.start")).toBe("В путь");
+    expect(translate("ru", "trips.title", { number: 14 })).toBe("Рейс № 14");
+    expect(translate("uz", "trips.title", { number: 14 })).toBe("Reys № 14");
+  });
+
+  it("name the parts of the page of a trip: the loads, the expenses and the five figures", () => {
+    expect((["trips.loads", "trips.expenses", "trips.expenses.add", "trips.loads.add"] as const).map((key) => translate("ru", key))).toEqual(["Грузы", "Расходы", "Добавить расход", "Добавить груз"]);
+    for (const figure of ["income", "expenses", "salary", "fx", "profit"] as const) {
+      expect(translate("ru", `trips.totals.${figure}`), figure).toBeTruthy();
+      expect(translate("uz", `trips.totals.${figure}`), figure).toBeTruthy();
+    }
+    expect(translate("ru", "trips.paid.unpaid")).toBe("Не оплачен");
+    expect(translate("ru", "cash.tripOption", { number: 14, plate: "01 A 123 BC", driver: "Сардор" })).toBe("Рейс № 14 · 01 A 123 BC · Сардор");
+    expect(translate("ru", "reference.scope.trip")).toBe("Рейс");
+    expect(translate("uz", "reference.scope.trip")).toBe("Reys");
+  });
+
+  it("have a text for every refusal of the server trips and loads can run into", async () => {
+    const { errorTextKey } = await import("./api");
+    for (const code of errorCodes) expect(errorTextKey(code), code).toBe(`error.${code}`);
+  });
+});
+
 describe("translate", () => {
   it("gives the text of the language", () => {
     expect(translate("ru", "section.settings")).toBe("Настройки");

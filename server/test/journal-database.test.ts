@@ -8,10 +8,13 @@ import {
   NOT_NULL,
   UNIQUE,
   attempt,
+  committedLoad,
+  insertCities,
   insertDocument,
   insertLine,
   insertPair,
   insertReversal,
+  insertTrip,
   lineParams,
   refusedInside,
   rejected,
@@ -39,6 +42,9 @@ describe("the database of the journal", () => {
   let otherDriverId: number;
   let otherClientId: number;
   let otherCategoryId: number;
+  /** A trip of the first company on its truck with its driver, and a load of that trip for its client. */
+  let tripId: number;
+  let loadId: string;
 
   const idOf = async (sql: string, params: unknown[] = []): Promise<number> => Number((await pool.query<{ id: string }>(sql, params)).rows[0]!.id);
   const one = async <Row extends pg.QueryResultRow>(sql: string, params: unknown[] = []): Promise<Row> => (await pool.query<Row>(sql, params)).rows[0]!;
@@ -67,6 +73,8 @@ describe("the database of the journal", () => {
     outsiderId = (await app.admin.addMember(second, 2001, "Admin Two", "admin")).userId;
     ({ truck: truckId, driver: driverId, client: clientId, category: categoryId } = await references(first, "01 A 111 AA"));
     ({ truck: otherTruckId, driver: otherDriverId, client: otherClientId, category: otherCategoryId } = await references(second, "02 B 222 BB"));
+    tripId = await insertTrip(pool, first, truckId, driverId);
+    loadId = (await committedLoad(pool, first, { tripId, clientId, cities: await insertCities(pool, first) })).id;
   });
 
   afterAll(async () => {
@@ -368,8 +376,6 @@ describe("the database of the journal", () => {
   });
 
   describe("the dimensions of a line", () => {
-    const LOAD = "0b0f6a46-58a5-4b63-9f5e-6f4b2a0d7c11";
-    const TRIP = 7;
     type Name = keyof Dimensions;
     type Rule = { account: string; allowed: Name[][]; refused: Name[][] };
     const nothing: Name[][] = [["driver_id"], ["client_id"], ["truck_id"], ["trip_id", "truck_id"], ["load_id"], ["category_id"]];
@@ -434,13 +440,12 @@ describe("the database of the journal", () => {
     });
 
     it.each(RULES)("$account: takes the dimensions it requires and allows, and no others", async (rule) => {
-      const values: Dimensions = { driver_id: driverId, client_id: clientId, trip_id: TRIP, truck_id: truckId, load_id: LOAD, category_id: categoryId };
+      // The trip is on this truck, the load is of this trip and of this client: the pairs agree, so only the table of accounts speaks.
+      const values: Dimensions = { driver_id: driverId, client_id: clientId, trip_id: tripId, truck_id: truckId, load_id: loadId, category_id: categoryId };
       const pick = (names: Name[]): Dimensions => Object.fromEntries(names.map((name) => [name, values[name]]));
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        // As ticket 6 will leave the table, so the rules about trips and loads can be shown now. Taken back below.
-        await client.query("ALTER TABLE entry_lines DROP CONSTRAINT entry_lines_no_trips_yet");
         const id = uuid();
         // A load stands in a line of a client's debt only in the accrual of that load.
         await insertDocument(client, first, id, "load_accrual");
@@ -474,12 +479,11 @@ describe("the database of the journal", () => {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        await client.query("ALTER TABLE entry_lines DROP CONSTRAINT entry_lines_no_trips_yet");
         const kinds = { load_accrual: ACCEPTED, opening_balance: ACCEPTED, client_payment: { code: CHECK, constraint: "entry_lines_load_accrual_check" }, revaluation: { code: CHECK, constraint: "entry_lines_load_accrual_check" } };
         for (const [kind, answer] of Object.entries(kinds)) {
           const id = uuid();
           await insertDocument(client, first, id, kind);
-          expect(await refusedInside(client, LINE_SQL, lineParams(first, id, "client_receivable", "USD", 100, 1, 100, { client_id: clientId, load_id: LOAD })), kind).toEqual(answer);
+          expect(await refusedInside(client, LINE_SQL, lineParams(first, id, "client_receivable", "USD", 100, 1, 100, { client_id: clientId, load_id: loadId })), kind).toEqual(answer);
           // Without the load the line is fine in any of them.
           expect(await refusedInside(client, LINE_SQL, lineParams(first, id, "client_receivable", "USD", 100, 1, 100, { client_id: clientId })), kind).toEqual(ACCEPTED);
         }
@@ -524,59 +528,23 @@ describe("the database of the journal", () => {
     });
   });
 
-  describe("no trips yet", () => {
-    it("a document, a line, an expense and a mirror row cannot name a trip, a load or an attachment while those tables are not there", async () => {
-      const load = uuid();
-
-      expect(await attempt(pool, (client) => insertPair(client, first, uuid(), "salary_accrual", "2026-11-20", { trip_id: 1 }))).toEqual({ code: CHECK, constraint: "documents_no_trips_yet" });
-      expect(await attempt(pool, (client) => insertPair(client, first, uuid(), "salary_accrual", "2026-11-20", { trip_id: 1, truck_id: truckId }))).toEqual({ code: CHECK, constraint: "documents_no_trips_yet" });
-
-      const lines: Array<[string, Dimensions]> = [
-        ["expense", { category_id: categoryId, trip_id: 1, truck_id: truckId }],
-        ["expense", { category_id: categoryId, trip_id: 1, truck_id: truckId, load_id: load }],
-        ["income", { load_id: load, trip_id: 1, truck_id: truckId }],
-        ["driver_payable", { driver_id: driverId, trip_id: 1 }],
-        ["fx_difference", { trip_id: 1, truck_id: truckId }],
-        ["client_receivable", { client_id: clientId, load_id: load }],
-      ];
-      for (const [account, dimensions] of lines) {
-        const answer = await attempt(pool, async (client) => {
-          const id = uuid();
-          await insertDocument(client, first, id, "load_accrual");
-          await insertLine(client, first, id, account, "USD", 100, 1, 100, dimensions);
-        });
-        expect(answer, account).toEqual({ code: CHECK, constraint: "entry_lines_no_trips_yet" });
-      }
-
+  describe("what still waits for its table", () => {
+    it("a mirror row cannot name an attachment while that table is not there", async () => {
       const document = await committed(first, "cash_expense");
-      const expense = (extra: string, values: string) =>
-        rejected(
-          pool,
-          `INSERT INTO expenses (id, company_id, document_id, doc_kind, category_id, paid_from, scope, truck_id, amount_minor, currency_code${extra})
-           VALUES ($1, $2, $3, 'cash_expense', $4, 'cash', $5, $6, 100, 'USD'${values})`,
-          [uuid(), first, document, categoryId, extra.includes("trip_id") ? "trip" : "truck", truckId],
-        );
-      expect(await expense(", trip_id", ", 1")).toEqual({ code: CHECK, constraint: "expenses_no_trips_yet" });
-      expect(await expense(", trip_id, load_id", `, 1, '${load}'`)).toEqual({ code: CHECK, constraint: "expenses_no_trips_yet" });
-      expect(await expense(", load_id", `, '${load}'`)).toEqual({ code: CHECK, constraint: "expenses_load_trip_check" });
-
       const outbox = (columns: string, values: string, event = "created") =>
         rejected(pool, `INSERT INTO outbox_messages (company_id, channel, event, ${columns}) VALUES ($1, 'telegram', '${event}', ${values})`, [first]);
-      expect(await outbox("trip_id", "1", "trip_closed")).toEqual({ code: CHECK, constraint: "outbox_messages_no_trips_yet" });
-      expect(await outbox("document_id, trip_id", `'${document}', 1`)).toEqual({ code: CHECK, constraint: "outbox_messages_no_trips_yet" });
+
       expect(await outbox("document_id, attachment_id", `'${document}', 1`, "proof_added")).toEqual({ code: CHECK, constraint: "outbox_messages_no_attachments_yet" });
     });
 
-    it("once trips are there, a document that names a trip names its truck too", async () => {
+    it("a document that names a trip names its truck too", async () => {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        // As ticket 6 will leave the table. Taken back below.
-        await client.query("ALTER TABLE documents DROP CONSTRAINT documents_no_trips_yet");
         const document = "INSERT INTO documents (id, company_id, kind, doc_date, trip_id, truck_id) VALUES ($1, $2, 'salary_accrual', '2026-11-20', $3, $4)";
 
-        expect(await refusedInside(client, document, [uuid(), first, 1, null])).toEqual({ code: CHECK, constraint: "documents_trip_truck_check" });
-        expect(await refusedInside(client, document, [uuid(), first, 1, truckId])).toEqual(ACCEPTED);
+        expect(await refusedInside(client, document, [uuid(), first, tripId, null])).toEqual({ code: CHECK, constraint: "documents_trip_truck_check" });
+        expect(await refusedInside(client, document, [uuid(), first, tripId, truckId])).toEqual(ACCEPTED);
         expect(await refusedInside(client, document, [uuid(), first, null, truckId])).toEqual(ACCEPTED);
       } finally {
         await client.query("ROLLBACK");
@@ -604,7 +572,7 @@ describe("the database of the journal", () => {
       }
     });
 
-    it("the columns are there with their types, waiting for the keys the later tickets add", async () => {
+    it("the columns of the trip, the load and the attachment are there with their types", async () => {
       const columns = await pool.query<{ table_name: string; column_name: string; data_type: string }>(
         `SELECT table_name, column_name, data_type FROM information_schema.columns
           WHERE table_schema = 'public' AND column_name IN ('trip_id', 'load_id', 'attachment_id')

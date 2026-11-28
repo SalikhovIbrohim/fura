@@ -133,3 +133,79 @@ export async function insertReversal(db: Db, companyId: number | string, origina
     [id, originalId],
   );
 }
+
+/** A trip written straight into the table: "created", numbered after the last one of its company unless said. Returns its id. */
+export async function insertTrip(db: Db, companyId: number | string, truckId: number | string, driverId: number | string, extra: Record<string, unknown> = {}): Promise<number> {
+  const names = Object.keys(extra);
+  const number = names.includes("number") ? "" : ", number";
+  const result = await db.query<{ id: string }>(
+    `INSERT INTO trips (company_id, truck_id, driver_id${number}${names.map((name) => `, ${name}`).join("")})
+     VALUES ($1, $2, $3${number === "" ? "" : ", (SELECT COALESCE(max(number), 0) + 1 FROM trips WHERE company_id = $1)"}${names.map((_name, index) => `, $${index + 4}`).join("")})
+     RETURNING id`,
+    [companyId, truckId, driverId, ...Object.values(extra)],
+  );
+  return Number(result.rows[0]!.id);
+}
+
+/** A trip that is on its way: written "created", as every trip is, and started. */
+export async function insertTripInTransit(db: Db, companyId: number | string, truckId: number | string, driverId: number | string): Promise<number> {
+  const id = await insertTrip(db, companyId, truckId, driverId);
+  await db.query("UPDATE trips SET status = 'in_transit', started_on = '2026-11-20' WHERE id = $1", [id]);
+  return id;
+}
+
+/** Two cities of a company, for the route of a load. */
+export async function insertCities(db: Db, companyId: number | string): Promise<[number, number]> {
+  const city = async (ru: string, uz: string) => Number((await db.query<{ id: string }>("INSERT INTO cities (company_id, name_ru, name_uz) VALUES ($1, $2, $3) RETURNING id", [companyId, ru, uz])).rows[0]!.id);
+  return [await city("Ташкент", "Toshkent"), await city("Москва", "Moskva")];
+}
+
+export const LOAD_SQL = `INSERT INTO loads (id, company_id, kind, trip_id, client_id, from_city_id, to_city_id, load_date, amount_minor, currency_code, accrual_document_id, accrual_kind)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`;
+
+export type LoadSpec = {
+  id?: string;
+  documentId?: string;
+  /** The trip of the load; none for the debt of a client on the day the books began (kind "opening"). */
+  tripId: number | null;
+  clientId: number;
+  cities?: readonly [number, number];
+  day?: string;
+  amount?: number;
+};
+
+/**
+ * A load with its accrual, written straight into the tables: the row, the document and its two lines (Dr the debt of
+ * the client / Cr the income of the trip, or the owner's capital for an opening debt), in dollars. The pointer of the
+ * load is checked at commit, so `db` is a connection inside a transaction (or use `committedLoad`).
+ */
+export async function insertLoad(db: Db, companyId: number | string, spec: LoadSpec): Promise<{ id: string; documentId: string }> {
+  const id = spec.id ?? uuid();
+  const documentId = spec.documentId ?? uuid();
+  const amount = spec.amount ?? 10000;
+  const day = spec.day ?? "2026-11-20";
+  const trip = spec.tripId === null ? null : (await db.query<{ truck_id: string }>("SELECT truck_id FROM trips WHERE id = $1", [spec.tripId])).rows[0]!;
+  const kind = trip ? "load_accrual" : "opening_balance";
+  await db.query(LOAD_SQL, [id, companyId, trip ? "trip" : "opening", spec.tripId, spec.clientId, spec.cities?.[0] ?? null, spec.cities?.[1] ?? null, day, amount, "USD", documentId, kind]);
+  await insertDocument(db, companyId, documentId, kind, day, trip ? { trip_id: spec.tripId, truck_id: trip.truck_id } : {});
+  await insertLine(db, companyId, documentId, "client_receivable", "USD", amount, 1, amount, { client_id: spec.clientId, load_id: id });
+  if (trip) await insertLine(db, companyId, documentId, "income", "USD", -amount, 1, -amount, { load_id: id, trip_id: spec.tripId, truck_id: trip.truck_id });
+  else await insertLine(db, companyId, documentId, "owner_equity", "USD", -amount, 1, -amount);
+  return { id, documentId };
+}
+
+/** `insertLoad` in a transaction of its own, committed. */
+export async function committedLoad(pool: pg.Pool, companyId: number | string, spec: LoadSpec): Promise<{ id: string; documentId: string }> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const load = await insertLoad(client, companyId, spec);
+    await client.query("COMMIT");
+    return load;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}

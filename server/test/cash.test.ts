@@ -22,6 +22,8 @@ type Operation = {
   scope: string | null;
   category: (Named & { parent: Named | null }) | null;
   truck: { id: number; plate: string } | null;
+  trip: { id: number; number: number } | null;
+  loadId: string | null;
   createdBy: string | null;
   createdAt: string;
   hiddenAt: string | null;
@@ -260,6 +262,8 @@ describe("the cash desk", () => {
         scope: null,
         category: null,
         truck: null,
+        trip: null,
+        loadId: null,
         createdBy: "Владелец",
         createdAt: NOON.toISOString(),
         hiddenAt: null,

@@ -18,6 +18,7 @@ type SectionInfo = {
 export const SECTIONS = {
   home: { label: "section.home", icon: "home", roles: ROLES },
   cash: { label: "section.cash", icon: "cash", roles: ["admin", "owner"] },
+  trips: { label: "section.trips", icon: "truck", roles: ["admin", "owner"] },
   people: { label: "section.people", icon: "people", roles: ["admin"] },
   reference: { label: "section.reference", icon: "book", roles: ["admin"] },
   settings: { label: "section.settings", icon: "settings", roles: ROLES },

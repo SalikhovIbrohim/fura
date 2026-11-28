@@ -17,7 +17,7 @@ import {
   type LineInput,
   type PostedDocument,
 } from "../src/journal.js";
-import { uuid } from "./helpers/journal.js";
+import { committedLoad, insertCities, insertTrip, uuid } from "./helpers/journal.js";
 import { startTestApp, type TestApp } from "./helpers/test-app.js";
 
 const ZONE = "Asia/Tashkent";
@@ -380,13 +380,50 @@ describe("the journal", () => {
       expect(await against({ account: "client_receivable", ...usd, clientId: 999_999 })).toBe("bad_dimensions");
       expect(await against({ account: "expense", ...usd, categoryId: other.categoryId })).toBe("bad_dimensions");
       expect(await against({ account: "expense", ...usd, categoryId: main.categoryId, truckId: other.truckId })).toBe("bad_dimensions");
-      // No trips yet: nothing is posted against one.
-      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId, tripId: 1, truckId: main.truckId })).toBe("bad_dimensions");
-      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId, tripId: 1 })).toBe("bad_dimensions");
-      expect(await refusal(post(main, { tripId: 1, truckId: main.truckId, lines: contribution("USD", 100n) }))).toBe("bad_dimensions");
-      expect(await refusal(post(main, { tripId: 1, lines: contribution("USD", 100n) }))).toBe("bad_dimensions");
+      // A trip that is not there: nothing is posted against it.
+      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId, tripId: 999_999, truckId: main.truckId })).toBe("bad_dimensions");
+      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId, tripId: 999_999 })).toBe("bad_dimensions");
+      expect(await refusal(post(main, { tripId: 999_999, truckId: main.truckId, lines: contribution("USD", 100n) }))).toBe("bad_dimensions");
+      expect(await refusal(post(main, { tripId: 999_999, lines: contribution("USD", 100n) }))).toBe("bad_dimensions");
       expect(await refusal(post(main, { truckId: other.truckId, lines: contribution("USD", 100n) }))).toBe("bad_dimensions");
       expect(journalStatus("bad_dimensions")).toBe(400);
+    });
+
+    it("refuses a trip or a load that is not the company's, and pairs that do not belong together: bad_dimensions, not an error of the database", async () => {
+      // Two trips of the company on two trucks, a load of the first for the client, and a trip and a load of another company.
+      const secondTruck = Number((await pool.query<{ id: string }>("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '01 Z 999 ZZ', 'tent') RETURNING id", [main.id])).rows[0]!.id);
+      const secondClient = Number((await pool.query<{ id: string }>("INSERT INTO clients (company_id, name) VALUES ($1, 'Second') RETURNING id", [main.id])).rows[0]!.id);
+      const [trip, anotherTrip] = [await insertTrip(pool, main.id, main.truckId, main.driverId), await insertTrip(pool, main.id, secondTruck, main.driverId)];
+      const load = (await committedLoad(pool, main.id, { tripId: trip, clientId: main.clientId, cities: await insertCities(pool, main.id) })).id;
+      const theirTrip = await insertTrip(pool, other.id, other.truckId, other.driverId);
+      const theirLoad = (await committedLoad(pool, other.id, { tripId: theirTrip, clientId: other.clientId, cities: await insertCities(pool, other.id) })).id;
+      const usd = { currency: "USD", amountMinor: 100n };
+      const against = (line: LineInput, document: Partial<DocumentContent> = {}) => refusal(post(main, { kind: "load_accrual", ...document, lines: [line, { account: "cash", currency: "USD", amountMinor: -100n }] }));
+      const documents = (await pool.query("SELECT 1 FROM documents WHERE company_id = $1", [main.id])).rowCount;
+
+      // The document: a trip of another company, a truck that is not the trip's.
+      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId }, { tripId: theirTrip, truckId: main.truckId })).toBe("bad_dimensions");
+      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId }, { tripId: trip, truckId: secondTruck })).toBe("bad_dimensions");
+      // A line: a trip of another company, a truck that is not the trip's.
+      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId, tripId: theirTrip, truckId: main.truckId })).toBe("bad_dimensions");
+      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId, tripId: trip, truckId: secondTruck })).toBe("bad_dimensions");
+      expect(await against({ account: "fx_difference", ...usd, tripId: trip, truckId: secondTruck })).toBe("bad_dimensions");
+      expect(await against({ account: "driver_payable", ...usd, driverId: main.driverId, tripId: theirTrip })).toBe("bad_dimensions");
+      // A load: of another company, not there at all, of another trip, of another client.
+      expect(await against({ account: "income", ...usd, loadId: theirLoad, tripId: trip, truckId: main.truckId })).toBe("bad_dimensions");
+      expect(await against({ account: "income", ...usd, loadId: uuid(), tripId: trip, truckId: main.truckId })).toBe("bad_dimensions");
+      expect(await against({ account: "income", ...usd, loadId: load, tripId: anotherTrip, truckId: secondTruck })).toBe("bad_dimensions");
+      expect(await against({ account: "expense", ...usd, categoryId: main.categoryId, loadId: load, tripId: anotherTrip, truckId: secondTruck })).toBe("bad_dimensions");
+      expect(await against({ account: "client_receivable", ...usd, clientId: secondClient, loadId: load })).toBe("bad_dimensions");
+      expect(await against({ account: "client_receivable", ...usd, clientId: main.clientId, loadId: theirLoad })).toBe("bad_dimensions");
+      expect((await pool.query("SELECT 1 FROM documents WHERE company_id = $1", [main.id])).rowCount).toBe(documents);
+
+      // What does belong together is posted: the income of the load in its trip on its truck, a commission on the load.
+      expect((await post(main, { kind: "cash_expense", tripId: trip, truckId: main.truckId, lines: [{ account: "expense", ...usd, categoryId: main.categoryId, loadId: load, tripId: trip, truckId: main.truckId }, { account: "cash", currency: "USD", amountMinor: -100n }] })).created).toBe(true);
+      // Reversed again, so the sums the later tests of this file read are what they were.
+      const kept = await post(main, { kind: "load_accrual", tripId: trip, truckId: main.truckId, lines: [{ account: "client_receivable", ...usd, clientId: main.clientId, loadId: load }, { account: "income", currency: "USD", amountMinor: -100n, loadId: load, tripId: trip, truckId: main.truckId }] });
+      expect(kept.created).toBe(true);
+      await reverse(main, kept.document.id);
     });
 
     it("refuses a currency the company does not work with: bad_currency", async () => {

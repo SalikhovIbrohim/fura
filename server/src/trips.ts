@@ -336,16 +336,13 @@ export async function requireOpenTrip(client: pg.PoolClient, companyId: string, 
 
 /** See the top of this file. */
 export async function requireLiveLoad(client: pg.PoolClient, companyId: string, tripId: number | string, loadId: string): Promise<void> {
-  const found = await client.query<{ trip_id: string | null; hidden_at: Date | null }>(
-    `SELECT l.trip_id, d.hidden_at
-       FROM loads l JOIN documents d ON d.company_id = l.company_id AND d.id = l.accrual_document_id
-      WHERE l.company_id = $1 AND l.id = $2
-        FOR SHARE OF l`,
-    [companyId, loadId],
-  );
+  // The row on its own, and its accrual afterwards: a request that waited here for a correction of the load must see
+  // the document the correction has just pointed it at.
+  const found = await client.query<{ trip_id: string | null; accrual_document_id: string }>("SELECT trip_id, accrual_document_id FROM loads WHERE company_id = $1 AND id = $2 FOR SHARE", [companyId, loadId]);
   const load = found.rows[0];
   if (!load || load.trip_id !== String(tripId)) throw notFound();
-  if (load.hidden_at !== null) throw conflict("load_cancelled");
+  const accrual = await client.query<{ hidden_at: Date | null }>("SELECT hidden_at FROM documents WHERE company_id = $1 AND id = $2", [companyId, load.accrual_document_id]);
+  if (accrual.rows[0]!.hidden_at !== null) throw conflict("load_cancelled");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -587,7 +584,8 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
     const tripId = request.params.id;
     const result = await act(request, reply, async (client) => {
       const who = acting(request);
-      if (body.fromCityId === body.toCityId) throw badRequest();
+      // A day the calendar does not have, a route from a city to itself: not a load.
+      if (!isDay(body.loadDate) || body.fromCityId === body.toCityId) throw badRequest();
       // A request that is here a second time is answered with what the first one wrote, whatever has changed since.
       const existed = await documentExists(client, body.documentId);
       let trip: TripRef | null;
@@ -626,20 +624,36 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
     return reply.code(result.created ? 201 : 200).send({ load: result.load });
   });
 
-  type StoredLoad = { trip_id: string; client_id: string; from_city_id: string; to_city_id: string; load_date: string; amount_minor: string; currency_code: string; accrual_document_id: string; hidden_at: Date | null };
+  type StoredLoad = {
+    trip_id: string;
+    client_id: string;
+    from_city_id: string;
+    to_city_id: string;
+    load_date: string;
+    amount_minor: string;
+    currency_code: string;
+    accrual_document_id: string;
+    /** The day of the accrual the load points at: the day of the load, or the day it was last corrected when the load is of a closed period. */
+    doc_date: string;
+    hidden_at: Date | null;
+  };
 
-  /** A load of a trip of the company, its row locked: a correction and a cancellation of one load go one after the other. */
+  /**
+   * A load of a trip of the company, its row locked: a correction and a cancellation of one load go one after the
+   * other. The row is locked on its own and its accrual is read afterwards: a request that waited here for another
+   * one must see the document the other one has just pointed the load at.
+   */
   const lockLoad = async (client: pg.PoolClient, companyId: string, id: string): Promise<StoredLoad> => {
-    const found = await client.query<StoredLoad>(
-      `SELECT l.trip_id, l.client_id, l.from_city_id, l.to_city_id, to_char(l.load_date, 'YYYY-MM-DD') AS load_date, l.amount_minor::text AS amount_minor, l.currency_code,
-              l.accrual_document_id, d.hidden_at
-         FROM loads l JOIN documents d ON d.company_id = l.company_id AND d.id = l.accrual_document_id
-        WHERE l.company_id = $1 AND l.id = $2 AND l.kind = 'trip'
-          FOR UPDATE OF l`,
+    const found = await client.query<Omit<StoredLoad, "doc_date" | "hidden_at">>(
+      `SELECT trip_id, client_id, from_city_id, to_city_id, to_char(load_date, 'YYYY-MM-DD') AS load_date, amount_minor::text AS amount_minor, currency_code, accrual_document_id
+         FROM loads
+        WHERE company_id = $1 AND id = $2 AND kind = 'trip'
+          FOR UPDATE`,
       [companyId, id],
     );
     if (!found.rows[0]) throw notFound();
-    return found.rows[0];
+    const accrual = await client.query<{ doc_date: string; hidden_at: Date | null }>("SELECT to_char(doc_date, 'YYYY-MM-DD') AS doc_date, hidden_at FROM documents WHERE company_id = $1 AND id = $2", [companyId, found.rows[0].accrual_document_id]);
+    return { ...found.rows[0], ...accrual.rows[0]! };
   };
 
   // The correction. What changes the money (the amount, the currency, the day) goes through the journal: the old
@@ -650,14 +664,15 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
     const body = request.body;
     const { id } = request.params;
     const load = await act(request, reply, async (client) => {
-      if (body.fromCityId === body.toCityId) throw badRequest();
+      if (!isDay(body.loadDate) || body.fromCityId === body.toCityId) throw badRequest();
       const stored = await lockLoad(client, companyId, id);
       const trip = await requireOpenTrip(client, companyId, stored.trip_id);
       // The lines of the journal name the load together with its client, and they never change: another client is
       // another load (cancel this one and add it anew).
       if (String(body.clientId) !== stored.client_id) throw conflict("client_fixed");
       const route = String(body.fromCityId) !== stored.from_city_id || String(body.toCityId) !== stored.to_city_id;
-      const money = body.amountMinor !== stored.amount_minor || body.currency !== stored.currency_code || body.loadDate !== stored.load_date;
+      const dated = body.loadDate !== stored.load_date;
+      const money = dated || body.amountMinor !== stored.amount_minor || body.currency !== stored.currency_code;
 
       let documentId = stored.accrual_document_id;
       const again = documentId === body.documentId;
@@ -679,15 +694,20 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
         if (route) await client.query("UPDATE loads SET from_city_id = $3, to_city_id = $4 WHERE company_id = $1 AND id = $2", [companyId, id, body.fromCityId, body.toCityId]);
         return loadOf(client, companyId, id);
       }
+      // The day of the new accrual. A correction that leaves the day of the load as it is leaves the day of its
+      // document as it is too (the journal then keeps its valuation); the two differ once a load of a closed period
+      // has been corrected, when the document is dated on the day of the correction.
+      const docDate = dated || again ? body.loadDate : stored.doc_date;
       const replaced = await replaceDocument(client, {
         ...acting(request),
         documentId,
-        document: { id: body.documentId, docDate: body.loadDate, tripId: trip.id, truckId: trip.truckId, lines: accrualLines(id, body, trip) },
+        document: { id: body.documentId, docDate, tripId: trip.id, truckId: trip.truckId, lines: accrualLines(id, body, trip) },
       });
       if (replaced.created) {
-        // The accrual of a closed period was corrected: the new document is dated today, and the load keeps the day
-        // the client owes from (the age of the debt counts from it).
-        const moved = replaced.document.docDate !== body.loadDate;
+        // The day the client owes from moves only when the journal took the new day as the day of the operation. It
+        // did not when the accrual corrected is of a closed period: the new document is then dated today and valued
+        // as before, and the load keeps its day (the age of the debt counts from it).
+        const moved = !dated || replaced.document.docDate !== body.loadDate || replaced.document.valueDate !== body.loadDate;
         await client.query("UPDATE loads SET accrual_document_id = $3, from_city_id = $4, to_city_id = $5, load_date = $6::date, amount_minor = $7, currency_code = $8 WHERE company_id = $1 AND id = $2", [
           companyId,
           id,

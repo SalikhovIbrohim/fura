@@ -130,9 +130,13 @@ export type CashOperation = {
   amountMinor: string;
   usdMinor: string;
   expenseId: string | null;
-  scope: "truck" | "company" | null;
+  scope: "trip" | "truck" | "company" | null;
   category: (CategoryName & { parent: CategoryName | null }) | null;
   truck: { id: number; plate: string } | null;
+  /** The trip of an expense on a trip, by the number people know it by; the truck is then the truck of that trip. */
+  trip: { id: number; number: number } | null;
+  /** The load a dispatcher's commission belongs to. */
+  loadId: string | null;
   createdBy: string | null;
   createdAt: string;
   hiddenAt: string | null;
@@ -146,7 +150,82 @@ export type CashOperations = { operations: CashOperation[]; nextBefore: string |
 
 /** What the money forms send. `id` is the UUID the form made when it opened: sent twice, recorded once. */
 export type CashMoneyInput = { id: string; docDate: string; currency: string; amountMinor: string };
-export type CashExpenseInput = CashMoneyInput & { categoryId: number; scope: "truck" | "company"; truckId: number | null };
+/**
+ * An expense of the desk. Tied to a trip it names the trip alone (the truck is the trip's own), and a load of that
+ * trip when its category asks for one; tied to a truck, the truck; tied to the company, nothing.
+ */
+export type CashExpenseInput = CashMoneyInput & { categoryId: number; scope: "trip" | "truck" | "company"; truckId: number | null; tripId: number | null; loadId: string | null };
+
+export const TRIP_STATUSES = ["created", "in_transit", "closed_by_driver", "confirmed"] as const;
+export type TripStatus = (typeof TRIP_STATUSES)[number];
+
+/**
+ * The figures of a trip, US cents out of the journal: what its loads accrued, what was spent on it (the salary
+ * apart), the salary accrued, what the driver's exchanges lost, and the profit (income minus the other three).
+ */
+export type TripTotals = { incomeUsdMinor: string; expensesUsdMinor: string; salaryUsdMinor: string; fxUsdMinor: string; profitUsdMinor: string };
+
+/** A trip: a round of a truck with a driver. `salaryMinor` is the driver's pay for it in US cents, a decimal string. */
+export type Trip = {
+  id: number;
+  number: number;
+  status: TripStatus;
+  truck: { id: number; plate: string };
+  driver: { id: number; name: string };
+  salaryMinor: string;
+  odometerStartKm: number | null;
+  odometerEndKm: number | null;
+  startedOn: string | null;
+  closedAt: string | null;
+  confirmedAt: string | null;
+  createdAt: string;
+  loadsCount: number;
+  totals: TripTotals;
+};
+
+/** A page of trips, newest first; `nextBefore` asks for the page after it; `nextNumber` is what a new trip would be numbered. */
+export type Trips = { trips: Trip[]; nextBefore: string | null; nextNumber: number };
+
+type CityName = { id: number; nameRu: string; nameUz: string };
+
+/**
+ * A load: one haul for one client inside a trip. `documentId` is its current accrual, `usdMinor` what it is worth in
+ * US cents at the reference rate of its day. `paymentStatus` is "unpaid" until payments come.
+ */
+export type Load = {
+  id: string;
+  tripId: number;
+  documentId: string;
+  client: { id: number; name: string };
+  fromCity: CityName;
+  toCity: CityName;
+  loadDate: string;
+  currency: string;
+  amountMinor: string;
+  usdMinor: string;
+  paymentStatus: "unpaid";
+  hiddenAt: string | null;
+};
+
+/** An expense of a trip that stands: from the cash desk, or (later) from the driver's wallet. */
+export type TripExpense = {
+  id: string;
+  documentId: string;
+  docDate: string;
+  category: CategoryName & { parent: CategoryName | null };
+  paidFrom: "cash" | "wallet";
+  loadId: string | null;
+  currency: string;
+  amountMinor: string;
+  usdMinor: string;
+};
+
+/** The page of a trip, with the server's "today" and the day the periods are closed through, for its forms. */
+export type TripDetail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; totals: TripTotals; today: string; closedThrough: string | null };
+
+export type TripInput = { truckId: number; driverId: number; number?: number; salaryMinor?: string; odometerStartKm?: number | null };
+/** What the form of a load sends. `documentId` is the id of the accrual the request writes: a new one for every correction. */
+export type LoadInput = { documentId: string; clientId: number; fromCityId: number; toCityId: number; loadDate: string; currency: string; amountMinor: string };
 
 /** What the Telegram Login Widget hands to the page; sent to the server as it is, the server checks `hash`. */
 export type TelegramWidgetUser = {
@@ -207,6 +286,14 @@ const ERROR_TEXT = {
   already_hidden: "error.already_hidden",
   category_not_allowed: "error.category_not_allowed",
   inactive: "error.inactive",
+  wrong_status: "error.wrong_status",
+  trip_in_use: "error.trip_in_use",
+  truck_busy: "error.truck_busy",
+  driver_busy: "error.driver_busy",
+  number_taken: "error.number_taken",
+  client_fixed: "error.client_fixed",
+  load_cancelled: "error.load_cancelled",
+  load_in_use: "error.load_in_use",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -347,3 +434,22 @@ export const changeCashExpense = (expenseId: string, input: CashExpenseInput) =>
 export const cancelCashDocument = (id: string) => request<{ operation: CashOperation }>("POST", `/api/cash/documents/${id}/cancel`).then((answer) => answer.operation);
 /** The versions of an operation, oldest first. */
 export const fetchCashHistory = (id: string) => request<{ versions: CashOperation[] }>("GET", `/api/cash/documents/${id}/history`).then((answer) => answer.versions);
+
+/** A page of trips: of one status or several, `before` is `nextBefore` of the page before. */
+export const fetchTrips = (options: { status?: readonly TripStatus[]; before?: string | null; limit?: number } = {}) => {
+  const query = new URLSearchParams();
+  if (options.status && options.status.length > 0) query.set("status", options.status.join(","));
+  if (options.before) query.set("before", options.before);
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  const text = query.toString();
+  return request<Trips>("GET", text === "" ? "/api/trips" : `/api/trips?${text}`);
+};
+export const fetchTrip = (id: number) => request<TripDetail>("GET", `/api/trips/${id}`);
+export const createTrip = (input: TripInput) => request<{ trip: Trip }>("POST", "/api/trips", input).then((answer) => answer.trip);
+export const changeTrip = (id: number, change: Partial<TripInput>) => request<{ trip: Trip }>("PATCH", `/api/trips/${id}`, change).then((answer) => answer.trip);
+/** Sends a created trip on its way, on the day given. */
+export const startTrip = (id: number, input: { startedOn?: string; odometerStartKm?: number }) => request<{ trip: Trip }>("POST", `/api/trips/${id}/start`, input).then((answer) => answer.trip);
+/** A new load of a trip; `id` is the id of the load itself, which stays when the load is corrected. */
+export const addLoad = (tripId: number, input: LoadInput & { id: string }) => request<{ load: Load }>("POST", `/api/trips/${tripId}/loads`, input).then((answer) => answer.load);
+export const changeLoad = (id: string, input: LoadInput) => request<{ load: Load }>("PUT", `/api/loads/${id}`, input).then((answer) => answer.load);
+export const cancelLoad = (id: string) => request<{ load: Load }>("POST", `/api/loads/${id}/cancel`).then((answer) => answer.load);

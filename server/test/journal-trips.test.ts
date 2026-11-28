@@ -2,7 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { withTransaction } from "../src/db.js";
 import { JournalError, accountTotals, getDocument, journalStatus, postDocument, replaceDocument, reverseDocument, type DocumentContent, type LineInput } from "../src/journal.js";
-import { ACCEPTED, CHECK, attempt, insertDocument, insertLine, uuid } from "./helpers/journal.js";
+import { ACCEPTED, CHECK, LOAD_SQL, attempt, insertCities, insertDocument, insertLine, insertTrip, uuid } from "./helpers/journal.js";
 import { startTestApp, type TestApp } from "./helpers/test-app.js";
 
 const ZONE = "Asia/Tashkent";
@@ -11,9 +11,9 @@ const NOON = new Date("2026-11-26T07:00:00Z");
 const TODAY = "2026-11-26";
 
 /**
- * The journal as tickets 6, 7 and 11 will use it: documents that name a trip and a load. Those tables are not there
- * yet, and until they are the CHECKs `<table>_no_trips_yet` keep the columns empty; this database has those two
- * CHECKs dropped, as ticket 6 will drop them (the foreign keys it adds are not needed for what is asked here).
+ * The journal as tickets 6, 7 and 11 use it: documents that name a trip and a load. The trips and the loads are
+ * written straight into their tables here (the routes of ticket 6 have tests of their own): a load goes in in the
+ * transaction of its accrual, the row first, as the lines of the accrual name it.
  */
 describe("the journal, once documents name trips and loads", () => {
   let app: TestApp;
@@ -24,13 +24,24 @@ describe("the journal, once documents name trips and loads", () => {
   let driverId: number;
   let clientId: number;
   let salaryId: number;
-  const TRIP = 41;
+  let cities: [number, number];
+  /** The trip the loads of these tests are of. */
+  let TRIP: number;
 
   const idOf = async (sql: string, params: unknown[] = []): Promise<number> => Number((await pool.query<{ id: string }>(sql, params)).rows[0]!.id);
   const count = async (sql: string, params: unknown[] = []): Promise<number> => (await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM (${sql}) AS rows`, params)).rows[0]!.n;
   const acting = () => ({ companyId: company, actor: adminId, at: NOON, timeZone: ZONE });
   const post = (content: Omit<DocumentContent, "id" | "docDate"> & { id?: string; docDate?: string }) =>
     withTransaction(pool, adminId, (client) => postDocument(client, { ...acting(), id: uuid(), docDate: TODAY, ...content }));
+  const newTrip = () => insertTrip(pool, company, truckId, driverId);
+  /** A load and its accrual in one transaction: the row of the load (of the trip, or an opening debt without one), then the document. */
+  const accrue = (load: string, content: Omit<DocumentContent, "id" | "docDate">) =>
+    withTransaction(pool, adminId, async (client) => {
+      const id = uuid();
+      const ofTrip = content.kind === "load_accrual";
+      await client.query(LOAD_SQL, [load, company, ofTrip ? "trip" : "opening", ofTrip ? TRIP : null, clientId, ofTrip ? cities[0] : null, ofTrip ? cities[1] : null, TODAY, 1, "USD", id, content.kind]);
+      return postDocument(client, { ...acting(), id, docDate: TODAY, ...content });
+    });
   const reverse = (documentId: string) => withTransaction(pool, adminId, (client) => reverseDocument(client, { ...acting(), documentId }));
   const replace = (documentId: string, lines: LineInput[], extra: { tripId?: number; truckId?: number } = {}) =>
     withTransaction(pool, adminId, (client) => replaceDocument(client, { ...acting(), documentId, document: { id: uuid(), docDate: TODAY, lines, ...extra } }));
@@ -62,14 +73,14 @@ describe("the journal, once documents name trips and loads", () => {
   beforeAll(async () => {
     app = await startTestApp();
     pool = new pg.Pool({ connectionString: app.databaseUrl });
-    await pool.query("ALTER TABLE documents DROP CONSTRAINT documents_no_trips_yet");
-    await pool.query("ALTER TABLE entry_lines DROP CONSTRAINT entry_lines_no_trips_yet");
     company = (await app.admin.createCompany("Trips")).id;
     adminId = (await app.admin.addMember(company, 8101, "Admin", "admin")).userId;
     truckId = await idOf("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '01 A 111 AA', 'tent') RETURNING id", [company]);
     driverId = await idOf("INSERT INTO drivers (company_id, name) VALUES ($1, 'Driver') RETURNING id", [company]);
     clientId = await idOf("INSERT INTO clients (company_id, name) VALUES ($1, 'Client') RETURNING id", [company]);
     salaryId = await idOf("SELECT id FROM expense_categories WHERE company_id = $1 AND system_code = 'salary'", [company]);
+    cities = await insertCities(pool, company);
+    TRIP = await newTrip();
   });
 
   afterAll(async () => {
@@ -80,7 +91,7 @@ describe("the journal, once documents name trips and loads", () => {
   describe("the accrual of a load", () => {
     it("is cancelled: the reversal copies the line of the debt with its load", async () => {
       const load = uuid();
-      const { document } = await post({ kind: "load_accrual", tripId: TRIP, truckId, lines: accrual(load, 250_000n) });
+      const { document } = await accrue(load, { kind: "load_accrual", tripId: TRIP, truckId, lines: accrual(load, 250_000n) });
 
       const { original, reversal } = await reverse(document.id);
 
@@ -96,7 +107,7 @@ describe("the journal, once documents name trips and loads", () => {
 
     it("is corrected: the old accrual is reversed and the new one stands", async () => {
       const load = uuid();
-      const { document } = await post({ kind: "load_accrual", tripId: TRIP, truckId, lines: accrual(load, 250_000n) });
+      const { document } = await accrue(load, { kind: "load_accrual", tripId: TRIP, truckId, lines: accrual(load, 250_000n) });
 
       const result = await replace(document.id, accrual(load, 300_000n), { tripId: TRIP, truckId });
 
@@ -110,8 +121,8 @@ describe("the journal, once documents name trips and loads", () => {
     it("the debt of a client on the day the books begin, which names its load too, is cancelled and corrected the same way", async () => {
       const cancelled = uuid();
       const corrected = uuid();
-      const first = (await post({ kind: "opening_balance", lines: openingDebt(cancelled, 80_000n) })).document;
-      const second = (await post({ kind: "opening_balance", lines: openingDebt(corrected, 80_000n) })).document;
+      const first = (await accrue(cancelled, { kind: "opening_balance", lines: openingDebt(cancelled, 80_000n) })).document;
+      const second = (await accrue(corrected, { kind: "opening_balance", lines: openingDebt(corrected, 80_000n) })).document;
 
       const { reversal } = await reverse(first.id);
       const result = await replace(second.id, openingDebt(corrected, 95_000n));
@@ -123,7 +134,9 @@ describe("the journal, once documents name trips and loads", () => {
     });
 
     it("a reversal names a load only where its target does; a payment still names none", async () => {
+      // A load that stands, so that only the rule about the kind of the document speaks.
       const load = uuid();
+      await accrue(load, { kind: "load_accrual", tripId: TRIP, truckId, lines: accrual(load, 100n) });
       // A payment: Dr cash / Cr the debt of the client, without a load.
       const payment = uuid();
       expect(
@@ -156,7 +169,7 @@ describe("the journal, once documents name trips and loads", () => {
 
   describe("a second document where the database lets one stand", () => {
     it("is refused as a duplicate that names the unique set, not as a conflict of ids", async () => {
-      const trip = 51;
+      const trip = await newTrip();
       const first = (await post({ kind: "salary_accrual", tripId: trip, truckId, lines: salary(trip, 30_000n) })).document;
       const documents = await count("SELECT 1 FROM documents");
 
@@ -174,7 +187,7 @@ describe("the journal, once documents name trips and loads", () => {
     });
 
     it("leaves the caller's transaction alive, with what it wrote before", async () => {
-      const trip = 52;
+      const trip = await newTrip();
       await post({ kind: "salary_accrual", tripId: trip, truckId, lines: salary(trip, 30_000n) });
       const kept = uuid();
 
@@ -191,7 +204,7 @@ describe("the journal, once documents name trips and loads", () => {
     });
 
     it("two at the same moment: one is written, the other is a duplicate", async () => {
-      const trip = 55;
+      const trip = await newTrip();
       const outcomes = await Promise.all(
         Array.from({ length: 8 }, () =>
           post({ kind: "salary_accrual", tripId: trip, truckId, lines: salary(trip, 30_000n) }).then(
@@ -207,10 +220,11 @@ describe("the journal, once documents name trips and loads", () => {
     });
 
     it("another trip, and the same trip once its accrual is cancelled, are no duplicates", async () => {
-      const trip = 53;
+      const trip = await newTrip();
+      const another = await newTrip();
       const first = (await post({ kind: "salary_accrual", tripId: trip, truckId, lines: salary(trip, 30_000n) })).document;
 
-      expect((await post({ kind: "salary_accrual", tripId: 54, truckId, lines: salary(54, 30_000n) })).created).toBe(true);
+      expect((await post({ kind: "salary_accrual", tripId: another, truckId, lines: salary(another, 30_000n) })).created).toBe(true);
       await reverse(first.id);
       expect((await post({ kind: "salary_accrual", tripId: trip, truckId, lines: salary(trip, 32_000n) })).created).toBe(true);
       expect(await accountTotals(pool, company, { account: "driver_payable", driverId, tripId: trip })).toEqual([{ currency: "USD", amountMinor: -32_000n, usdMinor: -32_000n }]);

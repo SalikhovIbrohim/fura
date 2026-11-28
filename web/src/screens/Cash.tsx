@@ -10,11 +10,16 @@ import {
   fetchCashOperations,
   fetchCategories,
   fetchCurrencies,
+  fetchTrip,
+  fetchTrips,
   trucksApi,
   type Cash as CashDesk,
   type CashKind,
   type CashOperation,
+  type Category,
   type Currency,
+  type Load,
+  type Trip,
 } from "@/api";
 import { amountToInput, dayAfter, dayProblem, formatAmount, magnitude, newId, parseAmount, pickableCategories } from "@/cash";
 import { Icon } from "@/components/icons";
@@ -34,22 +39,23 @@ import { cn } from "@/lib/utils";
 import { dayText, momentText } from "@/rates";
 import { localName, newestOnly } from "@/reference";
 import { useSession } from "@/session";
+import { OPEN_TRIP_STATUSES, routeText } from "@/trips";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit, type Loaded } from "./reference/parts";
 
 /** The window that is open: a form of a new operation, the correction of an expense, or the menu of an operation. */
 type Open = null | { kind: "new"; of: CashKind } | { kind: "edit"; operation: CashOperation } | { kind: "menu"; operation: CashOperation };
 
-const isLoaded = <T extends object>(value: Loaded<T>): value is T => typeof value === "object" && value !== null;
+export const isLoaded = <T extends object>(value: Loaded<T>): value is T => typeof value === "object" && value !== null;
 
 /** The digits a currency has after the point; two while the list of currencies is not here (every currency in use has two). */
-const exponentOf = (currencies: readonly Currency[], code: string): number => currencies.find((currency) => currency.code === code)?.minorExponent ?? 2;
+export const exponentOf = (currencies: readonly Currency[], code: string): number => currencies.find((currency) => currency.code === code)?.minorExponent ?? 2;
 
 /**
  * Reads something when the screen opens and whenever it is asked to: `reload` shows "loading" meanwhile, `refresh`
  * keeps what is on the screen until the new answer is here (after an operation was recorded: the list must not blink).
  * Only the newest reading is shown; a failure of a quiet one leaves what was there.
  */
-function useFresh<T extends object>(fetcher: () => Promise<T>) {
+export function useFresh<T extends object>(fetcher: () => Promise<T>) {
   const { lost, refused } = useSession();
   const [value, setValue] = useState<Loaded<T>>(null);
   const [begin] = useState(newestOnly);
@@ -252,7 +258,7 @@ type Translate = ReturnType<typeof useT>;
 type Lang = ReturnType<typeof useLang>;
 
 /** A category as it is read: its own name, after the name of the category it is a subcategory of. */
-function categoryName(category: NonNullable<CashOperation["category"]>, lang: Lang): string {
+export function categoryName(category: NonNullable<CashOperation["category"]>, lang: Lang): string {
   return category.parent === null ? localName(category, lang) : `${localName(category.parent, lang)} · ${localName(category, lang)}`;
 }
 
@@ -269,8 +275,9 @@ function signed(minor: string, exponent: number, currency: string): string {
   return `${minor.startsWith("-") || /^0*$/.test(minor) ? "" : "+"}${text}\u{A0}${currency}`;
 }
 
-/** What an expense is tied to, in words: the plate of the truck, or "the company". */
+/** What an expense is tied to, in words: the trip by its number with its truck, the plate of the truck, or "the company". */
 function scopeText(operation: CashOperation, t: Translate): string | null {
+  if (operation.trip !== null) return `${t("cash.tripOf", { number: operation.trip.number })}${operation.truck === null ? "" : ` · ${operation.truck.plate}`}`;
   if (operation.truck !== null) return operation.truck.plate;
   return operation.scope === "company" ? t("reference.scope.company") : null;
 }
@@ -320,21 +327,30 @@ const FORM_TEXT = {
   cash_expense: { title: "cash.form.expense.title", lead: "cash.form.expense.lead" },
 } as const satisfies Record<CashKind, { title: TextKey; lead: TextKey }>;
 
+type Scope = "trip" | "truck" | "company";
+
 type FormProps = {
   kind: CashKind;
   /** The expense being corrected; none for a new operation. */
   editing?: CashOperation;
-  cash: CashDesk;
+  /** The server's "today" and the day the periods are closed through. */
+  cash: Pick<CashDesk, "today" | "closedThrough">;
   currencies: readonly Currency[];
+  /** The form was opened from the page of this trip: a new expense is an expense of it, and of nothing else. */
+  presetTrip?: Pick<Trip, "id" | "number" | "truck" | "driver">;
   onDone: () => void;
 };
 
+/** The trips an expense may go to: those that are created or on the road. */
+const fetchOpenTrips = (): Promise<Trip[]> => fetchTrips({ status: OPEN_TRIP_STATUSES, limit: 200 }).then((answer) => answer.trips);
+
 /**
- * The form of an operation: the date, the currency and the amount, and for an expense what it is tied to, the truck
- * and the category. The ids of the operation are made once, when the form opens: whatever is sent from it, however
- * many times, is one operation to the server.
+ * The form of an operation: the date, the currency and the amount, and for an expense what it is tied to (a trip, a
+ * truck or the company), the category, and the load of the trip when the category asks for one (a dispatcher's
+ * commission). The ids of the operation are made once, when the form opens: whatever is sent from it, however many
+ * times, is one operation to the server.
  */
-function OperationForm({ kind, editing, cash, currencies, onDone }: FormProps) {
+export function OperationForm({ kind, editing, cash, currencies, presetTrip, onDone }: FormProps) {
   const t = useT();
   const lang = useLang();
   const state = useSubmit();
@@ -346,8 +362,10 @@ function OperationForm({ kind, editing, cash, currencies, onDone }: FormProps) {
   const [docDate, setDocDate] = useState(editing?.docDate ?? cash.today);
   const [currency, setCurrency] = useState(editing?.currency ?? currencies.find((item) => item.isActive)?.code ?? "");
   const [amount, setAmount] = useState(editing ? amountToInput(magnitude(editing.amountMinor), exponentOf(currencies, editing.currency)) : "");
-  const [scope, setScope] = useState<"truck" | "company">(editing?.scope ?? "truck");
-  const [truckId, setTruckId] = useState(editing?.truck ? String(editing.truck.id) : "");
+  const [scope, setScope] = useState<Scope>(editing?.scope ?? (presetTrip ? "trip" : "truck"));
+  const [truckId, setTruckId] = useState(editing?.truck && editing.trip === null ? String(editing.truck.id) : "");
+  const [tripId, setTripId] = useState(editing?.trip ? String(editing.trip.id) : presetTrip ? String(presetTrip.id) : "");
+  const [loadId, setLoadId] = useState(editing?.loadId ?? "");
   // The two lists of the category: the category, and its subcategory when it has any.
   const [categoryId, setCategoryId] = useState(editing?.category ? String(editing.category.parent?.id ?? editing.category.id) : "");
   const [subcategoryId, setSubcategoryId] = useState(editing?.category?.parent ? String(editing.category.id) : "");
@@ -355,12 +373,30 @@ function OperationForm({ kind, editing, cash, currencies, onDone }: FormProps) {
   // What an expense is picked from: read when the form opens. The other forms need neither.
   const [tree] = useLoaded(expense ? fetchCategories : nothing);
   const [trucks] = useLoaded(expense ? trucksApi.fetch : nothing);
+  const [trips] = useLoaded(expense && !presetTrip ? fetchOpenTrips : nothing);
 
   // The category the expense has is offered while the expense stays tied to what it was tied to, whatever has become
   // of the category since: the server lets an expense keep it.
   const kept = editing?.category && scope === editing.scope ? editing.category.id : null;
   const choices = useMemo(() => (Array.isArray(tree) ? pickableCategories(tree, "owner", scope, kept) : []), [tree, scope, kept]);
   const choice = choices.find((item) => String(item.category.id) === categoryId);
+  // The leaf the expense goes to, once it is picked: it says whether the form asks for a load.
+  const leaf: Category | undefined = choice && (choice.subcategories.length === 0 ? choice.category : choice.subcategories.find((sub) => String(sub.id) === subcategoryId));
+  const wantsLoad = scope === "trip" && leaf?.hasLoadField === true;
+  // The loads of the trip, read when a load is asked for and again when another trip is picked.
+  const loadsOf = useCallback((): Promise<Load[]> => (wantsLoad && tripId !== "" ? fetchTrip(Number(tripId)).then((detail) => detail.loads) : Promise.resolve([])), [wantsLoad, tripId]);
+  const [loads] = useLoaded(loadsOf);
+  const tripOptions = presetTrip
+    ? []
+    : [
+        ...(Array.isArray(trips) ? trips : []).map((trip) => ({ value: String(trip.id), label: t("cash.tripOption", { number: trip.number, plate: trip.truck.plate, driver: trip.driver.name }) })),
+        // The trip the expense is on stays in the list, though it may have been closed since.
+        ...(editing?.trip && !(Array.isArray(trips) ? trips : []).some((trip) => trip.id === editing.trip?.id) ? [{ value: String(editing.trip.id), label: t("cash.tripOf", { number: editing.trip.number }) }] : []),
+      ];
+  const loadOptions = (Array.isArray(loads) ? loads : []).map((load) => ({
+    value: load.id,
+    label: `${routeText(load, lang)} · ${load.client.name} · ${formatAmount(load.amountMinor, exponentOf(currencies, load.currency))}\u{A0}${load.currency}`,
+  }));
   const truckOptions = (Array.isArray(trucks) ? trucks : [])
     .filter((truck) => truck.isActive || truck.id === editing?.truck?.id)
     .map((truck) => ({ value: String(truck.id), label: truck.plate }));
@@ -368,7 +404,7 @@ function OperationForm({ kind, editing, cash, currencies, onDone }: FormProps) {
     .filter((item) => item.isActive || item.code === editing?.currency)
     .map((item) => ({ value: item.code, label: `${item.code} · ${localName(item, lang)}` }));
 
-  function changeScope(next: "truck" | "company") {
+  function changeScope(next: Scope) {
     setScope(next);
     // A category that is not tied to the new choice does not stay picked.
     const keptNext = editing?.category && next === editing.scope ? editing.category.id : null;
@@ -388,10 +424,13 @@ function OperationForm({ kind, editing, cash, currencies, onDone }: FormProps) {
       if (kind !== "cash_expense") return addCashMoney(kind, money).then(onDone);
 
       if (!choice) return "cash.badCategory";
-      const leaf = choice.subcategories.length === 0 ? choice.category.id : subcategoryId === "" ? null : Number(subcategoryId);
-      if (leaf === null) return "cash.badSubcategory";
+      if (leaf === undefined) return "cash.badSubcategory";
       if (scope === "truck" && truckId === "") return "cash.badTruck";
-      const input = { ...money, categoryId: leaf, scope, truckId: scope === "truck" ? Number(truckId) : null };
+      if (scope === "trip" && tripId === "") return "cash.badTrip";
+      // A load the list does not have (the trip was changed after it was picked) is no load.
+      const load = wantsLoad ? (loadOptions.find((option) => option.value === loadId)?.value ?? null) : null;
+      if (wantsLoad && load === null) return "cash.badLoad";
+      const input = { ...money, categoryId: leaf.id, scope, truckId: scope === "truck" ? Number(truckId) : null, tripId: scope === "trip" ? Number(tripId) : null, loadId: load };
       const sent = editing?.expenseId ? changeCashExpense(editing.expenseId, input) : addCashExpense({ ...input, expenseId: ids.expenseId });
       return sent.then(onDone);
     });
@@ -422,17 +461,32 @@ function OperationForm({ kind, editing, cash, currencies, onDone }: FormProps) {
 
       {expense && (
         <>
-          <Field label={t("cash.field.scope")}>
-            <Segmented
-              label={t("cash.field.scope")}
-              value={scope}
-              onChange={changeScope}
-              options={[
-                { value: "truck", label: t("reference.scope.truck") },
-                { value: "company", label: t("reference.scope.company") },
-              ]}
-            />
-          </Field>
+          {presetTrip ? (
+            <Field label={t("cash.field.trip")}>
+              <p className="text-base font-normal [overflow-wrap:anywhere]" data-trip={presetTrip.id}>
+                {t("cash.tripOption", { number: presetTrip.number, plate: presetTrip.truck.plate, driver: presetTrip.driver.name })}
+              </p>
+            </Field>
+          ) : (
+            <Field label={t("cash.field.scope")}>
+              <Segmented
+                label={t("cash.field.scope")}
+                value={scope}
+                onChange={changeScope}
+                options={[
+                  { value: "trip", label: t("reference.scope.trip") },
+                  { value: "truck", label: t("reference.scope.truck") },
+                  { value: "company", label: t("reference.scope.company") },
+                ]}
+              />
+            </Field>
+          )}
+          {scope === "trip" && !presetTrip && (
+            <Field label={t("cash.field.trip")}>
+              <Select name="tripId" aria-label={t("cash.field.trip")} value={tripId} onChange={setTripId} options={tripOptions} disabled={!Array.isArray(trips)} />
+              {Array.isArray(trips) && tripOptions.length === 0 && <Notice>{t("cash.noTrips")}</Notice>}
+            </Field>
+          )}
           {scope === "truck" && (
             <Field label={t("cash.field.truck")}>
               <Select name="truckId" aria-label={t("cash.field.truck")} value={truckId} onChange={setTruckId} options={truckOptions} disabled={!Array.isArray(trucks)} />
@@ -464,9 +518,15 @@ function OperationForm({ kind, editing, cash, currencies, onDone }: FormProps) {
               />
             </Field>
           )}
-          {(typeof tree === "string" || typeof trucks === "string") && (
+          {wantsLoad && tripId !== "" && (
+            <Field label={t("cash.field.load")}>
+              <Select name="loadId" aria-label={t("cash.field.load")} value={loadId} onChange={setLoadId} options={loadOptions} disabled={!Array.isArray(loads)} />
+              {Array.isArray(loads) && loadOptions.length === 0 && <Notice>{t("cash.noLoads")}</Notice>}
+            </Field>
+          )}
+          {[tree, trucks, trips, loads].some((list) => typeof list === "string") && (
             <p className={alertVariants({ variant: "destructive" })} role="alert">
-              {t(typeof tree === "string" ? tree : (trucks as TextKey))}
+              {t([tree, trucks, trips, loads].find((list) => typeof list === "string") as TextKey)}
             </p>
           )}
         </>
