@@ -660,6 +660,96 @@ describe("payments and debts of clients", () => {
     });
   });
 
+  describe("a payment dated before a revaluation of the same debt", () => {
+    // 40 000 000.00 UZS accrued on the 10th at 12 000 (3 333.33 dollars); the rate is 12 200 on the 15th and 12 500 on the 20th.
+    const RATES = [
+      ["UZS", "2026-11-10", "12000"],
+      ["UZS", "2026-11-15", "12200"],
+      ["UZS", "2026-11-20", "12500"],
+    ] as const;
+    const fx = async (companyId: number) => (await app.query<{ fx: number }>("SELECT COALESCE(sum(usd_minor), 0)::int AS fx FROM entry_lines WHERE company_id = $1 AND account = 'fx_difference'", [companyId]))[0]!.fx;
+    const revaluations = (companyId: number) =>
+      app.query<{ day: string; usd: string }>(
+        `SELECT to_char(d.doc_date, 'YYYY-MM-DD') AS day, l.usd_minor::text AS usd
+           FROM documents d JOIN entry_lines l ON l.document_id = d.id AND l.account = 'client_receivable'
+          WHERE d.company_id = $1 AND d.kind = 'revaluation' ORDER BY d.seq`,
+        [companyId],
+      );
+
+    it("a second payment recorded with an earlier day than the first: the later revaluation is counted again, and the debt ends at nothing in soums and in dollars", async () => {
+      const company = await kit.newCompany("Backdated", RATES);
+      const trip = await kit.startedTrip(company);
+      const [client] = company.clients as [number];
+      await kit.addLoad(company, trip, { loadDate: "2026-11-10", currency: "UZS", amountMinor: "4000000000" });
+      // Half of it on the 20th: the debt goes from 3 333.33 to 3 200.00 (133.33 down), 1 600.00 are paid, 1 600.00 are left.
+      await kit.pay(company, { docDate: "2026-11-20", receivedCurrency: "UZS", receivedAmountMinor: "2000000000" });
+      expect(await kit.receivable(company.id, client)).toEqual({ UZS: ["2000000000", "160000"] });
+
+      // The other half, recorded afterwards with the 15th. On that day the debt was 40 000 000.00: at 12 200 it is
+      // 3 278.69 (54.64 down), and 20 000 000.00 of it are 1 639.34.
+      const second = await kit.pay(company, { docDate: "2026-11-15", receivedCurrency: "UZS", receivedAmountMinor: "2000000000" });
+
+      // The revaluation of the 20th was counted from 40 000 000.00, and by then only 20 000 000.00 were owed: it is
+      // counted again on its own day, from the balance as it is now (nothing), and gives the 93.98 back.
+      expect(await revaluations(company.id)).toEqual([
+        { day: "2026-11-20", usd: "-13333" },
+        { day: "2026-11-15", usd: "-5464" },
+        { day: "2026-11-20", usd: "9398" },
+      ]);
+      expect((await app.query("SELECT kind FROM documents WHERE id = $1", [revaluationId(revaluationId(second.documentId))]))[0]).toEqual({ kind: "revaluation" });
+      expect(await kit.receivable(company.id, client)).toEqual({ UZS: ["0", "0"] });
+      // What the company lost on the rate: 3 333.33 accrued, 1 600.00 and 1 639.34 received.
+      expect(await fx(company.id)).toBe(333333 - 160000 - 163934);
+
+      // The same payment sent again writes nothing, not a third revaluation either.
+      const before = await kit.everything(company.id);
+      await kit.ok(await kit.postPayment(company.owner, second), 200);
+      expect(await kit.everything(company.id)).toEqual(before);
+      await kit.checkInvariant(company.id);
+    });
+
+    it("a payment moved to an earlier day by a correction: the revaluation of its old day is not counted twice", async () => {
+      const company = await kit.newCompany("Moved back", RATES);
+      const trip = await kit.startedTrip(company);
+      const [client] = company.clients as [number];
+      await kit.addLoad(company, trip, { loadDate: "2026-11-10", currency: "UZS", amountMinor: "4000000000" });
+      const body = await kit.pay(company, { docDate: "2026-11-20", receivedCurrency: "UZS", receivedAmountMinor: "4000000000" });
+      expect(await kit.receivable(company.id, client)).toEqual({ UZS: ["0", "0"] });
+
+      // It was paid on the 15th, not on the 20th.
+      const edit = kit.paymentEdit(body, { docDate: "2026-11-15" });
+      await kit.ok(await kit.putPayment(company.owner, body.id, edit));
+
+      // The revaluation of the 20th (133.33 down) stays in the journal, as revaluations do; the one that follows it
+      // on the same day takes it back, because on the 20th nothing is owed any more.
+      expect(await revaluations(company.id)).toEqual([
+        { day: "2026-11-20", usd: "-13333" },
+        { day: "2026-11-15", usd: "-5464" },
+        { day: "2026-11-20", usd: "13333" },
+      ]);
+      expect(await kit.receivable(company.id, client)).toEqual({ UZS: ["0", "0"] });
+      // 3 333.33 accrued, 3 278.69 received at the rate of the 15th: 54.64 lost, and not 187.97.
+      expect(await fx(company.id)).toBe(333333 - 327869);
+
+      // The same correction sent again writes nothing.
+      const before = await kit.everything(company.id);
+      await kit.ok(await kit.putPayment(company.owner, body.id, edit));
+      expect(await kit.everything(company.id)).toEqual(before);
+      await kit.checkInvariant(company.id);
+    });
+
+    it("a payment with no revaluation after it gets none: the day's own revaluation is all there is", async () => {
+      const company = await kit.newCompany("In order", RATES);
+      const trip = await kit.startedTrip(company);
+      await kit.addLoad(company, trip, { loadDate: "2026-11-10", currency: "UZS", amountMinor: "4000000000" });
+      await kit.pay(company, { docDate: "2026-11-15", receivedCurrency: "UZS", receivedAmountMinor: "2000000000" });
+      const last = await kit.pay(company, { docDate: "2026-11-20", receivedCurrency: "UZS", receivedAmountMinor: "2000000000" });
+      expect((await revaluations(company.id)).map((row) => row.day)).toEqual(["2026-11-15", "2026-11-20"]);
+      expect(await app.query("SELECT 1 FROM documents WHERE id = $1", [revaluationId(revaluationId(last.documentId))])).toEqual([]);
+      expect(await kit.receivable(company.id, company.clients[0]!)).toEqual({ UZS: ["0", "0"] });
+    });
+  });
+
   describe("the manual allocation of a payment", () => {
     let company: Company;
     let trip: number;
@@ -1346,6 +1436,75 @@ describe("payments and debts of clients", () => {
       const cancellations = await Promise.all(Array.from({ length: 5 }, () => kit.cancelPayment(company.owner, body.id)));
       expect(cancellations.map((answer) => answer.status).sort()).toEqual([200, 409, 409, 409, 409]);
       expect(await kit.debtLine(company, clientId)).toMatchObject({ balanceMinor: "100000", paidMinor: "0" });
+      await kit.checkInvariant(company.id);
+    });
+
+    /** Waits until this many requests of the server are waiting for a lock of the database. */
+    const waiting = async (count: number): Promise<void> => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const [row] = await app.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+        if (row!.n >= count) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error(`${count} requests never came to wait for a lock`);
+    };
+    /** Holds a row from another connection until `release` is called: what a request that needs the row waits for. */
+    const hold = async (sql: string, params: unknown[]): Promise<() => Promise<void>> => {
+      const holder = await pool.connect();
+      await holder.query("BEGIN");
+      await holder.query(sql, params);
+      return async () => {
+        await holder.query("COMMIT");
+        holder.release();
+      };
+    };
+
+    it("a commission moved from one load of a client to another while a payment of the client is allocated: no deadlock, both are written", async () => {
+      const clientId = await fresh();
+      const category = await kit.idOf("SELECT id FROM expense_categories WHERE company_id = $1 AND has_load_field", [company.id]);
+      const pair = [await kit.addLoad(company, trip, { clientId, amountMinor: "100000" }), await kit.addLoad(company, trip, { clientId, amountMinor: "100000" })];
+      // The allocation locks the loads in the order of their ids: the commission goes from the first of them to the second.
+      const [lower, higher] = pair.sort((a, b) => (a.id < b.id ? -1 : 1)) as [LoadBody, LoadBody];
+      const expense = { id: uuid(), expenseId: uuid(), docDate: TODAY, categoryId: category, scope: "trip", tripId: trip, loadId: lower.id, currency: "USD", amountMinor: "1000" };
+      await kit.ok(await postJson(app, "/api/cash/expenses", expense, company.owner), 201);
+
+      // The correction of the expense is stopped where it is about to reverse its document, with the load it moves
+      // to locked already; the payment then comes to allocate over both loads; then the correction goes on.
+      const release = await hold("SELECT 1 FROM documents WHERE id = $1 FOR UPDATE", [expense.id]);
+      const { expenseId, ...rest } = expense;
+      const moved = putJson(app, `/api/cash/expenses/${expenseId}`, { ...rest, id: uuid(), loadId: higher.id }, company.owner);
+      await waiting(1);
+      const paid = kit.postPayment(company.owner, kit.paymentBody(company, { clientId, receivedAmountMinor: "150000" }));
+      await waiting(2);
+      await release();
+
+      expect([(await moved).status, (await paid).status]).toEqual([200, 201]);
+      expect(await app.query("SELECT load_id FROM expenses WHERE id = $1", [expenseId])).toEqual([{ load_id: higher.id }]);
+      expect(await kit.debtLine(company, clientId)).toMatchObject({ balanceMinor: "50000", unallocatedMinor: "0", unpaidLoads: 1 });
+      await kit.checkInvariant(company.id);
+    });
+
+    it("a payment cancelled from the cash desk by a document that a correction replaces meanwhile: the corrected payment is not cancelled in its place", async () => {
+      const clientId = await fresh();
+      const body = await kit.pay(company, { clientId, receivedAmountMinor: "100000" });
+      const edit = kit.paymentEdit(body, { receivedAmountMinor: "60000" });
+
+      // Both wait for the client; the correction came first and goes first.
+      const release = await hold("SELECT 1 FROM clients WHERE id = $1 FOR UPDATE", [clientId]);
+      const corrected = kit.putPayment(company.owner, body.id, edit);
+      await waiting(1);
+      const cancelled = postJson(app, `/api/cash/documents/${body.documentId}/cancel`, undefined, company.admin);
+      await waiting(2);
+      await release();
+
+      expect((await corrected).status).toBe(200);
+      // The document the admin named is hidden already, by the correction: that is the answer, as it is one moment later.
+      await kit.refused(await cancelled, 409, "already_hidden");
+      expect(await kit.paymentOf(company, body.id)).toMatchObject({ documentId: edit.documentId, receivedAmountMinor: "60000", hiddenAt: null });
+      expect(await kit.debtLine(company, clientId)).toMatchObject({ balanceMinor: "-60000" });
+      // Named by the document it has now, it is cancelled.
+      await kit.ok(await postJson(app, `/api/cash/documents/${edit.documentId}/cancel`, undefined, company.admin));
+      expect((await kit.paymentOf(company, body.id)).hiddenAt).not.toBeNull();
       await kit.checkInvariant(company.id);
     });
   });

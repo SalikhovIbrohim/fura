@@ -38,7 +38,8 @@ import { Refusal, badRequest, notFound } from "./reference.js";
  *
  * THE ORDER OF THE LOCKS: the clients (by id), the loads (by id), the payments (by id), then the rows. The routes of
  * the loads lock their load and then its trip, which fits; a request that locks a load or a payment before it calls
- * anything here has locked its clients first.
+ * anything here has locked its clients first. So has the one other request that holds a load while it waits for
+ * another: the correction of an expense that moves a commission from one load to another (cash.ts).
  *
  * Every write goes through the two functions of the database (`allocate_payment`, `release_load_allocations`),
  * which take the locks in that order themselves, and the triggers of the junction check the sums on both sides

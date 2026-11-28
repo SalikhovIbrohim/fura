@@ -20,15 +20,18 @@ import { ID, ID_PARAMS, Refusal, badRequest, change, idOf, notFound } from "./re
  * it closed. The difference between the two, valued at the reference rates of the day, is the company's exchange
  * difference. Before a payment of a debt that is not in dollars is written, the debt of that client in that currency
  * is revalued at the rate of the day (a document of kind "revaluation", its id derived from the id of the payment's
- * document), so the payment takes off the debt what the debt is worth that day.
+ * document), so the payment takes off the debt what the debt is worth that day. A payment dated before a revaluation
+ * of the same debt (recorded late, or moved to an earlier day) is followed by one more: that later revaluation is
+ * counted again, on its own day, from the balance the payment has changed (`revalueAfter`).
  *
  * The owner and the admin read and write; a driver and the office get 403. Amounts travel as decimal strings of
  * minor units. The ids of payments and of their documents are UUIDs the client makes: sent twice, recorded once.
  *
  * WHAT THE OTHER FILES USE
  *
- *   cancelPayment(client, acting, paymentId): cancels a payment that stands (its document is reversed, its
- *     allocations stop counting, what they freed is allocated anew). The cash desk cancels a payment through it.
+ *   cancelPayment(client, acting, paymentId, documentId?): cancels a payment that stands (its document is reversed,
+ *     its allocations stop counting, what they freed is allocated anew). The cash desk cancels a payment through it,
+ *     and names the document its list showed: a payment that has been pointed at another one since is not cancelled.
  *   revaluationId(documentId): the id of the revaluation that goes before the payment document of that id.
  */
 
@@ -327,6 +330,28 @@ async function revalue(client: pg.PoolClient, acting: Acting, clientId: number |
   });
 }
 
+/**
+ * The revaluation that goes after a payment dated before a revaluation of the same debt. That later revaluation was
+ * counted from a balance the payment has now changed: left as it is, its dollars would be counted twice (the debt
+ * would be paid to nothing in its currency and still be carried at dollars). By the rule of the data model a
+ * revaluation is corrected by the next one on the same day: the debt is revalued once more on the day of the latest
+ * such revaluation, from the balance as it is now. Its id is derived from the id of the revaluation before the
+ * payment, so the same payment sent again writes nothing. Nothing is written when no later revaluation is there.
+ */
+async function revalueAfter(client: pg.PoolClient, acting: Acting, clientId: number | string, currency: string, day: string, forDocumentId: string): Promise<void> {
+  if (currency === "USD") return;
+  const later = await client.query<{ day: string | null }>(
+    `SELECT to_char(max(d.doc_date), 'YYYY-MM-DD') AS day
+       FROM documents d
+       JOIN entry_lines l ON l.company_id = d.company_id AND l.document_id = d.id
+      WHERE d.company_id = $1 AND d.kind = 'revaluation' AND d.doc_date > $4::date
+        AND l.account = 'client_receivable' AND l.client_id = $2 AND l.currency_code = $3`,
+    [acting.companyId, clientId, currency, day],
+  );
+  const laterDay = later.rows[0]?.day ?? null;
+  if (laterDay !== null) await revalue(client, acting, clientId, currency, laterDay, revaluationId(forDocumentId));
+}
+
 /** Dr cash (what came) / Cr the debt of the client (what it settled); in two currencies, the exchange difference balances. */
 function paymentLines(asked: Asked): LineInput[] {
   const lines: LineInput[] = [
@@ -396,11 +421,15 @@ async function lockPayment(client: pg.PoolClient, companyId: string, paymentId: 
   throw conflict("already_hidden");
 }
 
-/** See the top of this file. `not_found` for a payment that is not the company's, `already_hidden` for a cancelled one. */
-export async function cancelPayment(client: pg.PoolClient, acting: Acting, paymentId: string): Promise<void> {
+/**
+ * See the top of this file. `not_found` for a payment that is not the company's, `already_hidden` for a cancelled one,
+ * and for one that no longer points at `documentId` (a correction got in first while this request waited: the
+ * document the caller named is hidden already, and the one that replaced it was not what the person asked to cancel).
+ */
+export async function cancelPayment(client: pg.PoolClient, acting: Acting, paymentId: string, documentId?: string): Promise<void> {
   const companyId = String(acting.companyId);
   const stored = await lockPayment(client, companyId, paymentId);
-  if (stored.hidden_at !== null) throw conflict("already_hidden");
+  if (stored.hidden_at !== null || (documentId !== undefined && stored.document_id !== documentId)) throw conflict("already_hidden");
   await reverseDocument(client, { ...acting, documentId: stored.document_id });
   // The rows stay and stop counting: the document they hang on is hidden. What they held of the loads is free again
   // for the other payments of the client.
@@ -664,6 +693,8 @@ export async function registerPayments(app: FastifyInstance, options: PaymentRou
           [id, companyId, asked.documentId, asked.clientId, asked.incomeTypeId, asked.receivedAmountMinor, asked.receivedCurrency, asked.settledAmountMinor, asked.settledCurrency, who.at, who.actor],
         );
         if (inserted.rowCount !== 1) throw conflict("id_conflict");
+        // A payment dated before a revaluation of this debt: that revaluation is counted again from what the debt is now.
+        await revalueAfter(client, who, asked.clientId, asked.settledCurrency, asked.docDate, asked.documentId);
         // Oldest unpaid load first; what is left is a prepayment and waits for the next load.
         await allocate(client, companyId, asked.clientId, asked.settledCurrency);
       } else {
@@ -738,6 +769,9 @@ export async function registerPayments(app: FastifyInstance, options: PaymentRou
       }
       const replaced = await replaceDocument(client, { ...who, documentId: stored.document_id, document: { id: asked.documentId, docDate: asked.docDate, lines } });
       if (!replaced.created) throw conflict("id_conflict");
+      // The payment now stands before a revaluation of this debt (it was moved to an earlier day, or to a debt that
+      // was revalued later): that revaluation is counted again from what the debt is now.
+      if (days.valueDate === days.docDate) await revalueAfter(client, who, asked.clientId, asked.settledCurrency, days.docDate, asked.documentId);
       await client.query(
         `UPDATE payments SET document_id = $3, client_id = $4, income_type_id = $5, received_amount_minor = $6, received_currency = $7, settled_amount_minor = $8, settled_currency = $9
           WHERE company_id = $1 AND id = $2`,

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
+import { lockClients } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
@@ -516,6 +517,18 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         );
         const expense = found.rows[0];
         if (!expense) throw notFound();
+        // A commission moved from one load to another touches both: the new one is locked as a load that stands, the
+        // old one by the lines of the reversal. Everything else that holds one load and waits for another (the
+        // allocation of payments: allocations.ts) has locked the client of the loads first, and so does this: without
+        // it the two wait for each other, and the database ends the deadlock by failing one of the requests.
+        if (expense.load_id !== null && place.loadId !== null && place.loadId !== expense.load_id) {
+          const owners = await client.query<{ client_id: string }>("SELECT client_id FROM loads WHERE company_id = $1 AND id = ANY($2::uuid[])", [companyId, [expense.load_id, place.loadId]]);
+          await lockClients(
+            client,
+            companyId,
+            owners.rows.map((row) => row.client_id),
+          );
+        }
 
         let documentId = expense.document_id;
         const again = documentId === body.id;
@@ -571,8 +584,9 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
       if (found.trip !== null && found.hiddenAt === null) await requireOpenTrip(client, companyId, found.trip.id);
       // A payment of a client is cancelled as its own route cancels it: the loads it had closed are freed for the
       // other payments of the client. (An earlier version of a corrected payment is no payment's document any more:
-      // the journal says that it is hidden already.)
-      if (found.paymentId !== null) await cancelPayment(client, acting(request), found.paymentId);
+      // the journal says that it is hidden already. So does the cancellation, when a correction replaces this very
+      // document while the request waits for the client: the document that replaced it is not cancelled in its place.)
+      if (found.paymentId !== null) await cancelPayment(client, acting(request), found.paymentId, id);
       else await reverseDocument(client, { ...acting(request), documentId: id });
       return operationOf(client, companyId, id);
     });
