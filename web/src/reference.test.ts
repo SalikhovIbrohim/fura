@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Category, CategoryNode, Member } from "./api";
-import { changesOf, cleanPhone, linkableMembers, localName, otherName, settingsProblem, withCategory } from "./reference";
+import { changesOf, cleanPhone, linkableMembers, localName, newestOnly, otherName, settingsProblem, withCategory } from "./reference";
 
 const member = (userId: number, role: Member["role"], isActive = true): Member => ({ userId, telegramId: String(1000 + userId), name: `Member ${userId}`, role, isActive });
 
@@ -155,5 +155,38 @@ describe("withCategory", () => {
     withCategory(tree, row(13, 1));
 
     expect(JSON.stringify(tree)).toBe(before);
+  });
+});
+
+describe("answers that come back out of order", () => {
+  const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("only the answer of the newest request is shown: one asked for earlier that comes back later is dropped", async () => {
+    const begin = newestOnly();
+    const shown: string[] = [];
+    // What a screen does: marks the request, waits for the server, and shows the answer if it is still the newest.
+    const read = async (day: string, ms: number) => {
+      const newest = begin();
+      await after(ms);
+      if (newest()) shown.push(day);
+    };
+
+    // The 20th is picked and is slow; the 27th is picked right after it and answers first.
+    await Promise.all([read("2026-11-20", 40), read("2026-11-27", 5)]);
+
+    expect(shown).toEqual(["2026-11-27"]);
+  });
+
+  it("an answer that comes back in order is shown, and each screen counts its own requests", async () => {
+    const begin = newestOnly();
+    const first = begin();
+    expect(first()).toBe(true);
+    const second = begin();
+    expect(first()).toBe(false);
+    expect(second()).toBe(true);
+
+    const other = newestOnly()();
+    expect(other()).toBe(true);
+    expect(second()).toBe(true);
   });
 });

@@ -20,6 +20,8 @@ const RATE_WHOLE_DIGITS = 12;
 
 /** How long the bank is waited for. */
 export const BANK_TIMEOUT_MS = 10_000;
+/** The most of an answer of the bank that is read. Its list of some seventy currencies is about 25 KB. */
+export const BANK_BODY_LIMIT = 1024 * 1024;
 /** Rates read from the bank longer ago than this are shown as stale. */
 export const STALE_AFTER_MS = 36 * 60 * 60 * 1000;
 /** The background refresh: shortly after the server starts, and then every three hours. */
@@ -86,6 +88,8 @@ export type BankErrorCode =
   /** The server is closing and gave the request up. */
   | "aborted"
   | "bad_status"
+  /** The answer is far larger than the bank's list: it is not read to its end. */
+  | "too_large"
   | "not_json"
   /** JSON, but not the list of currencies the bank publishes. */
   | "bad_shape"
@@ -93,7 +97,7 @@ export type BankErrorCode =
   | "no_data"
   /** The list has no US dollar, and every rate is counted through it. */
   | "no_usd"
-  /** The rates are dated later than the day asked for. */
+  /** The rates, or some of them, are dated later than the day asked for. */
   | "wrong_day"
   /** The day asked for is not a day. */
   | "bad_day";
@@ -147,6 +151,9 @@ export function parseBankRates(day: string, body: unknown): BankRates {
     const rate = parseDecimal(rateText);
     const publishedOn = bankDay(dateText);
     if (nominal === null || rate === null || publishedOn === null) throw new BankError("bad_shape");
+    // The bank answers a day it has no rates of yet with the last ones it published, never with later ones. Every
+    // line is looked at, not the dollar's alone: a rate of a later day is not the rate of the day asked for.
+    if (publishedOn > day) throw new BankError("wrong_day");
     // Soums for one unit of the currency are perUnitTop / perUnitBottom.
     quotes.set(code, { perUnitTop: rate, perUnitBottom: nominal, publishedOn });
   }
@@ -154,8 +161,6 @@ export function parseBankRates(day: string, body: unknown): BankRates {
   const usd = quotes.get("USD");
   if (!usd) throw new BankError("no_usd");
   if (usd.perUnitTop.digits === 0n || usd.perUnitBottom.digits === 0n) throw new BankError("bad_shape");
-  // The bank answers a day it has no rates of yet with the last ones it published, never with later ones.
-  if (usd.publishedOn > day) throw new BankError("wrong_day");
 
   const unitsPerUsd = new Map<string, string>();
   const put = (code: string, top: Decimal, bottom: Decimal) => {
@@ -173,9 +178,33 @@ export function parseBankRates(day: string, body: unknown): BankRates {
 }
 
 /**
+ * The body of an answer as text, read piece by piece and given up (the rest is not read, nor kept) once it is
+ * longer than `limit` bytes: whatever stands in the bank's place may answer without end, and all of it would
+ * otherwise sit in memory.
+ */
+async function readBody(response: Response, limit: number): Promise<string> {
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const pieces: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      // Not waited for: whatever is slow to let go of the answer does not hold this up.
+      void reader.cancel().catch(() => {});
+      throw new BankError("too_large");
+    }
+    pieces.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(pieces));
+}
+
+/**
  * Reads the bank's rates of a day. Waits ten seconds at most (the wait covers the body too, and holds even when
- * `fetchImpl` does not listen to its signal); `signal` gives the request up from outside. Throws a `BankError` for
- * anything that is not a clean answer.
+ * `fetchImpl` does not listen to its signal) and reads a megabyte of the answer at most; `signal` gives the request
+ * up from outside. Throws a `BankError` for anything that is not a clean answer.
  */
 export async function fetchBankRates(
   day: string,
@@ -201,8 +230,9 @@ export async function fetchBankRates(
   const read = async (): Promise<{ status: number; text: string }> => {
     try {
       const response = await fetchImpl(bankUrl(day), { headers: { accept: "application/json" }, signal: controller.signal });
-      return { status: response.status, text: await response.text() };
-    } catch {
+      return { status: response.status, text: await readBody(response, BANK_BODY_LIMIT) };
+    } catch (error) {
+      if (error instanceof BankError) throw error;
       throw new BankError("unreachable");
     }
   };

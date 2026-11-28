@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { businessDay, isDay, isTimeZone } from "../src/days.js";
-import { BankError, bankUrl, divide, fetchBankRates, formatScaled, parseBankRates, parseDecimal, parseRate } from "../src/rates.js";
+import { BANK_BODY_LIMIT, BankError, bankUrl, divide, fetchBankRates, formatScaled, parseBankRates, parseDecimal, parseRate } from "../src/rates.js";
 import { bankList, bankStub, jsonResponse } from "./helpers/bank.js";
 
 /** The code of the BankError a call fails with, or what it gave. */
@@ -168,6 +168,15 @@ describe("the bank's list as rates to the dollar", () => {
     expect(await failure(() => parseBankRates(DAY, bankList("2026-11-27", { USD: "12650.00" })))).toBe("wrong_day");
   });
 
+  it("refuses a list in which any currency is dated later than the day asked for, the dollar's own date being right", async () => {
+    const mixed = [...bankList(DAY, { USD: "12650.00", KZT: "26.22" }), ...bankList("2026-11-27", { RUB: "145.41" })];
+
+    expect(await failure(() => parseBankRates(DAY, mixed))).toBe("wrong_day");
+    // A line dated earlier is the last rate the bank has of that currency: it stands.
+    const older = [...bankList(DAY, { USD: "12650.00" }), ...bankList("2026-11-20", { RUB: "145.41" })];
+    expect(parseBankRates(DAY, older).unitsPerUsd.get("RUB")).toBe("86.99539234");
+  });
+
   it("refuses everything that is not the list the bank publishes", async () => {
     const good = bankList(DAY, { USD: "12650.00", RUB: "145.41" }) as Array<Record<string, unknown>>;
     const withLine = (change: Record<string, unknown>) => [good[0], { ...good[1], ...change }];
@@ -268,6 +277,49 @@ describe("reading the bank", () => {
     );
 
     expect(await failure(() => fetchBankRates(DAY, bank.fetch))).toBe("unreachable");
+  });
+
+  it("gives up on an answer far larger than the bank's list, without reading it to its end or keeping it", async () => {
+    const bank = bankStub();
+    const piece = new Uint8Array(64 * 1024).fill(0x20);
+    const total = 64 * 1024 * 1024;
+    let read = 0;
+    let cancelled = false;
+    // Sixty-four megabytes of blanks: JSON that never comes to anything.
+    bank.respond(
+      () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (read >= total) return controller.close();
+              read += piece.byteLength;
+              controller.enqueue(piece.slice());
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+
+    expect(await failure(() => fetchBankRates(DAY, bank.fetch))).toBe("too_large");
+
+    expect(cancelled).toBe(true);
+    expect(read).toBeGreaterThan(BANK_BODY_LIMIT);
+    expect(read).toBeLessThan(2 * BANK_BODY_LIMIT);
+  });
+
+  it("reads a list as long as the bank's real one, and one many times longer", async () => {
+    const bank = bankStub();
+    // The bank lists some seventy currencies in about 25 KB; here are four thousand lines.
+    const codes = Array.from({ length: 4000 }, (_unused, index) => String.fromCharCode(65 + Math.floor(index / 676) % 26, 65 + Math.floor(index / 26) % 26, 65 + (index % 26)));
+    bank.answer({ USD: "12650.00", ...Object.fromEntries(codes.filter((code) => code !== "USD" && code !== "UZS").map((code) => [code, "145.41"])) });
+
+    const rates = await fetchBankRates(DAY, bank.fetch);
+
+    expect(rates.unitsPerUsd.size).toBeGreaterThan(3990);
+    expect(rates.unitsPerUsd.get("AAA")).toBe("86.99539234");
   });
 
   it("gives up after the wait, and tells the request to stop", async () => {

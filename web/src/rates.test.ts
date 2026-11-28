@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayText, formatRate, momentText, parseRate, rateToInput } from "./rates";
+import { dayText, formatRate, isOfDay, momentText, parseRate, rateToInput } from "./rates";
 
 const NBSP = "\u{A0}";
 
@@ -131,5 +131,17 @@ describe("momentText", () => {
   it("is empty for what is not a moment", () => {
     expect(momentText("")).toBe("");
     expect(momentText("yesterday")).toBe("");
+  });
+});
+
+describe("isOfDay", () => {
+  it("lets rates onto the screen only under the date they are of", () => {
+    const todays = { day: "2026-11-28", stale: false, lastFetchedAt: null, rates: [] };
+
+    expect(isOfDay(todays, "2026-11-28")).toBe(true);
+    // The bank was slow, and the person has picked the 20th meanwhile: today's rates do not go under that date.
+    expect(isOfDay(todays, "2026-11-20")).toBe(false);
+    // Nor before the screen knows its day.
+    expect(isOfDay(todays, "")).toBe(false);
   });
 });

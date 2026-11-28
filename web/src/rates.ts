@@ -46,6 +46,13 @@ export function formatRate(rate: string): string {
   return fraction === undefined ? grouped : `${grouped}.${fraction}`;
 }
 
+/**
+ * Whether rates the server answered with are those of the day the screen is on now. An answer can be slow (the bank
+ * is waited for up to ten seconds) and the person may have picked another day meanwhile: rates of one day are never
+ * shown under the date of another.
+ */
+export const isOfDay = (answer: { day: string }, dayOnScreen: string): boolean => answer.day === dayOnScreen;
+
 /** A day of the server ("2026-11-26") as people here write it: "26.11.2026". */
 export function dayText(day: string): string {
   const [year, month, date] = day.split("-");

@@ -10,6 +10,20 @@ export const localName = (item: { nameRu: string; nameUz: string }, lang: Lang):
 export const otherName = (item: { nameRu: string; nameUz: string }, lang: Lang): string => (lang === "uz" ? item.nameRu : item.nameUz);
 
 /**
+ * For answers that may come back in another order than they were asked for (a day is picked, then another before the
+ * first has answered; "try again" is pressed twice). Each call marks a request as the newest one and gives back the
+ * question "is it still?", to be asked when its answer is here: the answer of a request that is not the newest any
+ * more is dropped, so the screen never ends on what was asked for first.
+ */
+export function newestOnly(): () => () => boolean {
+  let newest = 0;
+  return () => {
+    const mine = ++newest;
+    return () => mine === newest;
+  };
+}
+
+/**
  * The members a driver's card can be linked to: those with the role "driver" who have no card yet, and the one this
  * card is linked to already. In the order of the members' list.
  */

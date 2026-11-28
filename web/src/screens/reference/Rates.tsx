@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { errorTextKey, fetchCurrencies, fetchRates, refreshRates, resetRate, setRate, type Currency, type Rate, type Rates as RatesOfDay } from "@/api";
 import { Icon } from "@/components/icons";
 import { alertVariants } from "@/components/ui/alert";
@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
-import { dayText, formatRate, momentText, parseRate, rateToInput } from "@/rates";
+import { dayText, formatRate, isOfDay, momentText, parseRate, rateToInput } from "@/rates";
 import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { Detail } from "./ListScreen";
@@ -48,13 +48,25 @@ export function Rates() {
   }, []);
 
   const day = picked ?? today ?? (loaded(rates) ? rates.day : "");
+  // The day the screen is on at this moment and the way to read it again, for what comes back from the server later
+  // (to a function made when the person pressed the button, on what was then the screen).
+  const now = useRef({ day, reload });
+  useEffect(() => {
+    now.current = { day, reload };
+  });
+
+  /**
+   * Puts rates the server answered with on the screen. A slow answer may come back after the person has picked
+   * another day: it is not shown under that day's date, and the day now on the screen is read again instead.
+   */
+  const show = (answer: RatesOfDay) => (isOfDay(answer, now.current.day) ? setRates(answer) : now.current.reload());
 
   /** Does a thing that changes the rates and shows what the server then says; a refusal is a notice, not a blank screen. */
   async function act(what: string, work: () => Promise<RatesOfDay>, done: string) {
     if (busy !== null) return;
     setBusy(what);
     try {
-      setRates(await work());
+      show(await work());
       toast(done);
     } catch (caught) {
       if (lost(caught)) return;
@@ -92,9 +104,9 @@ export function Rates() {
     setEditing(null);
     toast(t("rates.saved", { currency }));
     try {
-      setRates(await fetchRates(day));
+      show(await fetchRates(day));
     } catch {
-      reload();
+      now.current.reload();
     }
   }
 

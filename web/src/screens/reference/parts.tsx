@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
+import { newestOnly } from "@/reference";
 import { useSession } from "@/session";
 
 /** What a list is while it is being read: null (loading), a text key (it did not load), or the rows. */
@@ -13,23 +14,34 @@ export type Loaded<T> = T | TextKey | null;
 export const listClass = "glass-card divide-y divide-border overflow-hidden rounded-[26px]";
 
 /**
- * Reads a list when the screen opens, and again on `reload`. A person who is signed out, or not an admin any more,
- * goes where the session says (see `lost` and `refused`); any other failure is shown in place of the list.
+ * Reads a list when the screen opens, and again on `reload` (and when `fetcher` becomes another one: another day of
+ * the rates). A person who is signed out, or not an admin any more, goes where the session says (see `lost` and
+ * `refused`); any other failure is shown in place of the list. Only the newest reading is shown: the answer of an
+ * earlier one that comes back after it is dropped.
  */
 export function useLoaded<T>(fetcher: () => Promise<T>): [Loaded<T>, Dispatch<SetStateAction<Loaded<T>>>, () => void] {
   const { lost, refused } = useSession();
   const [value, setValue] = useState<Loaded<T>>(null);
+  const [begin] = useState(newestOnly);
   const reload = useCallback(() => {
+    const newest = begin();
     setValue(null);
-    fetcher().then(setValue, (error: unknown) => {
-      if (lost(error)) return;
-      const shown = () => setValue(errorTextKey(error) === "error.network" ? "reference.loadFailed" : errorTextKey(error));
-      // Not an admin any more: the person is read again and the screen gives way; the error is for a screen still here.
-      const reread = refused(error);
-      if (reread) void reread.then(shown);
-      else shown();
-    });
-  }, [fetcher, lost, refused]);
+    fetcher().then(
+      (answer) => {
+        if (newest()) setValue(answer);
+      },
+      (error: unknown) => {
+        if (lost(error)) return;
+        const shown = () => {
+          if (newest()) setValue(errorTextKey(error) === "error.network" ? "reference.loadFailed" : errorTextKey(error));
+        };
+        // Not an admin any more: the person is read again and the screen gives way; the error is for a screen still here.
+        const reread = refused(error);
+        if (reread) void reread.then(shown);
+        else shown();
+      },
+    );
+  }, [begin, fetcher, lost, refused]);
   useEffect(reload, [reload]);
   return [value, setValue, reload];
 }

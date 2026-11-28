@@ -240,6 +240,7 @@ describe("reference exchange rates", () => {
       ["the bank answers with an error", () => app.bank.respond(() => jsonResponse({ message: "Server Error" }, 500)), "bad_status"],
       ["the bank answers with an empty list", () => app.bank.respond(() => jsonResponse([])), "no_data"],
       ["the bank's list is of a later day", () => app.bank.answer(QUOTES, TOMORROW), "wrong_day"],
+      ["the bank answers with far more than its list", () => app.bank.respond(() => new Response(`[${" ".repeat(3_000_000)}]`, { status: 200 })), "too_large"],
     ])("stores nothing and remembers why when %s", async (_what, arrange, code) => {
       const company = await newCompany();
       app.bank.answer(QUOTES);
