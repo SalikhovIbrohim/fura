@@ -12,6 +12,7 @@ import {
 } from "./accounts.js";
 import type { AuthContext } from "./auth.js";
 import { withTransaction } from "./db.js";
+import { cleanName } from "./names.js";
 import { parseTelegramId } from "./telegram-auth.js";
 
 const name = { type: "string", minLength: 1, maxLength: NAME_MAX_LENGTH } as const;
@@ -84,8 +85,8 @@ export async function registerMembers(app: FastifyInstance, options: { pool: pg.
     async (request, reply) => {
       const auth = request.auth!;
       const telegramId = parseTelegramId(request.body.telegramId);
-      const memberName = request.body.name.trim();
-      if (telegramId === null || memberName === "") return reply.code(400).send({ error: "bad_request" });
+      const memberName = cleanName(request.body.name);
+      if (telegramId === null || memberName === null) return reply.code(400).send({ error: "bad_request" });
 
       const member = await asAdmin(auth, reply, (client) =>
         addMember(client, { companyId: auth.company.id, telegramId, name: memberName, role: request.body.role, createdBy: auth.user.id }),
@@ -100,8 +101,8 @@ export async function registerMembers(app: FastifyInstance, options: { pool: pg.
     { ...adminOnly, schema: { body: EDIT_BODY, params: USER_PARAMS } },
     async (request, reply) => {
       const auth = request.auth!;
-      const memberName = request.body.name?.trim();
-      if (memberName === "") return reply.code(400).send({ error: "bad_request" });
+      const memberName = request.body.name === undefined ? undefined : cleanName(request.body.name);
+      if (memberName === null) return reply.code(400).send({ error: "bad_request" });
 
       const member = await asAdmin(auth, reply, (client) =>
         updateMember(client, {

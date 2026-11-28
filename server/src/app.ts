@@ -5,11 +5,13 @@ import { registerAuth } from "./auth.js";
 import { registerCategories } from "./categories.js";
 import { parseOrigin } from "./config.js";
 import { registerCurrencies } from "./currencies.js";
+import { DEFAULT_TIME_ZONE, isTimeZone } from "./days.js";
 import { createDatabase } from "./db.js";
 import { registerFleet } from "./fleet.js";
 import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
 import { isApiPath, pathnameOf, withoutInviteCode } from "./paths.js";
+import { registerRates, startRatesRefresh } from "./rates.js";
 
 export type AppOptions = {
   databaseUrl: string;
@@ -45,6 +47,19 @@ export type AppOptions = {
    * "development" or "test", and `production` here switches it off again.
    */
   devLogin?: boolean;
+  /** The time zone whose calendar date is the business day ("Asia/Tashkent" unless said). */
+  timeZone?: string;
+  /**
+   * How the server reaches the outside world (the central bank's rates): the global `fetch` unless said. Tests put
+   * a stub here, so they never touch the network.
+   */
+  fetch?: typeof fetch;
+  /**
+   * Refreshes today's rates of every company from the bank on its own: shortly after the start, then every three
+   * hours. Off unless asked for (the real server asks, see main.ts and RATES_AUTO_REFRESH); the waits can be given
+   * for a test that cannot sit through them.
+   */
+  ratesAutoRefresh?: boolean | { firstAfterMs: number; everyMs: number };
 };
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
@@ -130,7 +145,22 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return reply.code(500).send({ error: "internal" });
   });
 
+  const timeZone = options.timeZone ?? DEFAULT_TIME_ZONE;
+  if (!isTimeZone(timeZone)) throw new Error(`timeZone must be the name of a time zone, got "${options.timeZone}"`);
+  // Looked up at each call, not once: whoever replaces the global `fetch` later is still heard.
+  const fetchImpl: typeof fetch = options.fetch ?? ((input, init) => fetch(input, init));
+  let ratesRefresh: ReturnType<typeof startRatesRefresh> | undefined;
+  const autoRefresh = options.ratesAutoRefresh ?? false;
+  if (autoRefresh !== false) {
+    // From the moment the server is ready, not before: a server that failed to start refreshes nothing.
+    app.addHook("onReady", async () => {
+      ratesRefresh = startRatesRefresh({ pool: database.pool, fetchImpl, now, timeZone, log: app.log, ...(autoRefresh === true ? {} : autoRefresh) });
+    });
+  }
+
   app.addHook("onClose", async () => {
+    // First the refresh, which uses the database; a turn that is under way gives up and is waited for.
+    await ratesRefresh?.stop();
     await database.close();
   });
 
@@ -168,6 +198,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerCurrencies(app, { pool: database.pool });
   await registerFleet(app, { pool: database.pool });
   await registerCategories(app, { pool: database.pool });
+  await registerRates(app, { pool: database.pool, now, timeZone, fetchImpl });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({

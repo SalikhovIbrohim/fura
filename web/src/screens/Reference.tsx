@@ -4,6 +4,7 @@ import type { TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
 import { Categories } from "./reference/Categories";
 import { Cities, Clients, Drivers, IncomeTypes, Trucks } from "./reference/Lists";
+import { Rates } from "./reference/Rates";
 
 /** The lists of the section, in the order of the tabs. */
 const LISTS = [
@@ -13,14 +14,16 @@ const LISTS = [
   { key: "cities", label: "reference.tab.cities", Screen: Cities },
   { key: "categories", label: "reference.tab.categories", Screen: Categories },
   { key: "incomeTypes", label: "reference.tab.incomeTypes", Screen: IncomeTypes },
+  { key: "rates", label: "reference.tab.rates", Screen: Rates },
 ] as const satisfies ReadonlyArray<{ key: string; label: TextKey; Screen: ComponentType }>;
 
 type ListKey = (typeof LISTS)[number]["key"];
 
 /**
- * The admin's reference lists: everything people later pick from in the forms (there is no free text there). Six
- * lists behind one row of tabs. The row is wider than a phone, so it scrolls sideways inside its own capsule, and
- * the page around it does not; the chosen tab is brought to the middle, which also shows there is more to the side.
+ * The admin's reference lists: everything people later pick from in the forms (there is no free text there), and
+ * the exchange rates everything is valued by. Seven lists behind one row of tabs. The row is wider than a phone, so
+ * it scrolls sideways inside its own capsule, and the page around it does not; the chosen tab is brought to the
+ * middle, which also shows there is more to the side.
  */
 export function Reference() {
   const t = useT();

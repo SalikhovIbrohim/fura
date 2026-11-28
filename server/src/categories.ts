@@ -184,6 +184,7 @@ type IncomeTypeBody = { nameRu?: string; nameUz?: string; isActive?: boolean };
 /** What the database refuses on its own, should a request get past the checks of the code. */
 const CATEGORY_CONSTRAINTS: Record<string, Refusal> = {
   expense_categories_two_levels: new Refusal(409, "too_deep"),
+  expense_categories_system_parent: new Refusal(409, "system_parent"),
   expense_categories_system_active_check: new Refusal(409, "system_category"),
   expense_categories_scope_check: badRequest(),
   expense_categories_allow_check: badRequest(),
@@ -223,6 +224,8 @@ export async function registerCategories(app: FastifyInstance, options: { pool: 
           // A category of another company is, from here, no category at all.
           if (!parent) throw notFound();
           if (parent.parent_id !== null) throw new Refusal(409, "too_deep");
+          // The system writes to its categories themselves (the salary, "other"): they stay without subcategories.
+          if (parent.system_code !== null) throw new Refusal(409, "system_parent");
           // A subcategory starts as its category is set, unless the request says otherwise.
           base = settingsOf(parent);
         }

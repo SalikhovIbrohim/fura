@@ -138,6 +138,10 @@ describe("the admin command line", () => {
       [["create-invite", "--company", companyId, "--role", "admin"], /--name is required/],
       [["create-invite", "--company", companyId, "--name", "x".repeat(101), "--role", "admin"], /--name must be at most 100/],
       [["create-invite", "--company", companyId, "--name", "A"], /--role is required/],
+      // A name of characters nobody sees is no name here either: the rule of the app's own forms.
+      [["create-invite", "--company", companyId, "--name", "\u{200B}\u{FEFF}", "--role", "admin"], /--name must be a name a person can read/],
+      [["add-member", "--company", companyId, "--telegram-id", "3002", "--name", "\u{200B}", "--role", "admin"], /--name must be a name a person can read/],
+      [["create-company", "--name", "\u{2060}\u{200D}"], /--name must be a name a person can read/],
       [["create-invite", "--company", companyId, "--name", "A", "--role", "boss"], /--role must be one of admin, owner, driver, office/],
       [["create-invite", "--company", "999999", "--name", "A", "--role", "admin"], /There is no company 999999/],
     ];

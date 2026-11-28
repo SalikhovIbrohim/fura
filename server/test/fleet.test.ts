@@ -20,6 +20,7 @@ const LISTS: PlainList[] = [
     plural: "trucks",
     singular: "truck",
     table: "trucks",
+    names: ["plate"],
     create: { plate: "  01 A 111 AA ", trailerType: "tent" },
     created: { plate: "01 A 111 AA", trailerType: "tent", isActive: true },
     change: { plate: "01 A 112 AA", trailerType: "ref" },
@@ -44,6 +45,7 @@ const LISTS: PlainList[] = [
     plural: "drivers",
     singular: "driver",
     table: "drivers",
+    names: ["name"],
     create: { name: " Sardor Aliev ", phone: " +998 90 123-45-67 ", defaultSalaryMinor: 30000 },
     created: { name: "Sardor Aliev", phone: "+998 90 123-45-67", defaultSalaryMinor: 30000, userId: null, userName: null, isActive: true },
     change: { name: "Sardor aka", phone: null, defaultSalaryMinor: 45050 },
@@ -73,6 +75,7 @@ const LISTS: PlainList[] = [
     plural: "clients",
     singular: "client",
     table: "clients",
+    names: ["name"],
     create: { name: " Mega Trade ", phone: "+7 (999) 123-45-67" },
     created: { name: "Mega Trade", phone: "+7 (999) 123-45-67", isActive: true },
     change: { name: "Mega Trade LLC", phone: "" },
@@ -83,6 +86,7 @@ const LISTS: PlainList[] = [
     plural: "cities",
     singular: "city",
     table: "cities",
+    names: ["nameRu", "nameUz"],
     create: { nameRu: " Ташкент ", nameUz: " Toshkent " },
     created: { nameRu: "Ташкент", nameUz: "Toshkent", isActive: true },
     change: { nameUz: "Toshkent shahri" },
@@ -165,6 +169,30 @@ describe("the reference lists of the fleet and its people", () => {
         expect(await response.json()).toEqual({ error: "duplicate" });
       }
       expect((await listOf(TRUCKS, admin)).filter((item) => String(item.plate).toUpperCase() === "30 Z 777 ZA")).toEqual([truck]);
+    });
+
+    it("takes a plate for the same whatever blanks stand in it: one truck, however its plate is typed", async () => {
+      const truck = await add(TRUCKS, { plate: "01 A 123 BC", trailerType: "tent" });
+      // Shown as it was typed.
+      expect(truck.plate).toBe("01 A 123 BC");
+
+      for (const plate of ["01  A 123 BC", "01a123bc", "01A123BC", "0 1 A 1 2 3 B C", "01\tA\t123\tBC", "01\u{A0}A\u{A0}123\u{A0}BC", "01\u{200B}A 123\u{2009}BC", " 01 a 123 bc "]) {
+        const response = await postJson(app, "/api/trucks", { plate, trailerType: "ref" }, admin);
+        expect(await response.json(), JSON.stringify(plate)).toEqual({ error: "duplicate" });
+        expect(response.status, JSON.stringify(plate)).toBe(409);
+      }
+      expect((await listOf(TRUCKS, admin)).filter((item) => String(item.plate).replace(/\s/g, "").toUpperCase() === "01A123BC")).toEqual([truck]);
+
+      // By renaming another truck as well; and a truck may be retyped with other blanks, which is then how it shows.
+      const other = await add(TRUCKS, { plate: "01 A 124 BC", trailerType: "tent" });
+      const taken = await patchJson(app, `/api/trucks/${other.id}`, { plate: "01a  123bc" }, admin);
+      expect(taken.status).toBe(409);
+      expect(await taken.json()).toEqual({ error: "duplicate" });
+      const retyped = await patchJson(app, `/api/trucks/${truck.id}`, { plate: "01A 123BC" }, admin);
+      expect(retyped.status).toBe(200);
+      expect((await retyped.json()).truck).toEqual({ ...truck, plate: "01A 123BC" });
+      // A plate that differs by a character that is seen is another truck.
+      expect((await postJson(app, "/api/trucks", { plate: "01-A-123-BC", trailerType: "tent" }, admin)).status).toBe(201);
     });
 
     it("refuses to rename a truck to the plate of another, and lets a truck keep its own plate in another case", async () => {

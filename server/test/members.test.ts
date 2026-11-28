@@ -1,6 +1,7 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { get, patchJson, postJson, signInAs } from "./helpers/http.js";
+import { NUL_NAMES, UNSEEN_NAMES, codePoints } from "./helpers/names.js";
 import { startTestApp, type TestApp } from "./helpers/test-app.js";
 
 type Member = { userId: number; telegramId: string; name: string; role: string; isActive: boolean };
@@ -155,6 +156,33 @@ describe("members of a company", () => {
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: "bad_request" });
       expect(await members()).toEqual(before);
+    });
+  });
+
+  describe("the name of a member", () => {
+    it("is refused when it is empty to the eye or has the NUL character in it, for a new member and in a change", async () => {
+      const member = await addMember("driver", "Named");
+      const before = await members();
+
+      for (const name of [...UNSEEN_NAMES, ...NUL_NAMES]) {
+        for (const response of [
+          await postJson(app, "/api/members", { telegramId: 3999, name, role: "driver" }, admin),
+          await patchJson(app, `/api/members/${member.userId}`, { name }, admin),
+          await patchJson(app, `/api/members/${member.userId}`, { name, role: "owner" }, admin),
+        ]) {
+          expect(await response.json(), codePoints(name)).toEqual({ error: "bad_request" });
+          expect(response.status, codePoints(name)).toBe(400);
+        }
+      }
+      expect(await members()).toEqual(before);
+    });
+
+    it("is stored without the blanks and the characters of no width around it", async () => {
+      const member = await addMember("driver", "\u{FEFF} Sardor aka\u{200B} ");
+      expect(member.name).toBe("Sardor aka");
+
+      const renamed = await patchJson(app, `/api/members/${member.userId}`, { name: "\u{A0}Sardor\u{2060}" }, admin);
+      expect((await renamed.json()).member.name).toBe("Sardor");
     });
   });
 

@@ -24,6 +24,8 @@ const app = await buildApp({
   telegramBotToken: config.telegramBotToken,
   telegramBotUsername: config.telegramBotUsername,
   devLogin: config.devLogin,
+  timeZone: config.timeZone,
+  ratesAutoRefresh: config.ratesAutoRefresh,
   logger: true,
 });
 

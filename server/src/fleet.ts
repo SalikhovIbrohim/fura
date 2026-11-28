@@ -73,7 +73,7 @@ export async function registerFleet(app: FastifyInstance, options: { pool: pg.Po
       ...(body.trailerType !== undefined && { trailer_type: body.trailerType }),
       ...(body.isActive !== undefined && { is_active: body.isActive }),
     }),
-    // The same plate again, whatever the case of its letters.
+    // The same plate again, whatever the case of its letters and the spaces in it.
     constraints: { trucks_plate_key: new Refusal(409, "duplicate") },
   });
 

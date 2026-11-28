@@ -2,6 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { seedCompanyDefaults } from "../src/accounts.js";
 import { get, patchJson, postJson, signInAs } from "./helpers/http.js";
+import { NUL_NAMES, UNSEEN_NAMES, codePoints } from "./helpers/names.js";
 import { describePlainList, type PlainList } from "./helpers/plain-list.js";
 import { startTestApp, type TestApp } from "./helpers/test-app.js";
 
@@ -63,6 +64,7 @@ const INCOME_TYPES: PlainList = {
   plural: "incomeTypes",
   singular: "incomeType",
   table: "income_types",
+  names: ["nameRu", "nameUz"],
   create: { nameRu: " Возврат ", nameUz: " Qaytarim " },
   created: { nameRu: "Возврат", nameUz: "Qaytarim", isActive: true },
   change: { nameRu: "Возврат поставщика", nameUz: "Taʼminotchi qaytarimi" },
@@ -355,6 +357,37 @@ describe("expense categories and income types", () => {
       expect(await tree()).toEqual(before);
     });
 
+    it("refuses a subcategory under a system category: the system writes to the category itself", async () => {
+      const before = await tree();
+      const system = before.filter((item) => item.systemCode !== null);
+      expect(system.map((item) => item.systemCode)).toEqual(["salary", "other"]);
+
+      for (const parent of system) {
+        await refused(await postJson(app, "/api/expense-categories", { nameRu: "Премия", nameUz: "Mukofot", parentId: parent.id }, admin), 409, "system_parent");
+        // Whatever settings come with it.
+        await refused(await postJson(app, "/api/expense-categories", { nameRu: "Премия", nameUz: "Mukofot", parentId: parent.id, allowOwner: true, scopeTruck: true }, admin), 409, "system_parent");
+      }
+
+      expect(await tree()).toEqual(before);
+      // Said by the database too, should the code be passed by.
+      for (const parent of system) {
+        await expect(
+          pool.query(
+            `INSERT INTO expense_categories (company_id, parent_id, name_ru, name_uz, allow_driver, allow_owner, scope_trip, scope_truck, scope_company)
+             VALUES ($1, $2, 'Премия', 'Mukofot', true, true, true, false, false)`,
+            [companyId, parent.id],
+          ),
+        ).rejects.toMatchObject({ code: "23514", constraint: "expense_categories_system_parent" });
+      }
+      expect(await tree()).toEqual(before);
+    });
+
+    it("says not_found, not what the category is, for a system category of another company", async () => {
+      const theirs = (await tree(otherAdmin)).find((item) => item.systemCode === "other")!;
+
+      await refused(await postJson(app, "/api/expense-categories", { nameRu: "Премия", nameUz: "Mukofot", parentId: theirs.id }, admin), 404, "not_found");
+    });
+
     it("refuses a parent that is not there, or is a category of another company", async () => {
       const theirs = await byName("Топливо", otherAdmin);
       const before = await tree(otherAdmin);
@@ -410,6 +443,32 @@ describe("expense categories and income types", () => {
       await refused(await postJson(app, "/api/expense-categories", body, admin), 400, "bad_request");
 
       expect(await tree()).toEqual(before);
+    });
+  });
+
+  describe("the names of a category", () => {
+    it.each(["nameRu", "nameUz"])("refuses a %s that is empty to the eye or has the NUL character in it, in a new category, a new subcategory and a change", async (field) => {
+      const fuel = await byName("Топливо");
+      const before = await tree();
+
+      for (const name of [...UNSEEN_NAMES, ...NUL_NAMES]) {
+        for (const response of [
+          await postJson(app, "/api/expense-categories", { nameRu: "Мойка", nameUz: "Yuvish", [field]: name }, admin),
+          await postJson(app, "/api/expense-categories", { nameRu: "Газ", nameUz: "Gaz", parentId: fuel.id, [field]: name }, admin),
+          await patchJson(app, `/api/expense-categories/${fuel.id}`, { [field]: name }, admin),
+          await patchJson(app, `/api/expense-categories/${fuel.subcategories[0]!.id}`, { [field]: name }, admin),
+        ]) {
+          expect(await response.json(), codePoints(name)).toEqual({ error: "bad_request" });
+          expect(response.status, codePoints(name)).toBe(400);
+        }
+      }
+      expect(await tree()).toEqual(before);
+    });
+
+    it("stores a name without the blanks and the characters of no width around it", async () => {
+      const category = await add({ nameRu: "\u{FEFF} Мойка кабины\u{200B}", nameUz: "\u{A0}Kabinani yuvish " });
+
+      expect(category).toMatchObject({ nameRu: "Мойка кабины", nameUz: "Kabinani yuvish" });
     });
   });
 

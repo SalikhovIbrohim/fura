@@ -46,6 +46,20 @@ describe("the bottom bar of a phone", () => {
     expect(tabsOf(sectionsOf("driver"))).toEqual(["home", "settings"]);
   });
 
+  it("names every section in a word short enough for its button on a phone 360 wide, in both languages", () => {
+    // A button of a bar of four is some 80 pixels wide and its print is small: a dozen letters is where a word
+    // starts to be cut off. "Справочники" (11) is seen whole; the Uzbek "Maʼlumotnomalar" (15) was not.
+    for (const lang of ["ru", "uz"] as const) {
+      for (const key of Object.keys(SECTIONS) as SectionKey[]) {
+        const label = DICTIONARY[lang][SECTIONS[key].label];
+        expect([...label].length, `${lang}: ${label}`).toBeLessThanOrEqual(11);
+        // One word or two short ones: nothing that would need a second line.
+        expect(label.split(" ").length, `${lang}: ${label}`).toBeLessThanOrEqual(2);
+      }
+    }
+    expect(DICTIONARY.uz[SECTIONS.reference.label]).toBe("Roʻyxatlar");
+  });
+
   it("holds the first sections and the settings when there are more than fit", () => {
     // Names of sections to come: the bar does not care what they are.
     const many = ["home", "a", "b", "c", "d", "e", "settings"] as SectionKey[];

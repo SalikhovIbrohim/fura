@@ -85,6 +85,20 @@ export type Category = CategorySettings & {
 };
 export type CategoryNode = Category & { subcategories: Category[] };
 
+/** A currency of the company. The dollar is the one everything is valued in. */
+export type Currency = { code: string; minorExponent: number; nameRu: string; nameUz: string; isActive: boolean };
+
+/**
+ * The reference rate of a currency in force on a day: units of the currency per US dollar, a decimal string with
+ * eight digits after the point (never a number: see rates.ts). `day` is the day the rate is of, the day asked for or
+ * the nearest earlier one that has a rate; `source` says whether it is the central bank's or was set by hand. The
+ * three are null while the currency has no rate that early.
+ */
+export type Rate = { currency: string; unitsPerUsd: string | null; day: string | null; source: "cbu" | "manual" | null };
+
+/** The rates of a day. `stale`: the bank's rates have not been read for a day and a half, or never. */
+export type Rates = { day: string; stale: boolean; lastFetchedAt: string | null; rates: Rate[] };
+
 /** What the Telegram Login Widget hands to the page; sent to the server as it is, the server checks `hash`. */
 export type TelegramWidgetUser = {
   id: number;
@@ -135,6 +149,8 @@ const ERROR_TEXT = {
   driver_card_linked: "error.driver_card_linked",
   too_deep: "error.too_deep",
   system_category: "error.system_category",
+  system_parent: "error.system_parent",
+  bank_unavailable: "error.bank_unavailable",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -239,3 +255,14 @@ export const addCategory = (input: CategoryInput & { parentId?: number }) =>
   request<{ category: Category }>("POST", "/api/expense-categories", input).then((answer) => answer.category);
 export const changeCategory = (id: number, change: Partial<CategoryInput> & { isActive?: boolean }) =>
   request<{ category: Category }>("PATCH", `/api/expense-categories/${id}`, change).then((answer) => answer.category);
+
+export const fetchCurrencies = () => request<{ currencies: Currency[] }>("GET", "/api/currencies").then((answer) => answer.currencies);
+
+/** The rates in force on a day; without a day, on today as the server counts it. */
+export const fetchRates = (day?: string) => request<Rates>("GET", day === undefined ? "/api/rates" : `/api/rates?day=${encodeURIComponent(day)}`);
+/** Sets the rate of a currency on a day by hand. `unitsPerUsd` is a decimal string, as `parseRate` gives it. */
+export const setRate = (input: { currency: string; day: string; unitsPerUsd: string }) => request<{ rate: Rate }>("PUT", "/api/rates", input).then((answer) => answer.rate);
+/** Puts the central bank's rate of that day back in place of the one set by hand. */
+export const resetRate = (input: { currency: string; day: string }) => request<{ rate: Rate }>("POST", "/api/rates/reset", input).then((answer) => answer.rate);
+/** Reads today's rates from the central bank now; answers with the rates of today. */
+export const refreshRates = () => request<Rates>("POST", "/api/rates/refresh");

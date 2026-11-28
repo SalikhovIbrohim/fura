@@ -4,6 +4,7 @@ import { addMember, createCompany, lockCompanyMembers, type Company, type Member
 import { buildApp } from "../../src/app.js";
 import { withTransaction } from "../../src/db.js";
 import { migrate } from "../../src/migrate.js";
+import { bankStub, type BankStub } from "./bank.js";
 
 const adminUrl = process.env.TEST_DATABASE_URL ?? "postgres://safar_test:safar_test@localhost:5432/postgres";
 
@@ -25,6 +26,8 @@ export type TestApp = {
   query<Row = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<Row[]>;
   /** Moves the application's clock (sessions expire by it, Telegram's data is dated by it). */
   setNow(date: Date): void;
+  /** The central bank as this app sees it: a stub, down until a test says what it answers. No test reaches the real one. */
+  readonly bank: BankStub;
   close(): Promise<void>;
 };
 
@@ -44,6 +47,9 @@ type StartOptions = {
   devLogin?: boolean;
   /** Gets the server's log lines, for tests that look at what is logged. */
   logStream?: NodeJS.WritableStream;
+  timeZone?: string;
+  /** The background refresh of the rates: off unless said, so no timer runs under a test that did not ask for one. */
+  ratesAutoRefresh?: boolean | { firstAfterMs: number; everyMs: number };
 };
 
 /**
@@ -66,6 +72,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
     await blank?.drop().catch(() => {});
   };
 
+  const bank = bankStub();
   let baseUrl = "";
   try {
     if (blank) await migrate(pool);
@@ -81,6 +88,9 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       devLogin: options.devLogin ?? true,
       logger: options.logStream ? { stream: options.logStream } : undefined,
       now: () => clock ?? new Date(),
+      timeZone: options.timeZone,
+      fetch: bank.fetch,
+      ratesAutoRefresh: options.ratesAutoRefresh,
     });
     await app.listen({ port: 0, host: "127.0.0.1" });
     const address = app.server.address();
@@ -111,6 +121,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
     setNow(date) {
       clock = date;
     },
+    bank,
     close: stopAll,
   };
 }

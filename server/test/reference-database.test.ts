@@ -141,6 +141,28 @@ describe("the database of the reference lists", () => {
       expect((await rejected("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '01 A 123 BC', 'tent')", [secondId])).code).toBe("accepted");
     });
 
+    it("takes a plate for the same whatever blanks stand in it and whatever the case of its letters", async () => {
+      await pool.query("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '05 B 555 BB', 'tent')", [firstId]);
+
+      const same = ["05  B 555 BB", "05b555bb", "05B555BB", "0 5 B 5 5 5 B B", "05\tB\n555\rBB", "05\u{A0}B\u{A0}555\u{A0}BB", "05\u{2009}B\u{202F}555\u{3000}BB", "05\u{200B}B\u{200D}555\u{2060}BB\u{FEFF}"];
+      for (const plate of same) {
+        expect(await rejected("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, $2, 'ref')", [firstId, plate]), JSON.stringify(plate)).toEqual({
+          code: UNIQUE,
+          constraint: "trucks_plate_key",
+        });
+      }
+      const other = await idOf("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '05 B 556 BB', 'tent') RETURNING id", [firstId]);
+      expect(await rejected("UPDATE trucks SET plate = '05b 555bb' WHERE id = $1", [other])).toEqual({ code: UNIQUE, constraint: "trucks_plate_key" });
+      // A character that is seen makes another plate; and the plate is kept as it was typed.
+      expect((await rejected("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '05-B-555-BB', 'tent')", [firstId])).code).toBe("accepted");
+      expect((await rejected("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '05b555bb', 'tent')", [secondId])).code).toBe("accepted");
+      expect((await pool.query("SELECT plate FROM trucks WHERE company_id = $1 AND plate ILIKE '05%' ORDER BY id", [firstId])).rows).toEqual([
+        { plate: "05 B 555 BB" },
+        { plate: "05 B 556 BB" },
+        { plate: "05-B-555-BB" },
+      ]);
+    });
+
     it("refuses a trailer that is neither a tent nor a refrigerator, a truck without one, and a blank plate", async () => {
       expect((await rejected("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '02 A 222 AA', 'flatbed')", [firstId])).code).toBe(CHECK);
       expect((await rejected("INSERT INTO trucks (company_id, plate) VALUES ($1, '02 A 222 AA')", [firstId])).code).toBe(NOT_NULL);
@@ -371,6 +393,25 @@ describe("the database of the reference lists", () => {
   });
 
   describe("expense categories: the system rows", () => {
+    it("refuses a subcategory under a system row, and lets the other categories have theirs", async () => {
+      const count = async () => (await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM expense_categories WHERE company_id = $1", [firstId])).rows[0]!.n;
+      const before = await count();
+
+      for (const name of ["Зарплата", "Другое"]) {
+        expect(await rejected(`${CATEGORY} VALUES ($1, $2, 'Под системной', 'Tizim ostida', true, true, true, false, false)`, [firstId, await seeded(firstId, name)]), name).toEqual({
+          code: CHECK,
+          constraint: "expense_categories_system_parent",
+        });
+      }
+      expect(await count()).toBe(before);
+      expect((await rejected(`${CATEGORY} VALUES ($1, $2, 'Летние', 'Yozgi', true, true, true, false, false)`, [firstId, await seeded(firstId, "Шины")])).code).toBe("accepted");
+      // Nor can a category that has subcategories be made a system one afterwards: the code of a row never changes.
+      expect(await rejected("UPDATE expense_categories SET system_code = 'other' WHERE id = $1", [await seeded(firstId, "Шины")])).toEqual({
+        code: CHECK,
+        constraint: "expense_categories_system_code_fixed",
+      });
+    });
+
     it("refuses to switch a system row off, and to add one that is off", async () => {
       for (const code of ["salary", "other"]) {
         expect(await rejected("UPDATE expense_categories SET is_active = false WHERE company_id = $1 AND system_code = $2", [firstId, code]), code).toEqual({

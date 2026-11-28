@@ -2,10 +2,10 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCompany } from "../src/accounts.js";
-import { DatabaseSetupError, migrate } from "../src/migrate.js";
+import { DatabaseSetupError, MigrationFailedError, migrate } from "../src/migrate.js";
 import { createBlankDatabase } from "./helpers/test-app.js";
 
-const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql"];
+const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql"];
 
 /**
  * Brings an empty database to where a server stood after the migrations named: each file run as the server runs it
@@ -36,7 +36,7 @@ describe("migrations", () => {
     database = undefined;
   });
 
-  it("apply cleanly to an empty database and create exactly the tables of the foundation, the invites and the reference lists", async () => {
+  it("apply cleanly to an empty database and create exactly the tables of the foundation, the invites, the reference lists and the rates", async () => {
     const db = await open();
 
     const applied = await migrate(db);
@@ -58,6 +58,8 @@ describe("migrations", () => {
       "income_types",
       "invites",
       "memberships",
+      "rate_fetches",
+      "rates",
       "schema_migrations",
       "sessions",
       "trucks",
@@ -105,7 +107,7 @@ describe("migrations", () => {
     await db.query("INSERT INTO memberships (company_id, user_id, name, role) SELECT c.id, u.id, 'Admin', 'admin' FROM companies c, users u WHERE c.name = 'Deployed'");
     const historyBefore = (await db.query("SELECT count(*)::int AS n FROM audit_log")).rows[0].n;
 
-    expect(await migrate(db)).toEqual(["0003_fleet_reference.sql", "0004_categories.sql"]);
+    expect(await migrate(db)).toEqual(["0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql"]);
 
     // What was there is kept.
     expect((await db.query("SELECT name FROM companies ORDER BY id")).rows).toEqual([{ name: "Deployed" }, { name: "Another" }]);
@@ -141,6 +143,115 @@ describe("migrations", () => {
     }
     expect(await migrate(db)).toEqual([]);
     expect((await db.query("SELECT count(*)::int AS n FROM expense_categories")).rows).toEqual([{ n: 44 }]);
+  });
+
+  /** The production server as it stood before the rates: the first four migrations, and a company that works. */
+  const deployedBeforeRates = async (db: pg.Pool): Promise<{ companyId: string; adminId: string }> => {
+    await applyOnly(db, ALL.slice(0, 4));
+    const companyId = (await db.query<{ id: string }>("INSERT INTO companies (name) VALUES ('Deployed') RETURNING id")).rows[0]!.id;
+    await db.query("INSERT INTO company_settings (company_id, app_name) VALUES ($1, 'Logistics')", [companyId]);
+    await db.query("INSERT INTO company_currencies (company_id, currency_code) SELECT $1, code FROM currencies", [companyId]);
+    await db.query("SELECT seed_company_defaults($1)", [companyId]);
+    const adminId = (await db.query<{ id: string }>("INSERT INTO users (telegram_id) VALUES (1001) RETURNING id")).rows[0]!.id;
+    await db.query("INSERT INTO memberships (company_id, user_id, name, role) VALUES ($1, $2, 'Admin', 'admin')", [companyId, adminId]);
+    return { companyId, adminId };
+  };
+
+  it("add the rates and the new guards to a database that already holds trucks and categories with rows, and keep every row", async () => {
+    const db = await open();
+    const { companyId, adminId } = await deployedBeforeRates(db);
+    // Trucks typed with every habit of spacing, none of them the same truck twice.
+    const plates = ["01 A 123 BC", "01 a 124 bc", "01A125BC", "  01  A 126 BC"];
+    for (const plate of plates) {
+      await db.query("INSERT INTO trucks (company_id, plate, trailer_type, created_by) VALUES ($1, $2, 'tent', $3)", [companyId, plate, adminId]);
+    }
+    await db.query("UPDATE trucks SET is_active = false WHERE plate = '01A125BC'");
+    // What the admin could do before: a category of their own with a subcategory, and a subcategory under "other".
+    const own = (
+      await db.query<{ id: string }>(
+        `INSERT INTO expense_categories (company_id, name_ru, name_uz, allow_driver, allow_owner, scope_trip, scope_truck, scope_company, created_by)
+         VALUES ($1, 'Мойка', 'Yuvish', true, true, true, true, false, $2) RETURNING id`,
+        [companyId, adminId],
+      )
+    ).rows[0]!.id;
+    const other = (await db.query<{ id: string }>("SELECT id FROM expense_categories WHERE company_id = $1 AND system_code = 'other'", [companyId])).rows[0]!.id;
+    for (const [parent, name] of [
+      [own, "Мойка кабины"],
+      [other, "Под системной"],
+    ]) {
+      await db.query(
+        `INSERT INTO expense_categories (company_id, parent_id, name_ru, name_uz, allow_driver, allow_owner, scope_trip, scope_truck, scope_company)
+         VALUES ($1, $2, $3, 'Kichik toifa', true, true, true, false, false)`,
+        [companyId, parent, name],
+      );
+    }
+    const before = {
+      trucks: (await db.query("SELECT * FROM trucks ORDER BY id")).rows,
+      categories: (await db.query("SELECT * FROM expense_categories ORDER BY id")).rows,
+      history: (await db.query("SELECT count(*)::int AS n FROM audit_log")).rows[0].n,
+    };
+    expect(before.trucks).toHaveLength(4);
+    expect(before.categories).toHaveLength(25);
+
+    expect(await migrate(db)).toEqual(["0005_rates.sql"]);
+
+    // Every row is as it was, the subcategory under the system category included, and nothing was added to the history.
+    expect((await db.query("SELECT * FROM trucks ORDER BY id")).rows).toEqual(before.trucks);
+    expect((await db.query("SELECT * FROM expense_categories ORDER BY id")).rows).toEqual(before.categories);
+    expect((await db.query("SELECT count(*)::int AS n FROM audit_log")).rows[0].n).toBe(before.history);
+    // The rates start empty, and take a rate.
+    expect((await db.query("SELECT count(*)::int AS n FROM rates")).rows).toEqual([{ n: 0 }]);
+    expect((await db.query("SELECT count(*)::int AS n FROM rate_fetches")).rows).toEqual([{ n: 0 }]);
+    await db.query("INSERT INTO rates (company_id, currency_code, day, units_per_usd, source) VALUES ($1, 'UZS', '2026-11-26', 12650, 'cbu')", [companyId]);
+    // The new rules hold for the old rows: a plate that differs from an old one by its spaces only, a new
+    // subcategory under a system category.
+    await expect(db.query("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '01a123bc', 'ref')", [companyId])).rejects.toMatchObject({
+      code: "23505",
+      constraint: "trucks_plate_key",
+    });
+    await expect(db.query("UPDATE trucks SET plate = '01 A 126 BC' WHERE plate = '01A125BC'")).rejects.toMatchObject({ constraint: "trucks_plate_key" });
+    await expect(
+      db.query(
+        `INSERT INTO expense_categories (company_id, parent_id, name_ru, name_uz, allow_driver, allow_owner, scope_trip, scope_truck, scope_company)
+         VALUES ($1, $2, 'Ещё одна', 'Yana bitta', true, true, true, false, false)`,
+        [companyId, other],
+      ),
+    ).rejects.toMatchObject({ code: "23514", constraint: "expense_categories_system_parent" });
+    expect(await migrate(db)).toEqual([]);
+  });
+
+  it("refuse to go on, naming the plates, when two trucks of a company are one truck by the new rule; nothing of the migration stays", async () => {
+    const db = await open();
+    const { companyId } = await deployedBeforeRates(db);
+    const second = (await db.query<{ id: string }>("INSERT INTO companies (name) VALUES ('Second') RETURNING id")).rows[0]!.id;
+    // The old index looked at the spaces around a plate only: these went in as different trucks.
+    for (const plate of ["01 A 123 BC", "01A123BC", "01  a 123 bc", "70 Z 700 ZZ"]) {
+      await db.query("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, $2, 'tent')", [companyId, plate]);
+    }
+    // The same plate in another company is another truck, and no clash.
+    await db.query("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '70 Z 700 ZZ', 'tent')", [second]);
+
+    const failure = await migrate(db).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(MigrationFailedError);
+    const message = (failure as Error).message;
+    expect(message).toMatch(/^Migration 0005_rates\.sql failed: trucks that have one plate/);
+    for (const plate of ["01 A 123 BC", "01A123BC", "01  a 123 bc"]) expect(message).toContain(`"${plate}"`);
+    expect(message).toContain(`company ${companyId}`);
+    expect(message).not.toContain("70 Z 700 ZZ");
+    // The migration ran in one transaction: no table of it is there, the old index is, and no truck was touched.
+    expect((await db.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((row) => row.name)).toEqual(ALL.slice(0, 4));
+    expect((await db.query("SELECT to_regclass('rates') AS rates, to_regclass('rate_fetches') AS fetches")).rows).toEqual([{ rates: null, fetches: null }]);
+    expect((await db.query("SELECT indexdef FROM pg_indexes WHERE indexname = 'trucks_plate_key'")).rows[0].indexdef).toContain("^\\s+|\\s+$");
+    expect((await db.query("SELECT count(*)::int AS n, count(*) FILTER (WHERE is_active)::int AS active FROM trucks")).rows).toEqual([{ n: 5, active: 5 }]);
+
+    // A person says which truck is which, and the server starts.
+    await db.query("UPDATE trucks SET plate = '01 A 123 BD' WHERE plate = '01A123BC'");
+    await db.query("UPDATE trucks SET plate = '01 A 123 BE' WHERE plate = '01  a 123 bc'");
+    expect(await migrate(db)).toEqual(["0005_rates.sql"]);
   });
 
   it("add the categories to a database without a company: there is nothing to seed, and a company made later gets the set", async () => {

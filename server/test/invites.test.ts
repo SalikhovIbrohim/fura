@@ -3,6 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cookieToSend, get, patchJson, postJson, sessionSetCookie, signInAs } from "./helpers/http.js";
 import { signInitData, signWidgetData } from "./helpers/telegram.js";
+import { NUL_NAMES, UNSEEN_NAMES, codePoints } from "./helpers/names.js";
 import { startTestApp, TEST_BOT_TOKEN, type TestApp } from "./helpers/test-app.js";
 
 type Invite = {
@@ -113,6 +114,21 @@ describe("invite links", () => {
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: "bad_request" });
       expect(await listInvites(app, admin)).toEqual(before);
+    });
+
+    it("refuses a name that is empty to the eye or has the NUL character in it: a bad request, not an error of the server", async () => {
+      const before = await listInvites(app, admin);
+
+      for (const name of [...UNSEEN_NAMES, ...NUL_NAMES]) {
+        const response = await postJson(app, "/api/invites", { name, role: "driver" }, admin);
+        expect(await response.json(), codePoints(name)).toEqual({ error: "bad_request" });
+        expect(response.status, codePoints(name)).toBe(400);
+      }
+      expect(await listInvites(app, admin)).toEqual(before);
+    });
+
+    it("stores the name without the blanks and the characters of no width around it", async () => {
+      expect((await createInvite(app, admin, "\u{FEFF} Jasur aka\u{200B} ")).name).toBe("Jasur aka");
     });
 
     it("refuses a request from another site", async () => {

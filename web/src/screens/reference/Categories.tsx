@@ -71,8 +71,8 @@ const EXTRAS = [
 
 /**
  * The expense categories as a tree of two levels. A category opens to its subcategories; under them, the button that
- * adds one more. Every row has its switch and its pencil; the two system categories are marked, and their switch
- * does not move.
+ * adds one more (not under a system category, which has none). Every row has its switch and its pencil; the two
+ * system categories are marked, and their switch does not move.
  */
 export function Categories() {
   const t = useT();
@@ -200,7 +200,12 @@ export function Categories() {
                   </p>
                 )}
                 <div id={panelId} hidden={!isOpen} className="border-t border-border bg-muted">
-                  {category.subcategories.length === 0 && <p className="pt-3 pr-4 pl-12 text-sm text-muted-foreground">{t("reference.categories.noSubs")}</p>}
+                  {category.subcategories.length === 0 && (
+                    // A system category never has any: said in place of the button that would add one.
+                    <p className={cn("pt-3 pr-4 pl-12 text-sm text-muted-foreground", category.systemCode !== null && "pb-3")}>
+                      {t(category.systemCode !== null ? "reference.categories.systemNoSubs" : "reference.categories.noSubs")}
+                    </p>
+                  )}
                   <ul className="divide-y divide-border">
                     {category.subcategories.map((sub) => (
                       <li key={sub.id} className="flex items-center gap-3 py-3 pr-4 pl-12">
@@ -212,12 +217,15 @@ export function Categories() {
                       </li>
                     ))}
                   </ul>
-                  <div className="py-3 pr-4 pl-12">
-                    <Button type="button" variant="outline" size="sm" onClick={() => setEditing({ kind: "addSub", parent: category })}>
-                      <Icon name="plus" size={17} />
-                      {t("reference.categories.addSub")}
-                    </Button>
-                  </div>
+                  {/* The system writes to its own categories themselves: nothing is added under them. */}
+                  {category.systemCode === null && (
+                    <div className="py-3 pr-4 pl-12">
+                      <Button type="button" variant="outline" size="sm" onClick={() => setEditing({ kind: "addSub", parent: category })}>
+                        <Icon name="plus" size={17} />
+                        {t("reference.categories.addSub")}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </li>
             );

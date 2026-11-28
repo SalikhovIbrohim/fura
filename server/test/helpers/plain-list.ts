@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { get, patchJson, postJson } from "./http.js";
+import { NUL_NAMES, UNSEEN_NAMES, codePoints } from "./names.js";
 import type { TestApp } from "./test-app.js";
 
 export type Row = { id: number; isActive: boolean } & Record<string, unknown>;
@@ -14,6 +15,8 @@ export type PlainList = {
   /** What a new row is shown as, besides its id. */
   created: Record<string, unknown>;
   change: Record<string, unknown>;
+  /** The fields of a row that are names typed by a person (the plate of a truck is one). */
+  names: string[];
   /** The body of one more row, when a second row cannot repeat the first (the plate of a truck). */
   another?: () => Record<string, unknown>;
   bad: Array<Record<string, unknown>>;
@@ -233,6 +236,19 @@ export function describePlainList(list: PlainList, context: () => ListContext) {
         expect(await response.json()).toEqual({ error: "bad_request" });
       }
       expect(await listOf(admin)).toContainEqual(row);
+    });
+
+    it.each(list.names)("refuses a %s that is empty to the eye or has the NUL character in it, in a new row and in a change", async (field) => {
+      const { app, admin } = context();
+      const before = await listOf(admin);
+
+      for (const name of [...UNSEEN_NAMES, ...NUL_NAMES]) {
+        for (const response of [await postJson(app, list.path, { ...another(), [field]: name }, admin), await patchJson(app, `${list.path}/${row.id}`, { [field]: name }, admin)]) {
+          expect(await response.json(), codePoints(name)).toEqual({ error: "bad_request" });
+          expect(response.status, codePoints(name)).toBe(400);
+        }
+      }
+      expect(await listOf(admin)).toEqual(before);
     });
 
     it("refuses an unknown value of ?active", async () => {

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { withTransaction } from "./db.js";
+import { cleanName as nameOf } from "./names.js";
 
 /**
  * What the reference lists (trucks, drivers, clients, cities, expense categories, income types) have in common: who
@@ -65,12 +66,12 @@ export const badRequest = () => new Refusal(400, "bad_request");
 export const notFound = () => new Refusal(404, "not_found");
 
 /**
- * A name as it is stored: without the spaces around it. A blank one is a bad request, and so is one with the NUL
- * character in it, which PostgreSQL keeps in no text.
+ * A name as it is stored (see `cleanName` in names.ts, the one rule for every name a person types). One that is no
+ * name, blank to the eye or with the NUL character in it, is a bad request.
  */
 export function cleanName(value: string): string {
-  const name = value.trim();
-  if (name === "" || name.includes("\u0000")) throw badRequest();
+  const name = nameOf(value);
+  if (name === null) throw badRequest();
   return name;
 }
 

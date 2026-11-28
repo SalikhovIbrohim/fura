@@ -40,6 +40,9 @@ describe("the text of an error", () => {
       "driver_card_linked",
       "too_deep",
       "system_category",
+      "system_parent",
+      // The exchange rates.
+      "bank_unavailable",
     ]) {
       expect(errorTextKey(new ApiError(code, 400)), code).toBe(`error.${code}`);
       expect(errorTextKey(code), code).toBe(`error.${code}`);
@@ -61,7 +64,7 @@ describe("the text of an error", () => {
   });
 
   it("always names a text that both languages have", () => {
-    for (const code of ["last_admin", "network", "nonsense"]) {
+    for (const code of ["last_admin", "network", "nonsense", "system_parent", "bank_unavailable"]) {
       const key = errorTextKey(code);
       expect(DICTIONARY.ru[key]).toBeTruthy();
       expect(DICTIONARY.uz[key]).toBeTruthy();

@@ -18,6 +18,10 @@ export function patchJson(app: TestApp, path: string, body: unknown, cookie?: st
   return send("PATCH", app, path, body, cookie, headers);
 }
 
+export function putJson(app: TestApp, path: string, body: unknown, cookie?: string, headers?: Record<string, string>) {
+  return send("PUT", app, path, body, cookie, headers);
+}
+
 export function get(app: TestApp, path: string, cookie?: string) {
   return fetch(`${app.baseUrl}${path}`, { headers: cookie ? { cookie } : {} });
 }

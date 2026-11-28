@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { NAME_MAX_LENGTH, ROLES, addMember, lockCompanyMembers, updateMember, type Role } from "./accounts.js";
 import { withTransaction } from "./db.js";
+import { cleanName } from "./names.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long an invite waits for its person. */
@@ -237,8 +238,8 @@ export async function registerInvites(app: FastifyInstance, options: InviteRoute
 
   app.post<{ Body: { name: string; role: Role } }>("/api/invites", { ...adminOnly, schema: { body: CREATE_BODY } }, async (request, reply) => {
     const auth = request.auth!;
-    const name = request.body.name.trim();
-    if (name === "") return reply.code(400).send({ error: "bad_request" });
+    const name = cleanName(request.body.name);
+    if (name === null) return reply.code(400).send({ error: "bad_request" });
     const at = now();
     try {
       const row = await asAdmin(request, (client) =>

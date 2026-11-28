@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_TIME_ZONE, isTimeZone } from "./days.js";
 
 export type Config = {
   host: string;
@@ -29,6 +30,10 @@ export type Config = {
    * "test". A server that forgot to set NODE_ENV never has it.
    */
   devLogin: boolean;
+  /** The time zone whose calendar date is the business day: "today" for the rates and, later, for every document. */
+  timeZone: string;
+  /** Whether the server refreshes the rates from the bank on its own (RATES_AUTO_REFRESH=0 switches it off). */
+  ratesAutoRefresh: boolean;
 };
 
 // server/src/config.ts and server/dist/config.js both sit two levels below the repo root.
@@ -104,6 +109,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const botUsername = botUsernameOf(env);
 
+  const timeZone = env.TIME_ZONE?.trim() || DEFAULT_TIME_ZONE;
+  if (!isTimeZone(timeZone)) {
+    throw new Error(`TIME_ZONE must be the name of a time zone, like ${DEFAULT_TIME_ZONE}, got "${env.TIME_ZONE}"`);
+  }
+
+  const autoRefresh = env.RATES_AUTO_REFRESH?.trim() || "1";
+  if (autoRefresh !== "0" && autoRefresh !== "1") {
+    throw new Error(`RATES_AUTO_REFRESH must be 1 (refresh the rates from the bank) or 0 (do not), got "${env.RATES_AUTO_REFRESH}"`);
+  }
+
   const production = env.NODE_ENV === "production";
   const publicOrigin = publicOriginOf(env);
   const webDistDir = env.WEB_DIST_DIR ? resolve(env.WEB_DIST_DIR) : defaultWebDistDir;
@@ -120,5 +135,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     telegramBotToken: env.TELEGRAM_BOT_TOKEN?.trim() || undefined,
     telegramBotUsername: botUsername,
     devLogin: devLoginAllowed(env),
+    timeZone,
+    ratesAutoRefresh: autoRefresh === "1",
   };
 }

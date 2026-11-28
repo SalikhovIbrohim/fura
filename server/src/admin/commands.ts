@@ -15,6 +15,7 @@ import { botUsernameOf, publicOriginOf } from "../config.js";
 import { withTransaction } from "../db.js";
 import { createInvite, inviteLinks } from "../invites.js";
 import { migrate } from "../migrate.js";
+import { cleanName } from "../names.js";
 import { parseTelegramId } from "../telegram-auth.js";
 
 /** A mistake of the person at the command line: shown as one line, without a stack trace. */
@@ -47,7 +48,9 @@ function required(value: string | undefined, flag: string): string {
 }
 
 function nameOption(value: string | undefined, flag: string): string {
-  const name = required(value, flag);
+  // The rule of the app for a name a person types: not blank to the eye, and without the NUL character.
+  const name = cleanName(required(value, flag));
+  if (name === null) throw new AdminError(`${flag} must be a name a person can read`);
   if (name.length > NAME_MAX_LENGTH) throw new AdminError(`${flag} must be at most ${NAME_MAX_LENGTH} characters`);
   return name;
 }
