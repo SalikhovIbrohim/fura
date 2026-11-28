@@ -45,11 +45,13 @@ import { useSession } from "@/session";
 import { useTelegramBackButton } from "@/telegram";
 import { freeDrivers, freeTrucks, isOpenTrip, loadChange, parseOdometer, parseTripNumber, routeText, toneOf } from "@/trips";
 import { categoryName, exponentOf, isLoaded, OperationForm, useFresh } from "./Cash";
+import { AdvanceForm } from "./Drivers";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
 /**
  * The trips of the company: the list, and the page of the trip that is open. A trip is created here, sent on its
- * way, and given its loads; its expenses from the cash desk are added from its page. Nothing is typed as free text:
+ * way, and given its loads; its expenses from the cash desk are added from its page, and so is an advance to its
+ * driver. Nothing is typed as free text:
  * everything a person picks comes from the reference lists.
  */
 export function Trips() {
@@ -285,7 +287,7 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
 }
 
 /** The window that is open on the page of a trip. */
-type Open = null | { kind: "start" } | { kind: "edit" } | { kind: "load"; load?: Load } | { kind: "menu"; load: Load } | { kind: "expense" };
+type Open = null | { kind: "start" } | { kind: "edit" } | { kind: "load"; load?: Load } | { kind: "menu"; load: Load } | { kind: "expense" } | { kind: "advance" };
 
 /**
  * The page of a trip: who drives what and where the trip stands, what it earned and spent, its loads and its
@@ -348,6 +350,13 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                 <Button type="button" variant="outline" onClick={() => setOpen({ kind: "edit" })}>
                   <Icon name="edit" size={18} />
                   {t("trips.edit")}
+                </Button>
+              )}
+              {/* Money for the road, to the driver of this trip: an advance names an open trip only. */}
+              {editable && (
+                <Button type="button" variant="outline" disabled={!ready} onClick={() => setOpen({ kind: "advance" })}>
+                  <Icon name="wallet" size={18} />
+                  {t("trips.advance")}
                 </Button>
               )}
             </div>
@@ -418,6 +427,7 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                 />
               )}
               {open?.kind === "expense" && ready && <OperationForm kind="cash_expense" cash={detail} currencies={known} presetTrip={detail.trip} onDone={() => done(t("trips.expense.saved"))} />}
+              {open?.kind === "advance" && ready && <AdvanceForm settings={detail} currencies={known} driver={detail.trip.driver} presetTrip={detail.trip} onDone={() => done(t("drivers.advance.saved"))} />}
             </DialogContent>
           </Dialog>
         </>

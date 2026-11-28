@@ -190,9 +190,10 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
   const t = useT();
   const sections = useMemo(() => sectionsOf(me.role), [me.role]);
   const tabs = useMemo(() => tabsOf(sections), [sections]);
-  const [opened, setOpened] = useState<SectionKey>("home");
+  // The app opens at the first section of the person: the home screen, or the wallet of a driver.
+  const [opened, setOpened] = useState<SectionKey>(() => sections[0]!);
   // A role changed while the app was open may take the open section away.
-  const active = sections.includes(opened) ? opened : "home";
+  const active = sections.includes(opened) ? opened : sections[0]!;
 
   useEffect(() => {
     document.title = me.company.appName;

@@ -266,6 +266,8 @@ describe("the cash desk", () => {
         loadId: null,
         paymentId: null,
         client: null,
+        advanceId: null,
+        driver: null,
         createdBy: "Владелец",
         createdAt: NOON.toISOString(),
         hiddenAt: null,

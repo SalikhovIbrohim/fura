@@ -14,9 +14,15 @@ type SectionInfo = {
  * The places of the app, in the order of the menu: one list for everybody, and the role says who sees which. A new
  * section is added here (settings stays last) and given its screen in section-screens.tsx, which does not compile
  * until it has one.
+ *
+ * The first section of a person is where the app opens. A driver's is the wallet: what he was handed, what he holds.
+ * The others open at the home screen. The money on the drivers' hands has no section of its own for the owner and the
+ * admin: the bottom bar of a phone is full (four sections and the settings), so it is a tab of the cash desk, two taps
+ * away like everything else.
  */
 export const SECTIONS = {
-  home: { label: "section.home", icon: "home", roles: ROLES },
+  home: { label: "section.home", icon: "home", roles: ["admin", "owner", "office"] },
+  wallet: { label: "section.wallet", icon: "wallet", roles: ["driver"] },
   cash: { label: "section.cash", icon: "cash", roles: ["admin", "owner"] },
   trips: { label: "section.trips", icon: "truck", roles: ["admin", "owner"] },
   debts: { label: "section.debts", icon: "debts", roles: ["admin", "owner"] },

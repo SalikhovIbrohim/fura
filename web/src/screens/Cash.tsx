@@ -91,7 +91,8 @@ export function useFresh<T extends object>(fetcher: () => Promise<T>) {
 /**
  * The cash desk of the owner: what is in it in every currency, the four things that are done with it (an expense, a
  * contribution, a withdrawal, the opening balance) and the list of what was done, newest first. Nothing here is typed
- * as free text: a date, a currency, an amount, and for an expense a category, what it is tied to and the truck.
+ * as free text: a date, a currency, an amount, and for an expense a category, what it is tied to and the truck. It is
+ * the first tab of its section (CashSection.tsx), which gives it its width; the other tab is the drivers.
  */
 export function Cash() {
   const t = useT();
@@ -142,7 +143,7 @@ export function Cash() {
   const titleOf = (operation: CashOperation): string => operationTitle(operation, t, lang);
 
   return (
-    <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.cash")}>
+    <section className="grid w-full grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.cash")}>
       <LoadState value={desk.value} onRetry={desk.reload} />
       {cash !== null && (
         <>
@@ -277,10 +278,11 @@ function signed(minor: string, exponent: number, currency: string): string {
 
 /**
  * What an operation is about, in words. An expense: the trip by its number with its truck, the plate of the truck, or
- * "the company". A payment: the client it came from.
+ * "the company". A payment: the client it came from. An advance and a return from a wallet: the driver.
  */
 function scopeText(operation: CashOperation, t: Translate): string | null {
   if (operation.client !== null) return operation.client.name;
+  if (operation.driver !== null) return operation.driver.name;
   if (operation.trip !== null) return `${t("cash.tripOf", { number: operation.trip.number })}${operation.truck === null ? "" : ` · ${operation.truck.plate}`}`;
   if (operation.truck !== null) return operation.truck.plate;
   return operation.scope === "company" ? t("reference.scope.company") : null;
@@ -578,8 +580,9 @@ type MenuProps = {
 
 /**
  * The menu of an operation: what it is, and what can be done with it. An expense that stands can be corrected (a
- * payment of a client is corrected on the page of that client, in the section of debts); any operation that stands
- * can be cancelled, after a second step that asks (on the page itself: no window of the browser); every operation
+ * payment of a client is corrected on the page of that client, in the section of debts; an advance on the page of
+ * its driver, in the other tab); any operation that stands can be cancelled, after a second step that asks (on the
+ * page itself: no window of the browser), an advance only while its driver has not confirmed it; every operation
  * shows its history.
  */
 function OperationMenu({ operation, title, exponent, canEdit, onEdit, onCancelled, onStale }: MenuProps) {
@@ -651,6 +654,7 @@ function OperationMenu({ operation, title, exponent, canEdit, onEdit, onCancelle
         </Fact>
       </dl>
       {!stands && <Badge variant="destructive">{t(operation.replacedBy === null ? "cash.status.cancelled" : "cash.status.corrected")}</Badge>}
+      {stands && operation.advanceId !== null && <p className="text-sm text-muted-foreground">{t("cash.menu.advanceHint")}</p>}
       <div className="grid gap-2">
         {stands && operation.expenseId !== null && (
           <Button type="button" variant="outline" className="justify-start" disabled={!canEdit} onClick={onEdit}>

@@ -102,8 +102,11 @@ export type Rates = { day: string; stale: boolean; lastFetchedAt: string | null;
 /** The kinds of documents the cash desk writes; a "reversal" is the document that cancelled one of them. */
 export const CASH_KINDS = ["opening_balance", "owner_contribution", "owner_withdrawal", "cash_expense"] as const;
 export type CashKind = (typeof CASH_KINDS)[number];
-/** What the list of the desk shows: its own operations, and the payments of clients, which bring money into it. */
-export type CashListedKind = CashKind | "client_payment";
+/**
+ * What the list of the desk shows: its own operations, the payments of clients, which bring money into it, and what
+ * moves between the desk and the drivers: the issue of an advance and the return of money from a wallet.
+ */
+export type CashListedKind = CashKind | "client_payment" | "advance_issue" | "wallet_return";
 
 /**
  * The cash desk in one currency. Amounts are decimal strings of minor units (tiyin, kopecks, cents), never numbers:
@@ -123,7 +126,8 @@ type CategoryName = { id: number; nameRu: string; nameUz: string };
  * document of an expense (the one that can be corrected); `hiddenAt` on a cancelled or corrected document,
  * `replacedBy` on a corrected one, `reverses` on a reversal. `createdBy` and `hiddenBy` are names; null is the system.
  * A payment of a client names the client; `paymentId` is the payment whose current document this is, and the amount
- * is what came into the desk, in the currency it came in.
+ * is what came into the desk, in the currency it came in. The issue of an advance and a return from a wallet name the
+ * driver; `advanceId` is the advance whose current document of issue this is.
  */
 export type CashOperation = {
   id: string;
@@ -143,6 +147,8 @@ export type CashOperation = {
   loadId: string | null;
   paymentId: string | null;
   client: { id: number; name: string } | null;
+  advanceId: string | null;
+  driver: { id: number; name: string } | null;
   createdBy: string | null;
   createdAt: string;
   hiddenAt: string | null;
@@ -322,6 +328,114 @@ export type PaymentInput = {
   settledAmountMinor?: string;
 };
 
+export const ADVANCE_STATUSES = ["pending", "confirmed", "cancelled"] as const;
+export type AdvanceStatus = (typeof ADVANCE_STATUSES)[number];
+
+/**
+ * An advance: money handed to a driver under report. "pending" until the driver confirms in the app that he received
+ * it (only then is it in his wallet), "confirmed" after, "cancelled" when the issue was reversed. `documentId` is its
+ * current document of issue, `docDate` the day of it, `usdMinor` what it is worth in US cents at the rate of that day.
+ * `issuedBy` and `confirmedBy` are names; null is the system.
+ */
+export type Advance = {
+  id: string;
+  documentId: string;
+  driver: { id: number; name: string };
+  trip: { id: number; number: number } | null;
+  docDate: string;
+  currency: string;
+  amountMinor: string;
+  usdMinor: string;
+  status: AdvanceStatus;
+  issuedAt: string;
+  issuedBy: string | null;
+  confirmedAt: string | null;
+  confirmedBy: string | null;
+  cancelledAt: string | null;
+};
+
+/** What the form of an advance sends. `documentId` is the id of the document the request writes: a new one for every correction. `tripId` null: no trip. */
+export type AdvanceInput = { documentId: string; driverId: number; tripId: number | null; docDate: string; currency: string; amountMinor: string };
+
+/**
+ * A wallet in one currency: what the driver holds (`amountMinor`), what the journal carries it at in US cents
+ * (`usdMinor`), what it is worth at today's reference rate (`todayUsdMinor`); `negative` marks a balance below zero.
+ */
+export type WalletBalance = { currency: string; amountMinor: string; usdMinor: string; todayUsdMinor: string; negative: boolean };
+
+/**
+ * The wallet of a driver. `pending` is what was issued and waits for his confirmation, by currency. `netUsdMinor` is
+ * what the wallet is worth in US cents at today's rates (a figure for the screen), `carryingUsdMinor` what the journal
+ * carries it at, `pendingUsdMinor` the same of what waits. `overdrawn`: the wallet as a whole is below zero, the
+ * company owes the driver.
+ */
+export type Wallet = {
+  balances: WalletBalance[];
+  pending: Array<{ currency: string; amountMinor: string; usdMinor: string }>;
+  netUsdMinor: string;
+  carryingUsdMinor: string;
+  pendingUsdMinor: string;
+  overdrawn: boolean;
+};
+
+/**
+ * A movement of a wallet. `amountMinor` and `usdMinor` are what it did to the wallet, signed: plus for money in, minus
+ * for money out. `kind` is the kind of the document of the journal: "advance_confirm" (an advance received),
+ * "wallet_return" (money handed back to the cash desk), and whatever the later sections bring (an expense, an exchange).
+ */
+export type WalletMovement = {
+  documentId: string;
+  kind: string;
+  docDate: string;
+  currency: string;
+  amountMinor: string;
+  usdMinor: string;
+  trip: { id: number; number: number } | null;
+  createdAt: string;
+  createdBy: string | null;
+};
+
+/** A driver on the pages of the wallets: the card, whether a Telegram account signs in as him, his trip on the road. */
+export type WalletDriver = { id: number; name: string; isActive: boolean; hasAccount: boolean; trip: { id: number; number: number } | null };
+
+/** Every driver with the money on his hands, with the server's "today" and the day the periods are closed through. */
+export type DriverWallets = {
+  today: string;
+  closedThrough: string | null;
+  drivers: Array<{ driver: WalletDriver; wallet: Wallet }>;
+  totals: { netUsdMinor: string; pendingUsdMinor: string };
+};
+
+/** The page of a driver: the wallet, the advances that wait for his confirmation, what moved in the wallet (newest first). */
+export type DriverWalletPage = {
+  today: string;
+  closedThrough: string | null;
+  driver: WalletDriver;
+  wallet: Wallet;
+  advances: Advance[];
+  movements: WalletMovement[];
+  nextBefore: string | null;
+};
+
+/** An advance as its driver sees it: `issuedOn` is the day of the issue, `issuedBy` the name of who handed it out. */
+export type MyAdvance = {
+  id: string;
+  currency: string;
+  amountMinor: string;
+  status: AdvanceStatus;
+  issuedOn: string;
+  issuedAt: string;
+  issuedBy: string | null;
+  confirmedAt: string | null;
+  tripNumber: number | null;
+};
+
+/** The driver's own wallet: what he holds, what waits for his confirmation, what moved. */
+export type MyWallet = { today: string; wallet: Wallet; advances: MyAdvance[]; movements: WalletMovement[]; nextBefore: string | null };
+
+/** Who the signed-in driver is, and the trip he is on the road with, when there is one. */
+export type MyDriver = { today: string; driver: { id: number; name: string }; trip: { number: number; truckPlate: string; startedOn: string } | null };
+
 /** What the Telegram Login Widget hands to the page; sent to the server as it is, the server checks `hash`. */
 export type TelegramWidgetUser = {
   id: number;
@@ -393,6 +507,11 @@ const ERROR_TEXT = {
   load_mismatch: "error.load_mismatch",
   allocation_exceeds_load: "error.allocation_exceeds_load",
   allocation_exceeds_payment: "error.allocation_exceeds_payment",
+  confirmed: "error.confirmed",
+  not_confirmed: "error.not_confirmed",
+  advance_cancelled: "error.advance_cancelled",
+  trip_mismatch: "error.trip_mismatch",
+  no_driver_card: "error.no_driver_card",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -571,3 +690,26 @@ export const cancelPayment = (id: string) => request<{ payment: Payment }>("POST
 /** Puts a payment on exactly these loads; none at all gives it back to the automatic allocation. */
 export const allocatePayment = (id: string, allocations: Array<{ loadId: string; amountMinor: string }>) =>
   request<{ payment: Payment }>("PUT", `/api/payments/${id}/allocations`, { allocations }).then((answer) => answer.payment);
+
+/** Every driver with the money on his hands. */
+export const fetchDriverWallets = () => request<DriverWallets>("GET", "/api/drivers/wallets");
+/** The page of a driver; `before` is `nextBefore` of the page of movements before. */
+export const fetchDriverWallet = (driverId: number, options: { before?: string | null } = {}) =>
+  request<DriverWalletPage>("GET", options.before ? `/api/drivers/${driverId}/wallet?before=${encodeURIComponent(options.before)}` : `/api/drivers/${driverId}/wallet`);
+/** The advances of a driver that he has confirmed, newest first. */
+export const fetchConfirmedAdvances = (driverId: number) => request<{ advances: Advance[] }>("GET", `/api/advances?driverId=${driverId}&status=confirmed&limit=20`).then((answer) => answer.advances);
+/** A new advance; `id` is the id of the advance itself, which stays when the advance is corrected. */
+export const issueAdvance = (input: AdvanceInput & { id: string }) => request<{ advance: Advance }>("POST", "/api/advances", input).then((answer) => answer.advance);
+export const changeAdvance = (id: string, input: AdvanceInput) => request<{ advance: Advance }>("PUT", `/api/advances/${id}`, input).then((answer) => answer.advance);
+export const cancelAdvance = (id: string) => request<{ advance: Advance }>("POST", `/api/advances/${id}/cancel`).then((answer) => answer.advance);
+/** The admin takes a confirmation back: the advance waits for the driver again. */
+export const unconfirmAdvance = (id: string) => request<{ advance: Advance }>("POST", `/api/advances/${id}/unconfirm`).then((answer) => answer.advance);
+/** The driver handed money back to the cash desk. `documentId` is made by the form: sent twice, recorded once. */
+export const recordWalletReturn = (driverId: number, input: { documentId: string; docDate: string; currency: string; amountMinor: string }) =>
+  request<{ movement: WalletMovement }>("POST", `/api/drivers/${driverId}/returns`, input).then((answer) => answer.movement);
+
+/** The driver's own: who he is, his wallet, and the confirmation that he received an advance. */
+export const fetchMyDriver = () => request<MyDriver>("GET", "/api/me/driver");
+export const fetchMyWallet = (options: { before?: string | null } = {}) => request<MyWallet>("GET", options.before ? `/api/me/wallet?before=${encodeURIComponent(options.before)}` : "/api/me/wallet");
+/** `documentId` is made once for the advance on the screen: pressed twice, confirmed once. */
+export const confirmMyAdvance = (id: string, documentId: string) => request<{ advance: MyAdvance }>("POST", `/api/me/advances/${id}/confirm`, { documentId }).then((answer) => answer.advance);

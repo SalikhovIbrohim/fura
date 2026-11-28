@@ -28,6 +28,8 @@ export type TestApp = {
   setNow(date: Date): void;
   /** The central bank as this app sees it: a stub, down until a test says what it answers. No test reaches the real one. */
   readonly bank: BankStub;
+  /** Every route the application has registered: its method and its path as declared ("/api/trips/:id"). */
+  readonly routes: ReadonlyArray<{ method: string; url: string }>;
   close(): Promise<void>;
 };
 
@@ -122,6 +124,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       clock = date;
     },
     bank,
+    routes: app.routeList,
     close: stopAll,
   };
 }

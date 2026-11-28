@@ -232,3 +232,54 @@ describe("guessLang", () => {
     expect(guessLang([null, "", "en", "kk"])).toBe("ru");
   });
 });
+
+describe("the words of advances and the wallet", () => {
+  const keys = (Object.keys(DICTIONARY.ru) as TextKey[]).filter((key) => /^(wallet|drivers|advance|return)\./.test(key) || key === "section.wallet");
+  const others: TextKey[] = ["cash.kind.advance_issue", "cash.kind.wallet_return", "cash.tabs", "cash.tab.desk", "cash.tab.drivers", "cash.menu.advanceHint", "trips.advance"];
+  const errorCodes = ["confirmed", "not_confirmed", "advance_cancelled", "trip_mismatch", "no_driver_card"];
+
+  it("are there in both languages, each a text of its own", () => {
+    expect(keys.length).toBeGreaterThanOrEqual(90);
+    for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
+      expect(DICTIONARY.ru[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).not.toBe(DICTIONARY.ru[key]);
+    }
+  });
+
+  it("name the driver's section, his one button and the two answers of the second step", () => {
+    expect(translate("ru", "section.wallet")).toBe("Кошелёк");
+    expect(translate("uz", "section.wallet")).toBe("Hamyon");
+    expect(translate("ru", "wallet.confirm")).toBe("Получил, подтверждаю");
+    expect(translate("ru", "wallet.confirm.yes")).toBe("Да, получил");
+    expect(translate("ru", "wallet.confirm.no")).toBe("Нет");
+    expect(translate("uz", "wallet.confirm")).toBe("Oldim, tasdiqlayman");
+    expect(translate("uz", "wallet.confirm.yes")).toBe("Ha, oldim");
+    expect(translate("ru", "wallet.noTrip")).toBe("Нет рейса в пути");
+    expect(translate("ru", "wallet.trip", { number: 14, plate: "01 A 123 BC" })).toBe("Рейс № 14 · 01 A 123 BC");
+  });
+
+  it("name the owner's two actions, and the two new operations of the cash desk", () => {
+    expect(translate("ru", "drivers.issue")).toBe("Выдать аванс");
+    expect(translate("ru", "drivers.return")).toBe("Возврат в кассу");
+    expect(translate("ru", "trips.advance")).toBe("Выдать аванс");
+    expect(translate("ru", "cash.kind.advance_issue")).toBe("Аванс водителю");
+    expect(translate("ru", "cash.kind.wallet_return")).toBe("Возврат от водителя");
+    expect(translate("ru", "cash.kind.reversal", { what: translate("ru", "cash.kind.advance_issue") })).toBe("Отмена: Аванс водителю");
+  });
+
+  it("have a text for every refusal of the server an advance or a wallet can run into", async () => {
+    const { errorTextKey } = await import("./api");
+    for (const code of [...errorCodes, "inactive", "wrong_status", "id_conflict", "already_hidden", "period_closed", "future_date", "no_rate"]) {
+      expect(errorTextKey(code), code).toBe(`error.${code}`);
+    }
+  });
+
+  it("no longer promise the driver a wallet for later: he has it", () => {
+    expect(Object.keys(DICTIONARY.ru)).not.toContain("home.later.driver");
+    for (const lang of ["ru", "uz"] as const) {
+      expect(DICTIONARY[lang]["home.later.owner"], lang).not.toMatch(/аванс|avans/i);
+      expect(DICTIONARY[lang]["home.later.admin"], lang).not.toMatch(/аванс|avans/i);
+    }
+  });
+});

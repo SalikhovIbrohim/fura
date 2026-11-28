@@ -18,6 +18,8 @@ const ICONS = {
   history: "M4 12a8 8 0 1 0 2.6-5.9M4 5v4h4M12 8v4.5l3 1.8",
   // A receipt with two lines: what is owed.
   debts: "M6 3h12v18l-3-2-3 2-3-2-3 2V3zM9.5 8.5h5M9.5 12.5h5",
+  // A wallet: the body, the flap and the clasp.
+  wallet: "M4 7.5A2.5 2.5 0 0 1 6.5 5H17a1 1 0 0 1 1 1v2M4 7.5V17a2 2 0 0 0 2 2h13a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H6.5A2.5 2.5 0 0 1 4 7.5zM16.5 13.5h.01",
   // A truck: the cab, the box and two wheels.
   truck: "M2.5 6.5h11v9.5h-11zM13.5 10h4l3 3.2V16h-7zM6.5 19a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6zM17 19a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z",
 } as const;

@@ -770,6 +770,9 @@ describe("the database of trips and loads", () => {
       );
 
       expect(keys.rows.map((row) => row.conname)).toEqual([
+        // An advance names its trip, and names it together with its driver (ticket 8).
+        "advances_trip_driver_fkey",
+        "advances_trip_fkey",
         "documents_trip_fkey",
         "documents_trip_truck_fkey",
         "entry_lines_load_client_fkey",

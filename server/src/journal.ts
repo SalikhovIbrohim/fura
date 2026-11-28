@@ -95,6 +95,11 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  *   400  bad_amount       an amount or a rate that is no number, does not fit, is zero outside a revaluation, is
  *                         worth less than half a cent, or disagrees with the cents given for it
  *   400  bad_document     anything else that is no document: the id, the kind, the date, fewer than two lines
+ *
+ * A reversal may also be refused by a rule of the form a document belongs to, which the database keeps on `documents`
+ * itself: the issue of an advance is not reversed while its confirmation stands (advances_issue_confirmed), nor a
+ * confirmation an advance still points at (advances_confirm_pointed). Those are not refusals of the journal: they
+ * pass through as the database raised them, and the form answers them (ADVANCE_CONSTRAINTS in advances.ts).
  */
 
 export const ACCOUNTS = [

@@ -1,0 +1,335 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { NOON, TODAY, advancesKit, type Company, type Driver, type MyAdvance } from "./helpers/advances.js";
+import { get, patchJson, postJson, signInAs } from "./helpers/http.js";
+import { uuid } from "./helpers/journal.js";
+import { startTestApp, type TestApp } from "./helpers/test-app.js";
+
+/**
+ * What a driver is let into. The driver's wallet is the first screen of the role with the fewest rights, and the
+ * first time that role reads money: everything else of the application stays closed to it, and of the wallets it
+ * sees its own and no other.
+ */
+describe("what a driver is let into", () => {
+  let app: TestApp;
+  let kit: ReturnType<typeof advancesKit>;
+  let company: Company;
+  let driver: Driver;
+  let colleague: Driver;
+
+  beforeAll(async () => {
+    app = await startTestApp();
+    app.setNow(NOON);
+    kit = advancesKit(app);
+    company = await kit.newCompany("Access");
+    driver = await kit.newDriver(company, "Свой");
+    colleague = await kit.newDriver(company, "Коллега");
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  /** The routes a driver may call: his own, the sign-in, and what every signed-in person needs. Everything else is 403. */
+  const OPEN_TO_A_DRIVER = [
+    "GET /api/config",
+    "GET /api/currencies",
+    "GET /api/health",
+    "GET /api/me",
+    "GET /api/me/driver",
+    "GET /api/me/wallet",
+    "PATCH /api/me",
+    "POST /api/auth/dev",
+    "POST /api/auth/logout",
+    "POST /api/auth/telegram",
+    "POST /api/auth/telegram-widget",
+    "POST /api/me/advances/:id/confirm",
+  ];
+
+  /** The routes of the API as the application registered them, without the HEAD twin Fastify gives every GET. */
+  const apiRoutes = () => app.routes.filter((route) => route.url.startsWith("/api/") && route.method !== "HEAD");
+  const nameOf = (route: { method: string; url: string }) => `${route.method} ${route.url}`;
+  const isOpen = (route: { method: string; url: string }) => route.url === "/api/me" || route.url.startsWith("/api/me/") || route.url.startsWith("/api/auth/") || ["/api/config", "/api/health", "/api/currencies"].includes(route.url);
+  /** A route called as a driver would call it: every parameter of the path filled with an id that could be one. */
+  const call = (route: { method: string; url: string }, cookie: string | undefined, id: string) => {
+    const reads = route.method === "GET" || route.method === "HEAD";
+    return fetch(`${app.baseUrl}${route.url.replace(/:[A-Za-z]+/g, id)}`, {
+      method: route.method,
+      headers: { ...(cookie ? { cookie } : {}), ...(reads ? {} : { "content-type": "application/json" }) },
+      body: reads ? undefined : "{}",
+    });
+  };
+
+  describe("every route of the application", () => {
+    it("is known to this test: the list of what is open to a driver is exactly this, and the application has many more", () => {
+      const routes = apiRoutes();
+      expect(routes.filter(isOpen).map(nameOf).sort()).toEqual(OPEN_TO_A_DRIVER);
+      // The walk below is worth what it walks: the routes of every section are among them.
+      expect(routes.length).toBeGreaterThan(60);
+      for (const closed of ["GET /api/cash", "GET /api/trips", "GET /api/clients/debts", "GET /api/drivers/wallets", "GET /api/drivers/:id/wallet", "POST /api/advances", "POST /api/drivers/:id/returns", "GET /api/members", "GET /api/rates"]) {
+        expect(routes.map(nameOf), closed).toContain(closed);
+      }
+    });
+
+    it("answers 403 to a driver, with a card or without one, unless it is his own or everybody's", async () => {
+      const cardless = await kit.member(company.id, "driver", "Без карточки");
+      const walked: string[] = [];
+      for (const route of apiRoutes().filter((item) => !isOpen(item))) {
+        // A number that is an id of something of the company, and a UUID that is an id of an advance of the colleague.
+        const advance = await kit.issue(company, colleague.id, { amountMinor: "100" });
+        for (const [who, cookie] of [["a driver", driver.cookie], ["a driver without a card", cardless.cookie]] as const) {
+          for (const id of [String(colleague.id), advance.id]) {
+            const response = await call(route, cookie, id);
+            expect(response.status, `${nameOf(route)} as ${who}`).toBe(403);
+            expect(await response.json(), `${nameOf(route)} as ${who}`).toEqual({ error: "forbidden" });
+          }
+        }
+        // The HEAD twin of a GET is as closed as the GET.
+        if (route.method === "GET") expect((await call({ method: "HEAD", url: route.url }, driver.cookie, String(colleague.id))).status, `HEAD ${route.url}`).toBe(403);
+        await kit.ok(await kit.cancelAdvance(company.owner, advance.id));
+        walked.push(nameOf(route));
+      }
+      expect(walked.length).toBeGreaterThan(50);
+      // Nothing was written by any of it: the advances of the walk are all cancelled, and nothing else moved.
+      expect(await kit.totals(company.id, "driver_wallet")).toEqual({});
+      expect(await kit.totals(company.id, "advance_pending")).toEqual({ USD: ["0", "0"] });
+    });
+
+    it("answers 401 to nobody at all, whatever it is, and the driver's own routes too", async () => {
+      for (const route of apiRoutes().filter((item) => !item.url.startsWith("/api/auth/") && !["/api/config", "/api/health"].includes(item.url))) {
+        const response = await call(route, undefined, uuid());
+        expect(response.status, nameOf(route)).toBe(401);
+        expect(await response.json(), nameOf(route)).toEqual({ error: "unauthorized" });
+      }
+    });
+
+    it("gives the driver's own routes to a driver alone: the owner, the admin and the office get 403", async () => {
+      const advance = await kit.issue(company, driver.id, { amountMinor: "300" });
+      for (const [who, cookie] of [["the owner", company.owner], ["the admin", company.admin], ["the office", company.office]] as const) {
+        await kit.refused(await get(app, "/api/me/driver", cookie), 403, "forbidden");
+        await kit.refused(await get(app, "/api/me/wallet", cookie), 403, "forbidden");
+        // Not even the confirmation of an advance they issued themselves.
+        const response = await kit.confirm(cookie, advance.id);
+        expect(response.status, who).toBe(403);
+        expect(await response.json(), who).toEqual({ error: "forbidden" });
+      }
+      expect((await kit.rowOf(advance.id))!.confirmed).toBe(false);
+      // The office has no screens at all: the routes of the owner are closed to it as well.
+      for (const path of ["/api/advances", "/api/drivers/wallets", `/api/drivers/${driver.id}/wallet`]) await kit.refused(await get(app, path, company.office), 403, "forbidden");
+      await kit.refused(await kit.postAdvance(company.office, kit.advanceBody(driver.id)), 403, "forbidden");
+      await kit.refused(await kit.postReturn(company.office, driver.id, kit.returnBody()), 403, "forbidden");
+      await kit.refused(await kit.cancelAdvance(company.office, advance.id), 403, "forbidden");
+      await kit.refused(await kit.unconfirm(company.office, advance.id), 403, "forbidden");
+      await kit.ok(await kit.cancelAdvance(company.owner, advance.id));
+    });
+  });
+
+  describe("another driver's money", () => {
+    it("is not confirmed, and is not even detected: an advance of a colleague answers as one that does not exist", async () => {
+      const theirs = await kit.issue(company, colleague.id, { amountMinor: "77700" });
+      const missing = uuid();
+
+      const answers = [await kit.confirm(driver.cookie, theirs.id), await kit.confirm(driver.cookie, missing)];
+      const bodies = await Promise.all(answers.map((answer) => answer.text()));
+
+      // The same status, the same body, the same headers that say anything.
+      expect(answers.map((answer) => answer.status)).toEqual([404, 404]);
+      expect(bodies[0]).toBe(bodies[1]);
+      expect(JSON.parse(bodies[0]!)).toEqual({ error: "not_found" });
+      expect(answers[0]!.headers.get("content-type")).toBe(answers[1]!.headers.get("content-type"));
+      // Nothing was written, and it still waits for the colleague.
+      expect((await kit.rowOf(theirs.id))!.confirmed).toBe(false);
+      expect(await kit.count("documents WHERE company_id = $1 AND kind = 'advance_confirm'", [company.id])).toBe(0);
+
+      // The same once it is confirmed by its driver (a confirmed advance of one's own would answer 200), and once it is cancelled.
+      await kit.ok(await kit.confirm(colleague.cookie, theirs.id), 201);
+      await kit.refused(await kit.confirm(driver.cookie, theirs.id), 404, "not_found");
+      const cancelled = await kit.issue(company, colleague.id, { amountMinor: "100" });
+      await kit.ok(await kit.cancelAdvance(company.owner, cancelled.id));
+      await kit.refused(await kit.confirm(driver.cookie, cancelled.id), 404, "not_found");
+      await kit.refused(await kit.confirm(colleague.cookie, cancelled.id), 409, "advance_cancelled");
+    });
+
+    it("is not in his wallet, his advances or his movements, and no parameter of a request makes it so", async () => {
+      const own = await kit.issue(company, driver.id, { amountMinor: "1100" });
+
+      const mine = await kit.myWallet(driver.cookie);
+      expect(mine.wallet.balances).toEqual([]);
+      expect(mine.advances.map((advance) => advance.id)).toEqual([own.id]);
+      expect(mine.movements).toEqual([]);
+      expect(await kit.myDriver(driver.cookie)).toEqual({ today: TODAY, driver: { id: driver.id, name: "Свой" }, trip: null });
+      // The colleague, meanwhile, holds 777.00.
+      expect((await kit.myWallet(colleague.cookie)).wallet.netUsdMinor).toBe("77700");
+
+      // A driver named in the query is no way round: the routes take no such thing.
+      await kit.refused(await get(app, `/api/me/wallet?driverId=${colleague.id}`, driver.cookie), 400, "bad_request");
+      // Nor is one named in the body of a confirmation.
+      await kit.refused(await postJson(app, `/api/me/advances/${own.id}/confirm`, { documentId: uuid(), driverId: colleague.id }, driver.cookie), 400, "bad_request");
+      await kit.ok(await kit.cancelAdvance(company.owner, own.id));
+    });
+  });
+
+  describe("a driver and his card", () => {
+    it("without a card: every route of his answers 409 no_driver_card, and nothing is confirmed", async () => {
+      const cardless = await kit.member(company.id, "driver", "Ждёт карточку");
+      const advance = await kit.issue(company, driver.id, { amountMinor: "500" });
+
+      await kit.refused(await get(app, "/api/me/driver", cardless.cookie), 409, "no_driver_card");
+      await kit.refused(await get(app, "/api/me/wallet", cardless.cookie), 409, "no_driver_card");
+      await kit.refused(await kit.confirm(cardless.cookie, advance.id), 409, "no_driver_card");
+      await kit.refused(await kit.confirm(cardless.cookie, uuid()), 409, "no_driver_card");
+      // What every signed-in person has, he has.
+      expect((await get(app, "/api/me", cardless.cookie)).status).toBe(200);
+      expect((await get(app, "/api/currencies", cardless.cookie)).status).toBe(200);
+      expect((await kit.rowOf(advance.id))!.confirmed).toBe(false);
+      await kit.ok(await kit.cancelAdvance(company.owner, advance.id));
+    });
+
+    it("whose card is unlinked while he is signed in loses the wallet at once; linked to another member, the wallet is that member's", async () => {
+      const first = await kit.newDriver(company, "Был привязан");
+      const advance = await kit.issue(company, first.id, { amountMinor: "2200" });
+      const confirmed = await kit.issued(company, first, { amountMinor: "3300" });
+      expect((await kit.myWallet(first.cookie)).wallet.netUsdMinor).toBe("3300");
+
+      // The admin unlinks the card: the same cookie, the next request.
+      await kit.ok(await patchJson(app, `/api/drivers/${first.id}`, { userId: null }, company.admin));
+      await kit.refused(await get(app, "/api/me/wallet", first.cookie), 409, "no_driver_card");
+      await kit.refused(await get(app, "/api/me/driver", first.cookie), 409, "no_driver_card");
+      await kit.refused(await kit.confirm(first.cookie, advance.id), 409, "no_driver_card");
+      // Not even the state of the advance he confirmed a minute ago.
+      await kit.refused(await kit.confirm(first.cookie, confirmed.id), 409, "no_driver_card");
+      expect((await kit.rowOf(advance.id))!.confirmed).toBe(false);
+
+      // The card goes to another member: the wallet and what waits are his now, and he confirms it in his own name.
+      const next = await kit.member(company.id, "driver", "Новый человек");
+      await kit.ok(await patchJson(app, `/api/drivers/${first.id}`, { userId: next.userId }, company.admin));
+      const taken = await kit.myWallet(next.cookie);
+      expect(taken.wallet.netUsdMinor).toBe("3300");
+      expect(taken.advances.map((item) => item.id)).toEqual([advance.id]);
+      await kit.ok(await kit.confirm(next.cookie, advance.id), 201);
+      expect((await kit.rowOf(advance.id))!.confirmed_by).toBe(next.userId);
+      await kit.refused(await get(app, "/api/me/wallet", first.cookie), 409, "no_driver_card");
+    });
+
+    it("whose access is closed while he is signed in is out at once, and is not back in with the old cookie when it is opened again", async () => {
+      const closed = await kit.newDriver(company, "Закрыли доступ");
+      const advance = await kit.issue(company, closed.id, { amountMinor: "4400" });
+
+      await kit.ok(await patchJson(app, `/api/members/${closed.userId}`, { isActive: false }, company.admin));
+      await kit.refused(await get(app, "/api/me/wallet", closed.cookie), 401, "unauthorized");
+      await kit.refused(await get(app, "/api/me/driver", closed.cookie), 401, "unauthorized");
+      await kit.refused(await kit.confirm(closed.cookie, advance.id), 401, "unauthorized");
+      expect((await kit.rowOf(advance.id))!.confirmed).toBe(false);
+
+      await kit.ok(await patchJson(app, `/api/members/${closed.userId}`, { isActive: true }, company.admin));
+      await kit.refused(await kit.confirm(closed.cookie, advance.id), 401, "unauthorized");
+      // Signed in anew he is the driver of his card again.
+      const again = await signInAs(app, closed.telegramId);
+      await kit.ok(await kit.confirm(again, advance.id), 201);
+    });
+
+    it("who is given another role (after his card is unlinked) is no driver the next request, with the same cookie", async () => {
+      const promoted = await kit.newDriver(company, "Стал офисом");
+      const advance = await kit.issue(company, promoted.id, { amountMinor: "5500" });
+
+      // While the card is linked the role stays: the admin unlinks first.
+      await kit.refused(await patchJson(app, `/api/members/${promoted.userId}`, { role: "office" }, company.admin), 409, "driver_card_linked");
+      await kit.ok(await patchJson(app, `/api/drivers/${promoted.id}`, { userId: null }, company.admin));
+      await kit.ok(await patchJson(app, `/api/members/${promoted.userId}`, { role: "office" }, company.admin));
+
+      await kit.refused(await get(app, "/api/me/wallet", promoted.cookie), 403, "forbidden");
+      await kit.refused(await get(app, "/api/me/driver", promoted.cookie), 403, "forbidden");
+      await kit.refused(await kit.confirm(promoted.cookie, advance.id), 403, "forbidden");
+      expect((await kit.rowOf(advance.id))!.confirmed).toBe(false);
+    });
+
+    it("whose card is switched off still sees what he holds and confirms what he was handed", async () => {
+      const leaving = await kit.newDriver(company, "Уходит");
+      const advance = await kit.issue(company, leaving.id, { amountMinor: "6600" });
+      await kit.ok(await patchJson(app, `/api/drivers/${leaving.id}`, { isActive: false }, company.admin));
+
+      expect((await kit.myWallet(leaving.cookie)).advances.map((item) => item.id)).toEqual([advance.id]);
+      await kit.ok(await kit.confirm(leaving.cookie, advance.id), 201);
+      expect((await kit.myWallet(leaving.cookie)).wallet.netUsdMinor).toBe("6600");
+      // But no new advance goes to a card that is switched off.
+      await kit.refused(await kit.postAdvance(company.owner, kit.advanceBody(leaving.id)), 409, "inactive");
+    });
+
+    it("a confirmation and an unlinking of the card at the same moment: the advance is confirmed by its driver or not at all", async () => {
+      for (let round = 0; round < 10; round++) {
+        const racing = await kit.newDriver(company, `Гонка ${round}`);
+        const advance = await kit.issue(company, racing.id, { amountMinor: "100" });
+
+        const [confirmed, unlinked] = await Promise.all([kit.confirm(racing.cookie, advance.id), patchJson(app, `/api/drivers/${racing.id}`, { userId: null }, company.admin)]);
+
+        expect(unlinked.status).toBe(200);
+        const row = (await kit.rowOf(advance.id))!;
+        if (confirmed.status === 201) expect(row).toMatchObject({ confirmed: true, confirmed_by: racing.userId });
+        else {
+          await kit.refused(confirmed, 409, "no_driver_card");
+          expect(row.confirmed).toBe(false);
+        }
+      }
+      await kit.checkInvariant(company.id);
+    });
+  });
+
+  describe("two companies and one Telegram account", () => {
+    it("a person who drives for both sees in each the wallet of that company, and confirms there only what was issued there", async () => {
+      const north = await kit.newCompany("North");
+      const south = await kit.newCompany("South");
+      const telegramId = 97_531;
+      // A driver of the north by the admin's hand; of the south by an invite link, which signs the person in there.
+      const northMember = await app.admin.addMember(north.id, telegramId, "Тимур Север", "driver");
+      const northCard = (await kit.ok<{ driver: { id: number } }>(await postJson(app, "/api/drivers", { name: "Тимур", userId: northMember.userId }, north.admin), 201)).driver.id;
+      const northCookie = await signInAs(app, telegramId);
+      const invite = (await kit.ok<{ invite: { webLink: string | null; telegramLink: string | null } }>(await postJson(app, "/api/invites", { name: "Тимур Юг", role: "driver" }, south.admin), 201)).invite;
+      const link = new URL(invite.telegramLink ?? invite.webLink!);
+      const joined = await postJson(app, "/api/auth/dev", { telegramId, invite: link.searchParams.get(invite.telegramLink ? "startapp" : "invite") });
+      expect(joined.status).toBe(200);
+      const southCookie = joined.headers.getSetCookie()[0]!.split(";")[0]!;
+      const southUser = Number((await app.query<{ user_id: string }>("SELECT user_id FROM memberships WHERE company_id = $1 AND role = 'driver'", [south.id]))[0]!.user_id);
+      const southCard = (await kit.ok<{ driver: { id: number } }>(await postJson(app, "/api/drivers", { name: "Тимур", userId: southUser }, south.admin), 201)).driver.id;
+      // One person, one account, two sessions.
+      expect(southUser).toBe(northMember.userId);
+      expect(await (await get(app, "/api/me", northCookie)).json()).toMatchObject({ company: { id: north.id }, role: "driver", user: { name: "Тимур Север" } });
+      expect(await (await get(app, "/api/me", southCookie)).json()).toMatchObject({ company: { id: south.id }, role: "driver", user: { name: "Тимур Юг" } });
+
+      const northAdvance = await kit.issue(north, northCard, { amountMinor: "11100" });
+      const southAdvance = await kit.issue(south, southCard, { currency: "UZS", amountMinor: "256000000" });
+
+      // Each session sees the advance of its company and no other.
+      const pending = async (cookie: string): Promise<MyAdvance[]> => (await kit.myWallet(cookie)).advances;
+      expect((await pending(northCookie)).map((advance) => [advance.id, advance.currency])).toEqual([[northAdvance.id, "USD"]]);
+      expect((await pending(southCookie)).map((advance) => [advance.id, advance.currency])).toEqual([[southAdvance.id, "UZS"]]);
+      expect((await kit.myDriver(northCookie)).driver.id).toBe(northCard);
+      expect((await kit.myDriver(southCookie)).driver.id).toBe(southCard);
+
+      // The advance of the other company is not this session's to confirm, though the person is its very driver there.
+      await kit.refused(await kit.confirm(northCookie, southAdvance.id), 404, "not_found");
+      await kit.refused(await kit.confirm(southCookie, northAdvance.id), 404, "not_found");
+      expect((await kit.rowOf(northAdvance.id))!.confirmed).toBe(false);
+      expect((await kit.rowOf(southAdvance.id))!.confirmed).toBe(false);
+
+      await kit.ok(await kit.confirm(northCookie, northAdvance.id), 201);
+      expect((await kit.myWallet(northCookie)).wallet).toMatchObject({ balances: [{ currency: "USD", amountMinor: "11100" }], netUsdMinor: "11100" });
+      expect((await kit.myWallet(southCookie)).wallet).toMatchObject({ balances: [], netUsdMinor: "0", pending: [{ currency: "UZS", amountMinor: "256000000" }] });
+      await kit.ok(await kit.confirm(southCookie, southAdvance.id), 201);
+      expect((await kit.myWallet(southCookie)).wallet).toMatchObject({ balances: [{ currency: "UZS", amountMinor: "256000000", usdMinor: "20000" }], netUsdMinor: "20000" });
+      expect((await kit.myWallet(northCookie)).wallet).toMatchObject({ balances: [{ currency: "USD", amountMinor: "11100" }], netUsdMinor: "11100" });
+
+      // Each owner sees the wallet of its own driver, and the journal of each company has its own lines.
+      expect((await kit.wallets(north)).drivers.map((item) => [item.driver.id, item.wallet.netUsdMinor])).toEqual([[northCard, "11100"]]);
+      expect((await kit.wallets(south)).drivers.map((item) => [item.driver.id, item.wallet.netUsdMinor])).toEqual([[southCard, "20000"]]);
+      expect(await kit.totals(north.id, "driver_wallet")).toEqual({ USD: ["11100", "11100"] });
+      expect(await kit.totals(south.id, "driver_wallet")).toEqual({ UZS: ["256000000", "20000"] });
+      await kit.refused(await get(app, `/api/drivers/${southCard}/wallet`, north.owner), 404, "not_found");
+
+      // Closing the access in one company ends that session and leaves the other as it was.
+      await kit.ok(await patchJson(app, `/api/members/${northMember.userId}`, { isActive: false }, north.admin));
+      await kit.refused(await get(app, "/api/me/wallet", northCookie), 401, "unauthorized");
+      expect((await kit.myWallet(southCookie)).wallet.netUsdMinor).toBe("20000");
+      await kit.checkInvariant(north.id);
+      await kit.checkInvariant(south.id);
+    });
+  });
+});

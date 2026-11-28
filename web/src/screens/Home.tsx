@@ -5,11 +5,10 @@ import type { TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
 import { useSession } from "@/session";
 
-/** One line for each role: the sections the later tickets bring. */
-const LATER: Record<Role, TextKey> = {
+/** One line for each role that has this screen: the sections the later tickets bring. A driver opens at his wallet instead. */
+const LATER: Partial<Record<Role, TextKey>> = {
   admin: "home.later.admin",
   owner: "home.later.owner",
-  driver: "home.later.driver",
   office: "home.later.office",
 };
 
@@ -17,6 +16,7 @@ const LATER: Record<Role, TextKey> = {
 export function Home() {
   const t = useT();
   const { me } = useSession();
+  const later = LATER[me.role];
   return (
     <div className="mx-auto grid w-full max-w-[560px] gap-3.5">
       <Card className="gap-4 px-5 py-5">
@@ -34,10 +34,12 @@ export function Home() {
           </div>
         </dl>
       </Card>
-      <Card className="gap-1.5 px-5 py-5">
-        <h3 className="text-base">{t("home.later.title")}</h3>
-        <p className="text-muted-foreground">{t(LATER[me.role])}</p>
-      </Card>
+      {later && (
+        <Card className="gap-1.5 px-5 py-5">
+          <h3 className="text-base">{t("home.later.title")}</h3>
+          <p className="text-muted-foreground">{t(later)}</p>
+        </Card>
+      )}
     </div>
   );
 }

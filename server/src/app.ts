@@ -1,6 +1,7 @@
 import { extname, relative, sep } from "node:path";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
+import { registerAdvances } from "./advances.js";
 import { registerAuth } from "./auth.js";
 import { registerCash } from "./cash.js";
 import { registerCategories } from "./categories.js";
@@ -8,6 +9,7 @@ import { parseOrigin } from "./config.js";
 import { registerCurrencies } from "./currencies.js";
 import { DEFAULT_TIME_ZONE, isTimeZone } from "./days.js";
 import { createDatabase } from "./db.js";
+import { registerDriver } from "./driver.js";
 import { registerFleet } from "./fleet.js";
 import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
@@ -64,6 +66,13 @@ export type AppOptions = {
    */
   ratesAutoRefresh?: boolean | { firstAfterMs: number; everyMs: number };
 };
+
+declare module "fastify" {
+  interface FastifyInstance {
+    /** Every route of the application, in the order of registration: its method and its path as it was declared ("/api/trips/:id"). */
+    routeList: ReadonlyArray<{ method: string; url: string }>;
+  }
+}
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
@@ -148,6 +157,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return reply.code(500).send({ error: "internal" });
   });
 
+  // Every route as it is registered, for whoever has to walk them all (the test that a driver is let into nothing
+  // but his own). Before the first route: the hook sees only what comes after it.
+  const routeList: Array<{ method: string; url: string }> = [];
+  app.addHook("onRoute", (route) => {
+    for (const method of [route.method].flat()) routeList.push({ method, url: route.url });
+  });
+  app.decorate("routeList", routeList);
+
   const timeZone = options.timeZone ?? DEFAULT_TIME_ZONE;
   if (!isTimeZone(timeZone)) throw new Error(`timeZone must be the name of a time zone, got "${options.timeZone}"`);
   // Looked up at each call, not once: whoever replaces the global `fetch` later is still heard.
@@ -205,6 +222,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerCash(app, { pool: database.pool, now, timeZone });
   await registerTrips(app, { pool: database.pool, now, timeZone });
   await registerPayments(app, { pool: database.pool, now, timeZone });
+  await registerAdvances(app, { pool: database.pool, now, timeZone });
+  await registerDriver(app, { pool: database.pool, now, timeZone });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
+import { ADVANCE_CONSTRAINTS, cancelAdvance } from "./advances.js";
 import { lockClients } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
@@ -19,6 +20,11 @@ import { findTrip, requireLiveLoad, requireOpenTrip } from "./trips.js";
  * the desk: the balance counts it, the list shows it with its client, and it can be cancelled from the list like any
  * other operation (the cancellation is the one of payments.ts, which also frees the loads the payment had closed).
  *
+ * So is money handed to a driver and money a driver handed back (advances.ts): an advance takes its amount out of the
+ * desk the day it is issued, confirmed by the driver or not, and a return brings it in. Both are listed with the name
+ * of the driver. The issue of an advance is cancelled from the list by the rule of its own route (only while the
+ * driver has not confirmed it); a return has no form of its own and is cancelled like a contribution.
+ *
  * An expense on a trip names the trip and nothing else: its truck is the truck of the trip. The trip must be open
  * ("created" or "in_transit": see trips.ts) for the expense to be recorded, corrected or cancelled, and the category
  * must be one that is tied to trips. A category with the load field (a dispatcher's commission) asks for a load of
@@ -32,8 +38,11 @@ import { findTrip, requireLiveLoad, requireOpenTrip } from "./trips.js";
 /** The kinds of documents the cash desk writes. */
 export const CASH_KINDS = ["opening_balance", "owner_contribution", "owner_withdrawal", "cash_expense"] as const;
 export type CashKind = (typeof CASH_KINDS)[number];
-/** The kinds of documents the cash desk lists: its own, and the payments of clients, which bring money into it. */
-export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment"] as const;
+/**
+ * The kinds of documents the cash desk lists: its own, the payments of clients, which bring money into it, and what
+ * moves between the desk and the drivers: the issue of an advance and the return of money from a wallet.
+ */
+export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return"] as const;
 export type CashListedKind = (typeof CASH_LISTED_KINDS)[number];
 
 const CASH_ROLES: readonly Role[] = ["admin", "owner"];
@@ -95,7 +104,8 @@ type Named = { id: number; nameRu: string; nameUz: string };
  * filled on a cancelled or corrected document, `replacedBy` on a corrected one; `reverses` on a reversal. An expense
  * on a trip names the trip (with the number people know it by) and its truck, and `loadId` when it belongs to a load.
  * A payment of a client names the client, and `paymentId` is the payment whose current document this is. Its amount
- * is what came into the desk, in the currency it came in.
+ * is what came into the desk, in the currency it came in. The issue of an advance and a return from a wallet name the
+ * driver; `advanceId` is the advance whose current document of issue this is.
  */
 export type CashOperation = {
   id: string;
@@ -113,6 +123,8 @@ export type CashOperation = {
   loadId: string | null;
   paymentId: string | null;
   client: { id: number; name: string } | null;
+  advanceId: string | null;
+  driver: { id: number; name: string } | null;
   createdBy: string | null;
   createdAt: string;
   hiddenAt: string | null;
@@ -144,6 +156,9 @@ type OperationRow = {
   payment_id: string | null;
   client_id: string | null;
   client_name: string | null;
+  advance_id: string | null;
+  driver_id: string | null;
+  driver_name: string | null;
   created_at: Date;
   created_by_name: string | null;
   hidden_at: Date | null;
@@ -157,7 +172,8 @@ type OperationRow = {
  * The documents of the cash desk of a company ($1): those of its kinds ($2) that have a line of the cash account,
  * and their reversals. The amounts are those of the cash line; the category, the truck, the trip and the load are
  * those of the expense line of the document itself, so an earlier version of a corrected expense shows what it said
- * then; the client of a payment is that of the line of the client's debt of the document itself, for the same reason.
+ * then; the client of a payment is that of the line of the client's debt of the document itself, for the same reason,
+ * and so is the driver of an advance or of a return: that of the line of advance_pending or of the wallet.
  */
 const OPERATIONS_SQL = `
   SELECT d.id, d.seq, d.kind, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date,
@@ -166,6 +182,7 @@ const OPERATIONS_SQL = `
          spent.category_id, c.name_ru, c.name_uz, c.parent_id, p.name_ru AS parent_name_ru, p.name_uz AS parent_name_uz,
          spent.truck_id, t.plate, spent.trip_id, trip.number AS trip_number, spent.load_id,
          pay.id AS payment_id, paid.client_id, payer.name AS client_name,
+         adv.id AS advance_id, held.driver_id, holder.name AS driver_name,
          d.created_at, author.name AS created_by_name, d.hidden_at, hider.name AS hidden_by_name,
          d.replaced_by_document_id, d.reverses_document_id, target.kind AS reverses_kind
     FROM documents d
@@ -191,6 +208,11 @@ const OPERATIONS_SQL = `
          ) paid ON true
     LEFT JOIN clients payer ON payer.company_id = d.company_id AND payer.id = paid.client_id
     LEFT JOIN payments pay ON pay.company_id = d.company_id AND pay.document_id = d.id
+    LEFT JOIN LATERAL (
+           SELECT l.driver_id FROM entry_lines l WHERE l.document_id = d.id AND l.account IN ('advance_pending', 'driver_wallet') ORDER BY l.id LIMIT 1
+         ) held ON true
+    LEFT JOIN drivers holder ON holder.company_id = d.company_id AND holder.id = held.driver_id
+    LEFT JOIN advances adv ON adv.company_id = d.company_id AND adv.issue_document_id = d.id
     LEFT JOIN memberships author ON author.company_id = d.company_id AND author.user_id = d.created_by
     LEFT JOIN memberships hider ON hider.company_id = d.company_id AND hider.user_id = d.hidden_by
    WHERE d.company_id = $1 AND (d.kind = ANY($2::text[]) OR (d.kind = 'reversal' AND target.kind = ANY($2::text[])))`;
@@ -221,6 +243,8 @@ function toOperation(row: OperationRow): CashOperation {
     loadId: row.load_id,
     paymentId: row.payment_id,
     client: row.client_id === null ? null : { id: idOf(row.client_id), name: row.client_name! },
+    advanceId: row.advance_id,
+    driver: row.driver_id === null ? null : { id: idOf(row.driver_id), name: row.driver_name! },
     createdBy: row.created_by_name,
     createdAt: row.created_at.toISOString(),
     hiddenAt: row.hidden_at?.toISOString() ?? null,
@@ -242,6 +266,7 @@ async function operationsById(db: Queryable, companyId: string, ids: readonly st
 /** What the database refuses on its own, should a request get past the checks of the code (two requests at once). */
 const CONSTRAINTS: Record<string, Refusal> = {
   ...DOCUMENT_CONSTRAINTS,
+  ...ADVANCE_CONSTRAINTS,
   expenses_pkey: conflict("id_conflict"),
   expenses_company_id_key: conflict("id_conflict"),
   expenses_document_key: conflict("id_conflict"),
@@ -587,6 +612,9 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
       // the journal says that it is hidden already. So does the cancellation, when a correction replaces this very
       // document while the request waits for the client: the document that replaced it is not cancelled in its place.)
       if (found.paymentId !== null) await cancelPayment(client, acting(request), found.paymentId, id);
+      // The issue of an advance is cancelled as its own route cancels it: only while the driver has not confirmed
+      // it (409 `confirmed` otherwise), and only if the advance still points at this very document.
+      else if (found.advanceId !== null) await cancelAdvance(client, acting(request), found.advanceId, id);
       else await reverseDocument(client, { ...acting(request), documentId: id });
       return operationOf(client, companyId, id);
     });
