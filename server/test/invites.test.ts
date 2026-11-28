@@ -102,6 +102,7 @@ describe("invite links", () => {
       { name: "", role: "driver" },
       { name: "   ", role: "driver" },
       { name: "x".repeat(101), role: "driver" },
+      { name: "a\u0000b", role: "driver" },
       { name: "Extra", role: "driver", telegramId: 5 },
       { name: "Extra", role: "driver", code: "chosen-by-the-client-000000" },
       { name: 5, role: "driver" },

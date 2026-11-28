@@ -41,6 +41,9 @@ const USER_PARAMS = {
   properties: { userId: { type: "string", pattern: "^[1-9][0-9]{0,15}$" } },
 } as const;
 
+/** A trimmed name that can be kept: not blank, and without the NUL character, which PostgreSQL keeps in no text. */
+const isStorableName = (value: string): boolean => value !== "" && !value.includes("\u0000");
+
 /** The members of the signed-in admin's company. Every query here is bound to that company and to no other. */
 export async function registerMembers(app: FastifyInstance, options: { pool: pg.Pool; now: () => Date }) {
   const { pool, now } = options;
@@ -85,7 +88,7 @@ export async function registerMembers(app: FastifyInstance, options: { pool: pg.
       const auth = request.auth!;
       const telegramId = parseTelegramId(request.body.telegramId);
       const memberName = request.body.name.trim();
-      if (telegramId === null || memberName === "") return reply.code(400).send({ error: "bad_request" });
+      if (telegramId === null || !isStorableName(memberName)) return reply.code(400).send({ error: "bad_request" });
 
       const member = await asAdmin(auth, reply, (client) =>
         addMember(client, { companyId: auth.company.id, telegramId, name: memberName, role: request.body.role, createdBy: auth.user.id }),
@@ -101,7 +104,7 @@ export async function registerMembers(app: FastifyInstance, options: { pool: pg.
     async (request, reply) => {
       const auth = request.auth!;
       const memberName = request.body.name?.trim();
-      if (memberName === "") return reply.code(400).send({ error: "bad_request" });
+      if (memberName !== undefined && !isStorableName(memberName)) return reply.code(400).send({ error: "bad_request" });
 
       const member = await asAdmin(auth, reply, (client) =>
         updateMember(client, {

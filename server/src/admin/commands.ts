@@ -49,6 +49,8 @@ function required(value: string | undefined, flag: string): string {
 function nameOption(value: string | undefined, flag: string): string {
   const name = required(value, flag);
   if (name.length > NAME_MAX_LENGTH) throw new AdminError(`${flag} must be at most ${NAME_MAX_LENGTH} characters`);
+  // PostgreSQL keeps the NUL character in no text.
+  if (name.includes("\u0000")) throw new AdminError(`${flag} must not have the NUL character in it`);
   return name;
 }
 
