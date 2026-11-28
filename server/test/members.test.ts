@@ -140,6 +140,7 @@ describe("members of a company", () => {
       { telegramId: 3001, name: "", role: "driver" },
       { telegramId: 3001, name: "   ", role: "driver" },
       { telegramId: 3001, name: "x".repeat(101), role: "driver" },
+      { telegramId: 3001, name: "a\u0000b", role: "driver" },
       { telegramId: "not a number", name: "Bad id", role: "driver" },
       { telegramId: 0, name: "Bad id", role: "driver" },
       { telegramId: -3001, name: "Bad id", role: "driver" },
@@ -284,6 +285,22 @@ describe("members of a company", () => {
       await patchJson(app, `/api/members/${member.userId}`, { name: "Renamed", role: "owner", isActive: true }, admin);
 
       expect(await (await get(app, "/api/me", cookie)).json()).toMatchObject({ user: { name: "Renamed" }, role: "owner" });
+    });
+
+    it("refuses a name with the NUL character in it, which PostgreSQL keeps in no text, and changes nothing", async () => {
+      const member = await addMember("driver", "Kept name");
+
+      const responses = [
+        await patchJson(app, `/api/members/${member.userId}`, { name: "a\u0000b" }, admin),
+        // Nothing else of the request is done either.
+        await patchJson(app, `/api/members/${member.userId}`, { name: "a\u0000b", role: "owner", isActive: false }, admin),
+      ];
+
+      for (const response of responses) {
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "bad_request" });
+      }
+      expect(await memberOf(member.userId)).toEqual(member);
     });
 
     it("answers not_found for a user who is not a member", async () => {

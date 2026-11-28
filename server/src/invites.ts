@@ -238,7 +238,8 @@ export async function registerInvites(app: FastifyInstance, options: InviteRoute
   app.post<{ Body: { name: string; role: Role } }>("/api/invites", { ...adminOnly, schema: { body: CREATE_BODY } }, async (request, reply) => {
     const auth = request.auth!;
     const name = request.body.name.trim();
-    if (name === "") return reply.code(400).send({ error: "bad_request" });
+    // Blank, or with the NUL character in it, which PostgreSQL keeps in no text.
+    if (name === "" || name.includes("\u0000")) return reply.code(400).send({ error: "bad_request" });
     const at = now();
     try {
       const row = await asAdmin(request, (client) =>
