@@ -784,6 +784,8 @@ describe("the database of trips and loads", () => {
         "expenses_trip_truck_fkey",
         "loads_trip_fkey",
         "outbox_messages_trip_fkey",
+        // The allocation of a payment names its load together with the client and the currency of that load (ticket 7).
+        "payment_allocations_load_fkey",
       ]);
       // Each starts with the company on both sides, and none follows a change or a deletion of what it references.
       for (const key of keys.rows) {

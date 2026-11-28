@@ -60,7 +60,10 @@ describe("the odometer and the number of a trip, as typed", () => {
     expect(parseTripNumber("14")).toBe(14);
     expect(parseTripNumber(" 1 000 ")).toBe(1000);
     expect(parseTripNumber("999999")).toBe(999_999);
-    for (const text of ["", "0", "-3", "1.5", "1000000", "№14", "abc"]) expect(parseTripNumber(text), text).toBe(false);
+    expect(parseTripNumber("0014")).toBe(14);
+    for (const text of ["", "0", "000", "-3", "1.5", "№14", "abc", "1 000 000 км"]) expect(parseTripNumber(text), text).toBe(false);
+    // A number, but one above the largest a trip may have: said as what it is.
+    for (const text of ["1000000", "1 000 000", "999999999", "12345678901234567890"]) expect(parseTripNumber(text), text).toBe("limit");
   });
 });
 
@@ -76,6 +79,7 @@ describe("a load", () => {
     currency: "USD",
     amountMinor: "250000",
     usdMinor: "250000",
+    paidMinor: "0",
     paymentStatus: "unpaid",
     hiddenAt: null,
   };

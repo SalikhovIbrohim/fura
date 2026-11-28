@@ -145,6 +145,62 @@ describe("the words of trips and loads", () => {
   });
 });
 
+describe("the words of payments and debts", () => {
+  const keys = (Object.keys(DICTIONARY.ru) as TextKey[]).filter((key) => /^(debts|payments|allocation)\./.test(key) || key === "section.debts");
+  const others: TextKey[] = ["cash.kind.client_payment", "trips.paid.unpaid", "trips.paid.partial", "trips.paid.paid", "trips.paid.amount", "trips.numberLimit", "trips.numbersUsedUp"];
+  const errorCodes = ["number_limit", "load_mismatch", "allocation_exceeds_load", "allocation_exceeds_payment", "load_cancelled", "already_hidden", "period_closed", "no_rate", "inactive", "id_conflict"];
+
+  it("are there in both languages, each a text of its own", () => {
+    expect(keys.length).toBeGreaterThanOrEqual(90);
+    for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
+      expect(DICTIONARY.ru[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).toBeTruthy();
+      // Translated, not copied.
+      expect(DICTIONARY.uz[key], key).not.toBe(DICTIONARY.ru[key]);
+    }
+  });
+
+  it("name the section, the action and the three things done with a payment", () => {
+    expect(translate("ru", "section.debts")).toBe("Долги");
+    expect(translate("uz", "section.debts")).toBe("Qarzlar");
+    expect(translate("ru", "debts.pay")).toBe("Оплата");
+    expect(translate("ru", "payments.menu.allocate")).toBe("Распределить");
+    expect((["edit", "allocate", "cancel"] as const).map((action) => translate("uz", `payments.menu.${action}`))).toEqual(["Toʻlovni oʻzgartirish", "Taqsimlash", "Toʻlovni bekor qilish"]);
+    expect(translate("ru", "payments.otherCurrency")).toBe("Долг в другой валюте");
+    expect(translate("ru", "cash.kind.client_payment")).toBe("Оплата от клиента");
+  });
+
+  it("say how a load is paid, in three words and an amount", () => {
+    expect((["unpaid", "partial", "paid"] as const).map((status) => translate("ru", `trips.paid.${status}`))).toEqual(["Не оплачен", "Оплачен частично", "Оплачен"]);
+    expect((["unpaid", "partial", "paid"] as const).map((status) => translate("uz", `trips.paid.${status}`))).toEqual(["Toʻlanmagan", "Qisman toʻlangan", "Toʻlangan"]);
+    expect(translate("ru", "trips.paid.amount", { amount: "600.00 USD" })).toBe("Оплачено: 600.00 USD");
+  });
+
+  it("fill in the rate of a payment in two currencies and the age of a debt", () => {
+    expect(translate("ru", "payments.rate.implied", { base: "USD", quote: "UZS", rate: "12 698.4127" })).toBe("Курс этой оплаты: 1 USD = 12 698.4127 UZS");
+    expect(translate("ru", "payments.rate.reference", { date: "26.11.2026", base: "USD", quote: "UZS", rate: "12 500" })).toBe("Эталонный курс на 26.11.2026: 1 USD = 12 500 UZS");
+    expect(translate("uz", "payments.rate.reference", { date: "26.11.2026", base: "USD", quote: "UZS", rate: "12 500" })).toBe("26.11.2026 kungi etalon kurs: 1 USD = 12 500 UZS");
+    expect(translate("ru", "debts.oldest", { days: 37 })).toBe("Самый старый неоплаченный груз: 37 дн.");
+    expect(translate("uz", "debts.oldest", { days: 37 })).toBe("Eng eski toʻlanmagan yuk: 37 kun");
+  });
+
+  it("have a text for every refusal of the server payments and allocations can run into, and for each thing the form of an allocation refuses itself", async () => {
+    const { errorTextKey } = await import("./api");
+    for (const code of errorCodes) expect(errorTextKey(code), code).toBe(`error.${code}`);
+    for (const problem of ["bad_amount", "exceeds_load", "exceeds_payment"] as const) {
+      expect(translate("ru", `allocation.${problem}`), problem).toBeTruthy();
+      expect(translate("uz", `allocation.${problem}`), problem).toBeTruthy();
+    }
+  });
+
+  it("give the limit of the numbers of trips a text of its own, apart from a number that is none", () => {
+    expect(translate("ru", "trips.numberLimit")).toContain("999 999");
+    expect(translate("uz", "trips.numberLimit")).toContain("999 999");
+    expect(translate("ru", "trips.numberLimit")).not.toBe(translate("ru", "trips.badNumber"));
+    expect(translate("ru", "error.number_limit")).toContain("999 999");
+  });
+});
+
 describe("translate", () => {
   it("gives the text of the language", () => {
     expect(translate("ru", "section.settings")).toBe("Настройки");

@@ -41,6 +41,7 @@ type Load = {
   currency: string;
   amountMinor: string;
   usdMinor: string;
+  paidMinor: string;
   paymentStatus: string;
   hiddenAt: string | null;
 };
@@ -136,7 +137,7 @@ describe("trips and loads", () => {
   const editExpense = (cookie: string, expenseId: string, body: object) => putJson(app, `/api/cash/expenses/${expenseId}`, body, cookie);
   const cancelDocument = (cookie: string, id: string) => postJson(app, `/api/cash/documents/${id}/cancel`, undefined, cookie);
   const detailOf = async (cookie: string, id: number): Promise<Detail> => ok(await get(app, `/api/trips/${id}`, cookie));
-  const listOf = async (cookie: string, query = ""): Promise<{ trips: Trip[]; nextBefore: string | null; nextNumber: number }> => ok(await get(app, `/api/trips${query}`, cookie));
+  const listOf = async (cookie: string, query = ""): Promise<{ trips: Trip[]; nextBefore: string | null; nextNumber: number | null }> => ok(await get(app, `/api/trips${query}`, cookie));
 
   /** A new trip of the fleet, created by the owner: on a truck and with a driver of its own, so it can start whatever else is on the road. */
   const newTrip = async (of: Fleet = fleet, body: object = {}): Promise<Trip> => {
@@ -698,6 +699,7 @@ describe("trips and loads", () => {
           amountMinor: "4000000000",
           // 40 000 000.00 UZS at 12 700 are 3 149.606... dollars.
           usdMinor: "314961",
+          paidMinor: "0",
           paymentStatus: "unpaid",
           hiddenAt: null,
         },
@@ -1510,6 +1512,97 @@ describe("trips and loads", () => {
 
       await refused(await spend(company.owner, expenseBody(company, trip.id, { docDate: "2026-11-22" })), 409, "period_closed");
       await ok(await spend(company.owner, expenseBody(company, trip.id, { docDate: "2026-11-23" })), 201);
+    });
+  });
+
+  describe("what a trip and a load do not let through any more", () => {
+    it("a trip does not start with a truck or a driver that was switched off after it was created: 409 inactive", async () => {
+      const company = await newFleet("Switched off");
+      const trip = await newTrip(company);
+      const before = await everything(company.id);
+
+      await app.query("UPDATE trucks SET is_active = false WHERE id = $1", [trip.truck.id]);
+      await refused(await startTrip(company.owner, trip.id), 409, "inactive");
+      await app.query("UPDATE trucks SET is_active = true WHERE id = $1", [trip.truck.id]);
+      await app.query("UPDATE drivers SET is_active = false WHERE id = $1", [trip.driver.id]);
+      await refused(await startTrip(company.admin, trip.id), 409, "inactive");
+      expect(await everything(company.id)).toEqual(before);
+
+      // Given another driver (the trip is still "created", so it can be), it leaves; so does one whose driver is back in use.
+      const other = await newTrip(company);
+      await app.query("UPDATE drivers SET is_active = false WHERE id = $1", [other.driver.id]);
+      await refused(await startTrip(company.owner, other.id), 409, "inactive");
+      await ok(await patchTrip(company.owner, other.id, { driverId: company.drivers[0] }));
+      expect((await ok<{ trip: Trip }>(await startTrip(company.owner, other.id))).trip.status).toBe("in_transit");
+      await app.query("UPDATE drivers SET is_active = true WHERE id = $1", [trip.driver.id]);
+      expect((await ok<{ trip: Trip }>(await startTrip(company.owner, trip.id))).trip.status).toBe("in_transit");
+      // What is refused first stays what it was: a trip that has started is in the wrong status, whatever became of its truck.
+      await app.query("UPDATE trucks SET is_active = false WHERE id = $1", [trip.truck.id]);
+      await refused(await startTrip(company.owner, trip.id), 409, "wrong_status");
+    });
+
+    it("a load that lies in a closed period keeps its day: a correction that asks for another one is refused, the first time and every time", async () => {
+      const company = await newFleet("Closed day");
+      const trip = (await ok<{ trip: Trip }>(await startTrip(company.owner, (await newTrip(company)).id, { startedOn: "2026-11-20" }))).trip;
+      const body = loadBody(company, { loadDate: "2026-11-21", amountMinor: "100000" });
+      await loaded(company.owner, trip.id, body);
+      await app.query("UPDATE company_settings SET closed_through = '2026-11-22' WHERE company_id = $1", [company.id]);
+      const dayOfLoad = () => app.query<{ day: string }>("SELECT to_char(load_date, 'YYYY-MM-DD') AS day FROM loads WHERE id = $1", [body.id]);
+
+      // Another day alone, another day with another amount, a day in the closed period, a day in the open one: all refused.
+      const before = await everything(company.id);
+      for (const changes of [{ loadDate: "2026-11-25" }, { loadDate: "2026-11-25", amountMinor: "120000" }, { loadDate: "2026-11-20" }, { loadDate: TODAY, toCityId: company.cities[2] }]) {
+        await refused(await editLoad(company.owner, body.id, editBody(body, changes)), 409, "period_closed");
+      }
+      expect(await everything(company.id)).toEqual(before);
+
+      // The amount is corrected (dated today by the journal), and the day of the load is still the 21st.
+      const edit = editBody(body, { amountMinor: "120000" });
+      expect((await ok<{ load: Load }>(await editLoad(company.owner, body.id, edit))).load).toMatchObject({ loadDate: "2026-11-21", amountMinor: "120000" });
+      // The accrual is of today now, in an open period; the load still lies in the closed one, and its day still does not move.
+      const corrected = await everything(company.id);
+      for (const loadDate of ["2026-11-25", TODAY, "2026-11-22"]) {
+        await refused(await editLoad(company.owner, body.id, editBody(body, { loadDate, amountMinor: "120000" })), 409, "period_closed");
+        await refused(await editLoad(company.admin, body.id, editBody(body, { loadDate, amountMinor: "130000" })), 409, "period_closed");
+      }
+      expect(await everything(company.id)).toEqual(corrected);
+      expect(await dayOfLoad()).toEqual([{ day: "2026-11-21" }]);
+      // The same correction sent again is still the same correction; and the route of such a load may change.
+      await ok(await editLoad(company.owner, body.id, edit));
+      expect((await ok<{ load: Load }>(await editLoad(company.owner, body.id, editBody(body, { amountMinor: "120000", toCityId: company.cities[2] })))).load).toMatchObject({ loadDate: "2026-11-21", toCity: { nameRu: "Алматы" } });
+      // A load of the open period moves as before, but not into the closed one.
+      const open = loadBody(company, { loadDate: "2026-11-24" });
+      await loaded(company.owner, trip.id, open);
+      expect((await ok<{ load: Load }>(await editLoad(company.owner, open.id, editBody(open, { loadDate: "2026-11-25" })))).load.loadDate).toBe("2026-11-25");
+      await refused(await editLoad(company.owner, open.id, editBody(open, { loadDate: "2026-11-22" })), 409, "period_closed");
+    });
+
+    it("no number is proposed above the largest a trip may have, and none is given by the server on its own: 409 number_limit", async () => {
+      const company = await newFleet("Numbers");
+      const last = await newTrip(company, { number: 999_998 });
+      expect((await listOf(company.owner)).nextNumber).toBe(999_999);
+      // The last number there is, taken without being asked for.
+      const truck = await newTruck(company.id);
+      const driver = await newDriver(company.id, "Последний");
+      expect((await ok<{ trip: Trip }>(await createTrip(company.owner, { truckId: truck.id, driverId: driver }), 201)).trip.number).toBe(999_999);
+
+      // Nothing is proposed now, and a trip without a number of its own is refused with a code of its own.
+      expect((await listOf(company.owner)).nextNumber).toBeNull();
+      const before = await everything(company.id);
+      await refused(await createTrip(company.owner, { truckId: truck.id, driverId: driver }), 409, "number_limit");
+      await refused(await createTrip(company.admin, { truckId: truck.id, driverId: driver, number: 1_000_000 }), 400, "bad_request");
+      expect(await everything(company.id)).toEqual(before);
+      // A free number below the limit is taken as before, and a taken one is said to be taken.
+      expect((await ok<{ trip: Trip }>(await createTrip(company.owner, { truckId: truck.id, driverId: driver, number: 5 }), 201)).trip.number).toBe(5);
+      await refused(await createTrip(company.owner, { truckId: truck.id, driverId: driver, number: last.number }), 409, "number_taken");
+      expect((await listOf(company.owner)).nextNumber).toBeNull();
+      // A number past the limit that got into the table some other way changes nothing of this.
+      await app.query("UPDATE trips SET number = 2000000000 WHERE id = $1", [last.id]);
+      expect((await listOf(company.owner)).nextNumber).toBeNull();
+      await refused(await createTrip(company.owner, { truckId: truck.id, driverId: driver }), 409, "number_limit");
+      await app.query("UPDATE trips SET number = 2147483647 WHERE id = $1", [last.id]);
+      expect((await listOf(company.owner)).nextNumber).toBeNull();
+      await refused(await createTrip(company.owner, { truckId: truck.id, driverId: driver }), 409, "number_limit");
     });
   });
 

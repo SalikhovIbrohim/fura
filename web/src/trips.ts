@@ -51,10 +51,15 @@ export function parseOdometer(text: string): number | null | false {
   return km === null || km > ODOMETER_MAX ? false : km;
 }
 
-/** The number of a trip as a person typed it: a whole number from 1; `false` when it is none. */
-export function parseTripNumber(text: string): number | false {
-  const number = wholeNumber(text);
-  return number === null || number < 1 || number > TRIP_NUMBER_MAX ? false : number;
+/**
+ * The number of a trip as a person typed it: a whole number from 1; `false` when it is none, and "limit" when it is a
+ * number, but above the largest a trip may have (the person is told the limit, not that a number is wanted).
+ */
+export function parseTripNumber(text: string): number | false | "limit" {
+  const compact = text.replace(/\s+/g, "");
+  if (!/^\d+$/.test(compact) || /^0*$/.test(compact)) return false;
+  const number = wholeNumber(compact.replace(/^0+/, ""));
+  return number === null || number > TRIP_NUMBER_MAX ? "limit" : number;
 }
 
 /** The route of a load in the language of the screen: "Ташкент → Москва". */

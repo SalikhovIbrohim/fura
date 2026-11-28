@@ -275,8 +275,12 @@ function signed(minor: string, exponent: number, currency: string): string {
   return `${minor.startsWith("-") || /^0*$/.test(minor) ? "" : "+"}${text}\u{A0}${currency}`;
 }
 
-/** What an expense is tied to, in words: the trip by its number with its truck, the plate of the truck, or "the company". */
+/**
+ * What an operation is about, in words. An expense: the trip by its number with its truck, the plate of the truck, or
+ * "the company". A payment: the client it came from.
+ */
 function scopeText(operation: CashOperation, t: Translate): string | null {
+  if (operation.client !== null) return operation.client.name;
   if (operation.trip !== null) return `${t("cash.tripOf", { number: operation.trip.number })}${operation.truck === null ? "" : ` · ${operation.truck.plate}`}`;
   if (operation.truck !== null) return operation.truck.plate;
   return operation.scope === "company" ? t("reference.scope.company") : null;
@@ -573,9 +577,10 @@ type MenuProps = {
 };
 
 /**
- * The menu of an operation: what it is, and what can be done with it. An expense that stands can be corrected; any
- * operation that stands can be cancelled, after a second step that asks (on the page itself: no window of the
- * browser); every operation shows its history.
+ * The menu of an operation: what it is, and what can be done with it. An expense that stands can be corrected (a
+ * payment of a client is corrected on the page of that client, in the section of debts); any operation that stands
+ * can be cancelled, after a second step that asks (on the page itself: no window of the browser); every operation
+ * shows its history.
  */
 function OperationMenu({ operation, title, exponent, canEdit, onEdit, onCancelled, onStale }: MenuProps) {
   const t = useT();

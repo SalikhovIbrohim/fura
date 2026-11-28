@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
+import { ALLOCATION_CONSTRAINTS, allocate, lockClients, paidOf, releaseLoad } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
-import { documentVersions, postDocument, replaceDocument, reverseDocument, tripTotals, type Acting, type LineInput, type TripTotals } from "./journal.js";
+import { documentVersions, lockPeriod, postDocument, replaceDocument, reverseDocument, tripTotals, type Acting, type LineInput, type TripTotals } from "./journal.js";
 import { ID, ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 
 /**
@@ -11,6 +12,12 @@ import { ID, ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound }
  * for different clients. The owner creates a trip, sends it on its way and adds loads; each load accrues a debt of
  * its client and income of the trip with one document of the journal (Dr client_receivable / Cr income). The profit
  * of a trip is a sum over the journal and is kept nowhere. See docs/spec.md, section 6, and docs/data-model.md, 5.3.
+ *
+ * A load is paid by the payments of its client (payments.ts). Which payment closed which load is kept by the
+ * allocations (allocations.ts), and the routes of the loads keep them right: a new load takes what the client has paid
+ * ahead, a load whose amount goes below what is allocated to it is allocated anew, a cancelled load frees what was
+ * allocated to it for the next unpaid one. Every route that may do so locks the client of the load first (the order
+ * of the locks: the client, the load, the trip).
  *
  * The owner and the admin read and write; a driver and the office get 403 (the driver's own screens come with later
  * tickets). Closing a trip and its salary are ticket 11: here a trip goes from "created" to "in_transit" and no
@@ -105,8 +112,9 @@ export type Trip = {
 
 /**
  * A load as the API shows it. `documentId` is its current accrual; `usdMinor` what that accrual is worth in US cents
- * (the amount at the reference rate of its day). `paymentStatus` is "unpaid" until payments come (ticket 7).
- * `hiddenAt` is filled on a cancelled load.
+ * (the amount at the reference rate of its day). `paidMinor` is what the payments of the client that stand have
+ * closed of it, in its currency, and `paymentStatus` says the same in a word: nothing of it, a part, all of it.
+ * `hiddenAt` is filled on a cancelled load, of which nothing counts as paid.
  */
 export type Load = {
   id: string;
@@ -119,9 +127,18 @@ export type Load = {
   currency: string;
   amountMinor: string;
   usdMinor: string;
-  paymentStatus: "unpaid";
+  paidMinor: string;
+  paymentStatus: PaymentStatus;
   hiddenAt: string | null;
 };
+
+export type PaymentStatus = "unpaid" | "partial" | "paid";
+
+/** How far a load is paid, in a word. */
+export function paymentStatusOf(amountMinor: bigint, paidMinor: bigint): PaymentStatus {
+  if (paidMinor <= 0n) return "unpaid";
+  return paidMinor < amountMinor ? "partial" : "paid";
+}
 
 /** An expense of a trip that stands: the form (`id`) and its current document, from the cash desk or from a wallet. */
 export type TripExpense = {
@@ -220,15 +237,20 @@ type LoadRow = {
   currency_code: string;
   amount_minor: string;
   usd_minor: string;
+  paid_minor: string;
   hidden_at: Date | null;
 };
 
-/** The loads of trips of a company ($1) with what their current accrual is worth; the debt line of that accrual says it. */
+/**
+ * The loads of trips of a company ($1) with what their current accrual is worth (the debt line of that accrual says
+ * it) and what is paid of them: the allocations that count.
+ */
 const LOADS_SQL = `
   SELECT l.id, l.trip_id, l.accrual_document_id, l.client_id, c.name AS client_name,
          l.from_city_id, f.name_ru AS from_ru, f.name_uz AS from_uz, l.to_city_id, t.name_ru AS to_ru, t.name_uz AS to_uz,
          to_char(l.load_date, 'YYYY-MM-DD') AS load_date, l.currency_code, l.amount_minor::text AS amount_minor,
          (SELECT COALESCE(sum(e.usd_minor), 0)::text FROM entry_lines e WHERE e.document_id = l.accrual_document_id AND e.account = 'client_receivable') AS usd_minor,
+         (SELECT COALESCE(sum(a.amount_minor), 0)::text FROM live_payment_allocations a WHERE a.company_id = l.company_id AND a.load_id = l.id) AS paid_minor,
          d.hidden_at
     FROM loads l
     JOIN documents d ON d.company_id = l.company_id AND d.id = l.accrual_document_id
@@ -248,8 +270,8 @@ const toLoad = (row: LoadRow): Load => ({
   currency: row.currency_code,
   amountMinor: row.amount_minor,
   usdMinor: row.usd_minor,
-  // Which load is paid, and how far, is said by the allocations of payments: ticket 7.
-  paymentStatus: "unpaid",
+  paidMinor: row.paid_minor,
+  paymentStatus: paymentStatusOf(BigInt(row.amount_minor), BigInt(row.paid_minor)),
   hiddenAt: row.hidden_at?.toISOString() ?? null,
 });
 
@@ -351,6 +373,7 @@ export async function requireLiveLoad(client: pg.PoolClient, companyId: string, 
 /** What the database refuses on its own, should a request get past the checks of the code (two requests at once). */
 const CONSTRAINTS: Record<string, Refusal> = {
   ...DOCUMENT_CONSTRAINTS,
+  ...ALLOCATION_CONSTRAINTS,
   trips_number_key: conflict("number_taken"),
   // One trip in transit per truck and per driver: the unique indexes are what decides, not a look beforehand.
   trips_truck_in_transit_key: conflict("truck_busy"),
@@ -425,12 +448,13 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
     // Newest first: in the order the trips were created. One more than the page: whether there is a page after it.
     const result = await pool.query<TripRow>(`${TRIPS_SQL}${where} ORDER BY t.id DESC LIMIT ${bind(limit + 1)}`, params);
     const page = await toTrips(pool, companyId, result.rows.slice(0, limit));
-    const next = await pool.query<{ number: number }>("SELECT COALESCE(max(number), 0) + 1 AS number FROM trips WHERE company_id = $1", [companyId]);
+    const next = await pool.query<{ number: string }>("SELECT (COALESCE(max(number), 0)::bigint + 1)::text AS number FROM trips WHERE company_id = $1", [companyId]);
     return {
       trips: page,
       nextBefore: result.rows.length > limit ? String(page.at(-1)!.id) : null,
-      // What a new trip would be numbered unless the person says otherwise: the form shows it.
-      nextNumber: next.rows[0]!.number,
+      // What a new trip would be numbered unless the person says otherwise: the form shows it. Nothing is proposed
+      // above the largest number a trip may be given: the person then picks a free one.
+      nextNumber: BigInt(next.rows[0]!.number) <= BigInt(TRIP_NUMBER_MAX) ? Number(next.rows[0]!.number) : null,
     };
   });
 
@@ -441,21 +465,22 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
       const salary = body.salaryMinor === undefined ? null : salaryOf(body.salaryMinor);
       await requireActive(client, "trucks", companyId, body.truckId!);
       await requireActive(client, "drivers", companyId, body.driverId!);
-      const row = [companyId, request.auth!.user.id, body.number ?? null, body.truckId, body.driverId, salary, body.odometerStartKm ?? null];
       // The number, unless given, is the highest of the company and one. Two trips created at the same moment would
       // take the same one: the unique set lets the first in, the second waits for it, is refused and counts again.
       for (let attempt = 0; ; attempt++) {
         await client.query("SAVEPOINT trip_number");
         try {
+          // The next number is counted by the database, with room to spare (a bigint), and looked at before it is
+          // written: one above the largest a trip may be given is not given by the server on its own.
+          const number = body.number ?? Number((await client.query<{ number: string }>("SELECT LEAST(COALESCE(max(number), 0)::bigint + 1, $2::bigint)::text AS number FROM trips WHERE company_id = $1", [companyId, TRIP_NUMBER_MAX + 1])).rows[0]!.number);
+          if (number > TRIP_NUMBER_MAX) throw conflict("number_limit");
           const inserted = await client.query<{ id: string }>(
             `INSERT INTO trips (company_id, created_by, number, truck_id, driver_id, salary_minor, odometer_start_km)
-             VALUES ($1, $2,
-                     COALESCE($3::integer, (SELECT COALESCE(max(number), 0) + 1 FROM trips WHERE company_id = $1)),
-                     $4, $5,
+             VALUES ($1, $2, $3::integer, $4, $5,
                      COALESCE($6::bigint, (SELECT default_salary_minor FROM drivers WHERE company_id = $1 AND id = $5)),
                      $7)
              RETURNING id`,
-            row,
+            [companyId, request.auth!.user.id, number, body.truckId, body.driverId, salary, body.odometerStartKm ?? null],
           );
           await client.query("RELEASE SAVEPOINT trip_number");
           return (await tripOf(client, companyId, inserted.rows[0]!.id))!;
@@ -567,6 +592,10 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
         if (!current) throw notFound();
         if (current.status !== "created") throw conflict("wrong_status");
         if (startedOn > today) throw conflict("future_date");
+        // A truck or a driver switched off after the trip was created does not leave: the trip is given another
+        // one first (it is still "created", so it can be).
+        await requireActive(client, "trucks", companyId, current.truckId);
+        await requireActive(client, "drivers", companyId, current.driverId);
         // Whether the truck or the driver is on another trip is for the unique indexes to say (`truck_busy`,
         // `driver_busy`): two trips started at the same moment both see the other one parked.
         await client.query("UPDATE trips SET status = 'in_transit', started_on = $3::date, odometer_start_km = COALESCE($4::integer, odometer_start_km) WHERE company_id = $1 AND id = $2", [
@@ -596,6 +625,8 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
       const who = acting(request);
       // A day the calendar does not have, a route from a city to itself: not a load.
       if (!isDay(body.loadDate) || body.fromCityId === body.toCityId) throw badRequest();
+      // First of all (allocations.ts): the load may take what its client has paid ahead.
+      await lockClients(client, companyId, [body.clientId]);
       // A request that is here a second time is answered with what the first one wrote, whatever has changed since.
       const existed = await documentExists(client, body.documentId);
       let trip: TripRef | null;
@@ -627,6 +658,9 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
         // The document was there: the request is the same one again only if it is a version of the accrual of this very load.
         const load = await client.query<{ accrual_document_id: string; trip_id: string | null }>("SELECT accrual_document_id, trip_id FROM loads WHERE company_id = $1 AND id = $2", [companyId, body.id]);
         if (!load.rows[0] || load.rows[0].trip_id !== trip.id || !(await documentVersions(client, companyId, load.rows[0].accrual_document_id)).includes(body.documentId)) throw conflict("id_conflict");
+      } else {
+        // What the client has paid ahead in this currency closes the new load, oldest payment first.
+        await allocate(client, companyId, body.clientId, body.currency);
       }
       return { created: posted.created, load: await loadOf(client, companyId, body.id) };
     });
@@ -649,11 +683,16 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
   };
 
   /**
-   * A load of a trip of the company, its row locked: a correction and a cancellation of one load go one after the
-   * other. The row is locked on its own and its accrual is read afterwards: a request that waited here for another
+   * A load of a trip of the company, its client and then its row locked: a correction and a cancellation of one load
+   * go one after the other. The row is locked on its own and its accrual is read afterwards: a request that waited here for another
    * one must see the document the other one has just pointed the load at.
    */
   const lockLoad = async (client: pg.PoolClient, companyId: string, id: string): Promise<StoredLoad> => {
+    // The client first (allocations.ts): what follows may change which payment closes which load. The client of a
+    // load never changes, so it can be read before anything is locked.
+    const owner = await client.query<{ client_id: string }>("SELECT client_id FROM loads WHERE company_id = $1 AND id = $2 AND kind = 'trip'", [companyId, id]);
+    if (!owner.rows[0]) throw notFound();
+    await lockClients(client, companyId, [owner.rows[0].client_id]);
     const found = await client.query<Omit<StoredLoad, "doc_date" | "hidden_at">>(
       `SELECT trip_id, client_id, from_city_id, to_city_id, to_char(load_date, 'YYYY-MM-DD') AS load_date, amount_minor::text AS amount_minor, currency_code, accrual_document_id
          FROM loads
@@ -683,6 +722,10 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
       const route = String(body.fromCityId) !== stored.from_city_id || String(body.toCityId) !== stored.to_city_id;
       const dated = body.loadDate !== stored.load_date;
       const money = dated || body.amountMinor !== stored.amount_minor || body.currency !== stored.currency_code;
+      // A load that lies in a closed period keeps its day: the age of the debt counts from it, and a correction of
+      // such a load lands on today in the journal whatever day is asked for. A request for another day is told so.
+      const closedThrough = await lockPeriod(client, companyId);
+      if (dated && closedThrough !== null && stored.load_date <= closedThrough) throw conflict("period_closed");
 
       let documentId = stored.accrual_document_id;
       const again = documentId === body.documentId;
@@ -708,6 +751,11 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
       // document as it is too (the journal then keeps its valuation); the two differ once a load of a closed period
       // has been corrected, when the document is dated on the day of the correction.
       const docDate = dated || again ? body.loadDate : stored.doc_date;
+      // The allocations give way first. Another currency: the rows name the old one, all of them go. An amount below
+      // what is allocated: they go as well, and the allocation below starts the load anew. The database refuses the
+      // change of the row otherwise.
+      const otherCurrency = body.currency !== stored.currency_code;
+      if (!again && (otherCurrency || BigInt(body.amountMinor) < (await paidOf(client, companyId, id)))) await releaseLoad(client, companyId, id);
       const replaced = await replaceDocument(client, {
         ...acting(request),
         documentId,
@@ -728,6 +776,10 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
           body.amountMinor,
           body.currency,
         ]);
+        // A larger load takes what the client has paid ahead; what a smaller one or another currency freed goes to
+        // the next unpaid load of the client.
+        await allocate(client, companyId, stored.client_id, body.currency);
+        if (otherCurrency) await allocate(client, companyId, stored.client_id, stored.currency_code);
       }
       return loadOf(client, companyId, id);
     });
@@ -752,6 +804,9 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
       );
       if (used.rowCount !== 0) throw conflict("load_in_use");
       await reverseDocument(client, { ...acting(request), documentId: stored.accrual_document_id });
+      // Its allocations stay and stop counting: the accrual they hang on is hidden. What they held of the payments
+      // is free again and goes to the next unpaid load of the client.
+      await allocate(client, companyId, stored.client_id, stored.currency_code);
       return loadOf(client, companyId, id);
     });
     if (reply.sent) return reply;

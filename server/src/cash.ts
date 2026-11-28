@@ -4,14 +4,19 @@ import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
+import { cancelPayment } from "./payments.js";
 import { ID, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireLiveLoad, requireOpenTrip } from "./trips.js";
 
 /**
  * The cash desk: the money of the owner, one desk with a balance in every currency. What goes through it: the
- * opening balance, the owner's contributions and withdrawals, and expenses paid from the desk on a trip, on a truck
- * or on the company. Each is a document of the journal (journal.ts); the balance is a sum over the journal and is
- * kept nowhere. See docs/spec.md, sections 4 and 11, and docs/data-model.md, 5.4 and 5.5.
+ * opening balance, the owner's contributions and withdrawals, expenses paid from the desk on a trip, on a truck or
+ * on the company, and the payments of clients. Each is a document of the journal (journal.ts); the balance is a sum
+ * over the journal and is kept nowhere. See docs/spec.md, sections 4 and 11, and docs/data-model.md, 5.4 and 5.5.
+ *
+ * A payment of a client is recorded and corrected by its own routes (payments.ts). Here it is money that came into
+ * the desk: the balance counts it, the list shows it with its client, and it can be cancelled from the list like any
+ * other operation (the cancellation is the one of payments.ts, which also frees the loads the payment had closed).
  *
  * An expense on a trip names the trip and nothing else: its truck is the truck of the trip. The trip must be open
  * ("created" or "in_transit": see trips.ts) for the expense to be recorded, corrected or cancelled, and the category
@@ -23,9 +28,12 @@ import { findTrip, requireLiveLoad, requireOpenTrip } from "./trips.js";
  * expenses are UUIDs the client makes, so a request sent twice is stored once.
  */
 
-/** The kinds of documents the cash desk writes and lists. */
+/** The kinds of documents the cash desk writes. */
 export const CASH_KINDS = ["opening_balance", "owner_contribution", "owner_withdrawal", "cash_expense"] as const;
 export type CashKind = (typeof CASH_KINDS)[number];
+/** The kinds of documents the cash desk lists: its own, and the payments of clients, which bring money into it. */
+export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment"] as const;
+export type CashListedKind = (typeof CASH_LISTED_KINDS)[number];
 
 const CASH_ROLES: readonly Role[] = ["admin", "owner"];
 
@@ -85,11 +93,13 @@ type Named = { id: number; nameRu: string; nameUz: string };
  * document. `expenseId` is the expense form whose current document this is (so it can be corrected); `hiddenAt` is
  * filled on a cancelled or corrected document, `replacedBy` on a corrected one; `reverses` on a reversal. An expense
  * on a trip names the trip (with the number people know it by) and its truck, and `loadId` when it belongs to a load.
+ * A payment of a client names the client, and `paymentId` is the payment whose current document this is. Its amount
+ * is what came into the desk, in the currency it came in.
  */
 export type CashOperation = {
   id: string;
   seq: string;
-  kind: CashKind | "reversal";
+  kind: CashListedKind | "reversal";
   docDate: string;
   currency: string;
   amountMinor: string;
@@ -100,18 +110,20 @@ export type CashOperation = {
   truck: { id: number; plate: string } | null;
   trip: { id: number; number: number } | null;
   loadId: string | null;
+  paymentId: string | null;
+  client: { id: number; name: string } | null;
   createdBy: string | null;
   createdAt: string;
   hiddenAt: string | null;
   hiddenBy: string | null;
   replacedBy: string | null;
-  reverses: { id: string; kind: CashKind } | null;
+  reverses: { id: string; kind: CashListedKind } | null;
 };
 
 type OperationRow = {
   id: string;
   seq: string;
-  kind: CashKind | "reversal";
+  kind: CashListedKind | "reversal";
   doc_date: string;
   currency: string;
   amount_minor: string;
@@ -128,19 +140,23 @@ type OperationRow = {
   trip_id: string | null;
   trip_number: number | null;
   load_id: string | null;
+  payment_id: string | null;
+  client_id: string | null;
+  client_name: string | null;
   created_at: Date;
   created_by_name: string | null;
   hidden_at: Date | null;
   hidden_by_name: string | null;
   replaced_by_document_id: string | null;
   reverses_document_id: string | null;
-  reverses_kind: CashKind | null;
+  reverses_kind: CashListedKind | null;
 };
 
 /**
  * The documents of the cash desk of a company ($1): those of its kinds ($2) that have a line of the cash account,
  * and their reversals. The amounts are those of the cash line; the category, the truck, the trip and the load are
- * those of the expense line of the document itself, so an earlier version of a corrected expense shows what it said then.
+ * those of the expense line of the document itself, so an earlier version of a corrected expense shows what it said
+ * then; the client of a payment is that of the line of the client's debt of the document itself, for the same reason.
  */
 const OPERATIONS_SQL = `
   SELECT d.id, d.seq, d.kind, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date,
@@ -148,6 +164,7 @@ const OPERATIONS_SQL = `
          e.id AS expense_id,
          spent.category_id, c.name_ru, c.name_uz, c.parent_id, p.name_ru AS parent_name_ru, p.name_uz AS parent_name_uz,
          spent.truck_id, t.plate, spent.trip_id, trip.number AS trip_number, spent.load_id,
+         pay.id AS payment_id, paid.client_id, payer.name AS client_name,
          d.created_at, author.name AS created_by_name, d.hidden_at, hider.name AS hidden_by_name,
          d.replaced_by_document_id, d.reverses_document_id, target.kind AS reverses_kind
     FROM documents d
@@ -168,6 +185,11 @@ const OPERATIONS_SQL = `
     LEFT JOIN trucks t ON t.company_id = d.company_id AND t.id = spent.truck_id
     LEFT JOIN trips trip ON trip.company_id = d.company_id AND trip.id = spent.trip_id
     LEFT JOIN expenses e ON e.company_id = d.company_id AND e.document_id = d.id
+    LEFT JOIN LATERAL (
+           SELECT l.client_id FROM entry_lines l WHERE l.document_id = d.id AND l.account = 'client_receivable' ORDER BY l.id LIMIT 1
+         ) paid ON true
+    LEFT JOIN clients payer ON payer.company_id = d.company_id AND payer.id = paid.client_id
+    LEFT JOIN payments pay ON pay.company_id = d.company_id AND pay.document_id = d.id
     LEFT JOIN memberships author ON author.company_id = d.company_id AND author.user_id = d.created_by
     LEFT JOIN memberships hider ON hider.company_id = d.company_id AND hider.user_id = d.hidden_by
    WHERE d.company_id = $1 AND (d.kind = ANY($2::text[]) OR (d.kind = 'reversal' AND target.kind = ANY($2::text[])))`;
@@ -196,6 +218,8 @@ function toOperation(row: OperationRow): CashOperation {
     truck: row.truck_id === null ? null : { id: idOf(row.truck_id), plate: row.plate! },
     trip: row.trip_id === null ? null : { id: idOf(row.trip_id), number: row.trip_number! },
     loadId: row.load_id,
+    paymentId: row.payment_id,
+    client: row.client_id === null ? null : { id: idOf(row.client_id), name: row.client_name! },
     createdBy: row.created_by_name,
     createdAt: row.created_at.toISOString(),
     hiddenAt: row.hidden_at?.toISOString() ?? null,
@@ -210,7 +234,7 @@ type Queryable = pg.Pool | pg.PoolClient;
 /** The documents of the cash desk among those named, in the order of writing. */
 async function operationsById(db: Queryable, companyId: string, ids: readonly string[]): Promise<CashOperation[]> {
   if (ids.length === 0) return [];
-  const result = await db.query<OperationRow>(`${OPERATIONS_SQL} AND d.id = ANY($3::uuid[]) ORDER BY d.seq`, [companyId, [...CASH_KINDS], [...ids]]);
+  const result = await db.query<OperationRow>(`${OPERATIONS_SQL} AND d.id = ANY($3::uuid[]) ORDER BY d.seq`, [companyId, [...CASH_LISTED_KINDS], [...ids]]);
   return result.rows.map(toOperation);
 }
 
@@ -394,7 +418,7 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     const beforeDay = before?.slice(0, 10);
     if ([from, to, beforeDay].some((day) => day !== undefined && !isDay(day)) || limit > PAGE_MAX) return reply.code(400).send({ error: "bad_request" });
 
-    const params: unknown[] = [request.auth!.company.id, [...CASH_KINDS]];
+    const params: unknown[] = [request.auth!.company.id, [...CASH_LISTED_KINDS]];
     const bind = (value: unknown): string => `$${params.push(value)}`;
     let where = "";
     // Cancelled and corrected documents, and the reversals that cancelled them, only when asked for.
@@ -545,7 +569,11 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
       if (!found || found.kind === "reversal") throw notFound();
       // An expense of a trip is cancelled only while the trip is open: it changes the figures of the trip.
       if (found.trip !== null && found.hiddenAt === null) await requireOpenTrip(client, companyId, found.trip.id);
-      await reverseDocument(client, { ...acting(request), documentId: id });
+      // A payment of a client is cancelled as its own route cancels it: the loads it had closed are freed for the
+      // other payments of the client. (An earlier version of a corrected payment is no payment's document any more:
+      // the journal says that it is hidden already.)
+      if (found.paymentId !== null) await cancelPayment(client, acting(request), found.paymentId);
+      else await reverseDocument(client, { ...acting(request), documentId: id });
       return operationOf(client, companyId, id);
     });
     if (reply.sent) return reply;

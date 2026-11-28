@@ -41,6 +41,15 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  * operation as it is, or the old document is of a closed period, however long the chain of corrections; a
  * correction that moves the operation to another day of an open period is valued at that day.
  *
+ *   correctionDays(client, { companyId, documentId, docDate, at, timeZone }) -> { docDate, valueDate, fromClosedPeriod }
+ *     The two days `replaceDocument` would give the corrected document, by the rule below, without writing anything:
+ *     for a form that has something to do before its correction is written (a payment revalues the debt of its client
+ *     on the day whose rates will value the new document).
+ *
+ *   lockPeriod(client, companyId) -> the day through which the periods are closed, or null
+ *     For a form with a rule of its own about a closed period (a load of a closed period keeps its day). The row of
+ *     the settings is held FOR SHARE until the transaction ends, as every write of the journal holds it.
+ *
  *   getDocument, documentVersions: reading a document, and the chain of its versions.
  *   accountTotals, cashBalances: the sums every balance is: by account, dimensions and period, per currency.
  *   accountTotalsBy: the same sums split by one dimension (every driver's wallet, every client's debt) in one query.
@@ -644,7 +653,7 @@ async function guarded<Result>(work: () => Promise<Result>): Promise<Result> {
  * SHARE until the transaction ends, as the trigger of `documents` locks it: a period that is being closed by another
  * transaction is waited for, and one cannot be closed under a document on its way in.
  */
-async function lockPeriod(client: pg.PoolClient, companyId: Id): Promise<string | null> {
+export async function lockPeriod(client: pg.PoolClient, companyId: Id): Promise<string | null> {
   const settings = await client.query<{ closed_through: string | null }>(
     "SELECT to_char(closed_through, 'YYYY-MM-DD') AS closed_through FROM company_settings WHERE company_id = $1 FOR SHARE",
     [companyId],
@@ -905,6 +914,41 @@ export type ReplaceInput = Acting & {
 };
 export type ReplaceResult = ReverseResult & PostResult;
 
+/** The days of a corrected document: see `correctionDays`. */
+export type CorrectionDays = {
+  /** The day the corrected document is dated: the day asked for, or today when the document corrected is of a closed period. */
+  docDate: string;
+  /** The day whose reference rates value it. */
+  valueDate: string;
+  /** The document corrected is of a closed period: its correction lands on today, whatever day is asked for. */
+  fromClosedPeriod: boolean;
+};
+
+/**
+ * The day of the rates of a correction. It keeps that of the document it corrects while the operation stays on its
+ * day, and always when that day is in a closed period (the new document is then dated today, and what the correction
+ * left as it was must be worth what it was). Moved to another day of an open period, the operation is valued at that
+ * day. So a chain of corrections, however long, is valued at the day the operation happened.
+ */
+function daysOfCorrection(original: { docDate: string; valueDate: string }, docDate: string, closedThrough: string | null, today: string): CorrectionDays & { moved: boolean } {
+  const fromClosedPeriod = isClosed(original.docDate, closedThrough);
+  const moved = docDate !== original.docDate;
+  return { docDate: fromClosedPeriod ? today : docDate, valueDate: fromClosedPeriod || !moved ? original.valueDate : docDate, fromClosedPeriod, moved };
+}
+
+/**
+ * The days `replaceDocument` would give a correction of `documentId` asked for the day `docDate`: see the top of this
+ * file. Reads, and holds the period as every write of the journal does (FOR SHARE), so the answer is the one the
+ * correction that follows in the same transaction goes by. `not_found` when the company has no such document.
+ */
+export async function correctionDays(client: pg.PoolClient, input: Acting & { documentId: string; docDate: string }): Promise<CorrectionDays> {
+  const closedThrough = await lockPeriod(client, input.companyId);
+  const original = await getDocument(client, input.companyId, input.documentId);
+  if (original === null) throw new JournalError("not_found", `no document ${input.documentId} in company ${input.companyId}`);
+  const { docDate, valueDate, fromClosedPeriod } = daysOfCorrection(original, input.docDate, closedThrough, businessDay(input.at, input.timeZone));
+  return { docDate, valueDate, fromClosedPeriod };
+}
+
 /** Corrects a document: see the top of this file. */
 export async function replaceDocument(client: pg.PoolClient, input: ReplaceInput): Promise<ReplaceResult> {
   const closedThrough = await lockPeriod(client, input.companyId);
@@ -912,13 +956,9 @@ export async function replaceDocument(client: pg.PoolClient, input: ReplaceInput
   const asked = ask({ ...input.document, valueDate: undefined }, input.document.kind ?? original.kind);
   if (asked.id === original.id) throw new JournalError("id_conflict", "a document is not replaced by itself");
   const today = businessDay(input.at, input.timeZone);
-  const fromClosedPeriod = isClosed(original.docDate, closedThrough);
-  // The day of the rates. The correction keeps that of the document it corrects while the operation stays on its
-  // day, and always when that day is in a closed period (the new document is then dated today, and what the
-  // correction left as it was must be worth what it was). Moved to another day of an open period, the operation is
-  // valued at that day. So a chain of corrections, however long, is valued at the day the operation happened.
-  const moved = asked.docDate !== original.docDate;
-  asked.valueDate = fromClosedPeriod || !moved ? original.valueDate : asked.docDate;
+  // The day of the rates: the rule of `daysOfCorrection`.
+  const { fromClosedPeriod, moved, valueDate } = daysOfCorrection(original, asked.docDate, closedThrough, today);
+  asked.valueDate = valueDate;
 
   if (original.hiddenAt !== null) {
     // Asked a second time (the answer to the first was lost): what the first time wrote is the answer. The period

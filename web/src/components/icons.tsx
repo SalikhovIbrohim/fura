@@ -16,6 +16,8 @@ const ICONS = {
   cash: "M4 7h16a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1zM12 9.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8zM6.5 10.5v3M17.5 10.5v3",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   history: "M4 12a8 8 0 1 0 2.6-5.9M4 5v4h4M12 8v4.5l3 1.8",
+  // A receipt with two lines: what is owed.
+  debts: "M6 3h12v18l-3-2-3 2-3-2-3 2V3zM9.5 8.5h5M9.5 12.5h5",
   // A truck: the cab, the box and two wheels.
   truck: "M2.5 6.5h11v9.5h-11zM13.5 10h4l3 3.2V16h-7zM6.5 19a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6zM17 19a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z",
 } as const;

@@ -17,6 +17,7 @@ import {
   trucksApi,
   type Currency,
   type Load,
+  type PaymentStatus,
   type Trip,
   type TripDetail,
   type TripExpense,
@@ -191,8 +192,8 @@ const failed = (...lists: unknown[]): TextKey | null => (lists.find((list) => ty
 type TripFormProps = {
   /** The trip being changed; none for a new one. */
   editing?: Trip;
-  /** What a new trip would be numbered. */
-  nextNumber?: number;
+  /** What a new trip would be numbered; null when the numbers have run up to the largest a trip may have. */
+  nextNumber?: number | null;
   onDone: (trip: Trip) => void;
 };
 
@@ -238,6 +239,8 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
       if (km === false) return "trips.badOdometer";
       const tripNumber = parseTripNumber(number);
       if (tripNumber === false) return "trips.badNumber";
+      // A number, but above the largest a trip may have: the limit is what the person is told.
+      if (tripNumber === "limit") return "trips.numberLimit";
       const input: Required<TripInput> = { truckId: Number(truckId), driverId: Number(driverId), number: tripNumber, salaryMinor: String(cents), odometerStartKm: km };
       if (!editing) return createTrip(input).then(onDone);
       // Only what was changed is sent: a trip on the road is not asked to change its truck to the one it has.
@@ -275,6 +278,7 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
       <Label>
         {t("trips.field.number")}
         <Input name="number" type="text" inputMode="numeric" autoComplete="off" maxLength={9} required value={number} onChange={(event) => setNumber(event.target.value)} />
+        {!editing && nextNumber === null && <span className="text-sm font-normal text-muted-foreground">{t("trips.numbersUsedUp")}</span>}
       </Label>
     </FormFrame>
   );
@@ -465,7 +469,9 @@ function TotalsCard({ totals }: { totals: TripTotals }) {
   );
 }
 
-/** A load in the list of its trip: the route, the client and the day; the amount, and in dollars; whether it is paid. */
+const PAID_BADGE: Record<PaymentStatus, "default" | "secondary" | "outline"> = { unpaid: "outline", partial: "default", paid: "secondary" };
+
+/** A load in the list of its trip: the route, the client and the day; the amount, and in dollars; how far it is paid, and by how much. */
 function LoadRow({ load, exponent, onMenu }: { load: Load; exponent: number; onMenu?: () => void }) {
   const t = useT();
   const lang = useLang();
@@ -492,9 +498,16 @@ function LoadRow({ load, exponent, onMenu }: { load: Load; exponent: number; onM
             </span>
           )}
         </span>
-        <Badge variant="outline" data-paid={load.paymentStatus}>
-          {t(`trips.paid.${load.paymentStatus}`)}
-        </Badge>
+        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <Badge variant={PAID_BADGE[load.paymentStatus]} data-paid={load.paymentStatus}>
+            {t(`trips.paid.${load.paymentStatus}`)}
+          </Badge>
+          {load.paymentStatus !== "unpaid" && (
+            <span className="text-[13px] text-muted-foreground tabular-nums [overflow-wrap:anywhere]" data-paid-amount={load.paidMinor}>
+              {t("trips.paid.amount", { amount: `${formatAmount(load.paidMinor, exponent)}\u{A0}${load.currency}` })}
+            </span>
+          )}
+        </span>
       </span>
       {onMenu ? (
         <Button type="button" variant="ghost" size="icon" className="flex-none" aria-label={t("trips.load.actionsOf", { name: title })} onClick={onMenu}>

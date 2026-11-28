@@ -102,6 +102,8 @@ export type Rates = { day: string; stale: boolean; lastFetchedAt: string | null;
 /** The kinds of documents the cash desk writes; a "reversal" is the document that cancelled one of them. */
 export const CASH_KINDS = ["opening_balance", "owner_contribution", "owner_withdrawal", "cash_expense"] as const;
 export type CashKind = (typeof CASH_KINDS)[number];
+/** What the list of the desk shows: its own operations, and the payments of clients, which bring money into it. */
+export type CashListedKind = CashKind | "client_payment";
 
 /**
  * The cash desk in one currency. Amounts are decimal strings of minor units (tiyin, kopecks, cents), never numbers:
@@ -120,11 +122,13 @@ type CategoryName = { id: number; nameRu: string; nameUz: string };
  * in, minus for money out (a reversal carries the opposite of what it cancels). `expenseId` is there on the current
  * document of an expense (the one that can be corrected); `hiddenAt` on a cancelled or corrected document,
  * `replacedBy` on a corrected one, `reverses` on a reversal. `createdBy` and `hiddenBy` are names; null is the system.
+ * A payment of a client names the client; `paymentId` is the payment whose current document this is, and the amount
+ * is what came into the desk, in the currency it came in.
  */
 export type CashOperation = {
   id: string;
   seq: string;
-  kind: CashKind | "reversal";
+  kind: CashListedKind | "reversal";
   docDate: string;
   currency: string;
   amountMinor: string;
@@ -137,12 +141,14 @@ export type CashOperation = {
   trip: { id: number; number: number } | null;
   /** The load a dispatcher's commission belongs to. */
   loadId: string | null;
+  paymentId: string | null;
+  client: { id: number; name: string } | null;
   createdBy: string | null;
   createdAt: string;
   hiddenAt: string | null;
   hiddenBy: string | null;
   replacedBy: string | null;
-  reverses: { id: string; kind: CashKind } | null;
+  reverses: { id: string; kind: CashListedKind } | null;
 };
 
 /** A page of operations, newest first; `nextBefore` asks for the page after it, null when there is none. */
@@ -183,14 +189,18 @@ export type Trip = {
   totals: TripTotals;
 };
 
-/** A page of trips, newest first; `nextBefore` asks for the page after it; `nextNumber` is what a new trip would be numbered. */
-export type Trips = { trips: Trip[]; nextBefore: string | null; nextNumber: number };
+/**
+ * A page of trips, newest first; `nextBefore` asks for the page after it; `nextNumber` is what a new trip would be
+ * numbered, null when the numbers have run up to the largest a trip may have (the person then picks a free one).
+ */
+export type Trips = { trips: Trip[]; nextBefore: string | null; nextNumber: number | null };
 
 type CityName = { id: number; nameRu: string; nameUz: string };
 
 /**
  * A load: one haul for one client inside a trip. `documentId` is its current accrual, `usdMinor` what it is worth in
- * US cents at the reference rate of its day. `paymentStatus` is "unpaid" until payments come.
+ * US cents at the reference rate of its day. `paidMinor` is what the payments of the client have closed of it, in its
+ * currency; `paymentStatus` says the same in a word.
  */
 export type Load = {
   id: string;
@@ -203,9 +213,13 @@ export type Load = {
   currency: string;
   amountMinor: string;
   usdMinor: string;
-  paymentStatus: "unpaid";
+  paidMinor: string;
+  paymentStatus: PaymentStatus;
   hiddenAt: string | null;
 };
+
+export const PAYMENT_STATUSES = ["unpaid", "partial", "paid"] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 /** An expense of a trip that stands: from the cash desk, or (later) from the driver's wallet. */
 export type TripExpense = {
@@ -226,6 +240,87 @@ export type TripDetail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; t
 export type TripInput = { truckId: number; driverId: number; number?: number; salaryMinor?: string; odometerStartKm?: number | null };
 /** What the form of a load sends. `documentId` is the id of the accrual the request writes: a new one for every correction. */
 export type LoadInput = { documentId: string; clientId: number; fromCityId: number; toCityId: number; loadDate: string; currency: string; amountMinor: string };
+
+/**
+ * A payment of a client. What came into the cash desk (`received...`) and how much of the debt it closed, in which
+ * currency (`settled...`: the same, unless the debt is in another currency). `usdMinor` is what came in US cents,
+ * `fxUsdMinor` the exchange difference of a payment in another currency (a loss above zero). `allocations` say which
+ * loads it closed, `unallocatedMinor` what of it closed none yet: a prepayment. `hiddenAt` is filled on a cancelled one.
+ */
+export type Payment = {
+  id: string;
+  documentId: string;
+  docDate: string;
+  client: { id: number; name: string };
+  incomeType: CityName;
+  receivedCurrency: string;
+  receivedAmountMinor: string;
+  settledCurrency: string;
+  settledAmountMinor: string;
+  usdMinor: string;
+  fxUsdMinor: string;
+  allocatedMinor: string;
+  unallocatedMinor: string;
+  allocations: Array<{ loadId: string; amountMinor: string }>;
+  hiddenAt: string | null;
+};
+
+/**
+ * A load on the pages of debts: of a trip (with its number and route), or a debt of the day the books began (kind
+ * "opening": no trip, no route). `remainderMinor` is what is left unpaid, `days` how long the client has owed it.
+ */
+export type DebtLoad = {
+  id: string;
+  kind: "trip" | "opening";
+  trip: { id: number; number: number } | null;
+  fromCity: CityName | null;
+  toCity: CityName | null;
+  loadDate: string;
+  currency: string;
+  amountMinor: string;
+  paidMinor: string;
+  remainderMinor: string;
+  days: number;
+  overdue: boolean;
+};
+
+/**
+ * What a client owes in one currency: `balanceMinor` above zero is a debt, below zero money paid ahead; `usdMinor` is
+ * what the journal carries it at in US cents; `unallocatedMinor` is what of the payments closed no load yet.
+ */
+export type DebtFigures = { currency: string; accruedMinor: string; paidMinor: string; balanceMinor: string; usdMinor: string; unallocatedMinor: string };
+
+/** A line of the list of debts: a client and a currency. */
+export type Debt = DebtFigures & { client: { id: number; name: string }; unpaidLoads: number; oldestUnpaidDate: string | null; oldestDays: number | null; overdue: boolean };
+
+/** What the pages of debts need besides the figures: the server's "today", the day the periods are closed through, the days a client has to pay. */
+type DebtSettings = { today: string; closedThrough: string | null; dueDays: number };
+
+export type Debts = DebtSettings & {
+  debts: Debt[];
+  totals: { owedUsdMinor: string; prepaidUsdMinor: string; usdMinor: string; currencies: Array<{ currency: string; balanceMinor: string; usdMinor: string }> };
+};
+
+/** The page of a client: by currency, the loads that are not paid in full and the payments that stand. */
+export type ClientDebt = DebtSettings & {
+  client: { id: number; name: string; isActive: boolean };
+  currencies: Array<DebtFigures & { loads: DebtLoad[]; payments: Payment[] }>;
+};
+
+/** A payment with the loads it may be allocated to by hand; `allocatedMinor` of a load is what this payment holds of it. */
+export type PaymentPage = DebtSettings & { payment: Payment; loads: Array<DebtLoad & { allocatedMinor: string }> };
+
+/** What the form of a payment sends. `documentId` is the id of the document the request writes: a new one for every correction. */
+export type PaymentInput = {
+  documentId: string;
+  clientId: number;
+  incomeTypeId: number;
+  docDate: string;
+  receivedCurrency: string;
+  receivedAmountMinor: string;
+  settledCurrency?: string;
+  settledAmountMinor?: string;
+};
 
 /** What the Telegram Login Widget hands to the page; sent to the server as it is, the server checks `hash`. */
 export type TelegramWidgetUser = {
@@ -294,6 +389,10 @@ const ERROR_TEXT = {
   client_fixed: "error.client_fixed",
   load_cancelled: "error.load_cancelled",
   load_in_use: "error.load_in_use",
+  number_limit: "error.number_limit",
+  load_mismatch: "error.load_mismatch",
+  allocation_exceeds_load: "error.allocation_exceeds_load",
+  allocation_exceeds_payment: "error.allocation_exceeds_payment",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -453,3 +552,22 @@ export const startTrip = (id: number, input: { startedOn?: string; odometerStart
 export const addLoad = (tripId: number, input: LoadInput & { id: string }) => request<{ load: Load }>("POST", `/api/trips/${tripId}/loads`, input).then((answer) => answer.load);
 export const changeLoad = (id: string, input: LoadInput) => request<{ load: Load }>("PUT", `/api/loads/${id}`, input).then((answer) => answer.load);
 export const cancelLoad = (id: string) => request<{ load: Load }>("POST", `/api/loads/${id}/cancel`).then((answer) => answer.load);
+
+/** Who owes how much and for how long: of one currency, or the overdue alone, when asked. */
+export const fetchDebts = (options: { currency?: string; overdue?: boolean } = {}) => {
+  const query = new URLSearchParams();
+  if (options.currency) query.set("currency", options.currency);
+  if (options.overdue) query.set("overdue", "1");
+  const text = query.toString();
+  return request<Debts>("GET", text === "" ? "/api/clients/debts" : `/api/clients/debts?${text}`);
+};
+export const fetchClientDebt = (clientId: number) => request<ClientDebt>("GET", `/api/clients/${clientId}/debt`);
+/** A payment with the loads it may go to; with `paid`, the loads other payments have paid in full as well. */
+export const fetchPayment = (id: string, options: { paid?: boolean } = {}) => request<PaymentPage>("GET", options.paid ? `/api/payments/${id}?paid=1` : `/api/payments/${id}`);
+/** A new payment; `id` is the id of the payment itself, which stays when the payment is corrected. */
+export const addPayment = (input: PaymentInput & { id: string }) => request<{ payment: Payment }>("POST", "/api/payments", input).then((answer) => answer.payment);
+export const changePayment = (id: string, input: PaymentInput) => request<{ payment: Payment }>("PUT", `/api/payments/${id}`, input).then((answer) => answer.payment);
+export const cancelPayment = (id: string) => request<{ payment: Payment }>("POST", `/api/payments/${id}/cancel`).then((answer) => answer.payment);
+/** Puts a payment on exactly these loads; none at all gives it back to the automatic allocation. */
+export const allocatePayment = (id: string, allocations: Array<{ loadId: string; amountMinor: string }>) =>
+  request<{ payment: Payment }>("PUT", `/api/payments/${id}/allocations`, { allocations }).then((answer) => answer.payment);

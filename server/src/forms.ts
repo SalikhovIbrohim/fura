@@ -4,7 +4,7 @@ import { JournalError, journalStatus, UUID_PATTERN } from "./journal.js";
 import { Refusal, badRequest, notFound } from "./reference.js";
 
 /**
- * What the routes of the forms that post to the journal have in common (the cash desk, trips and loads): how a value
+ * What the routes of the forms that post to the journal have in common (the cash desk, trips and loads, payments): how a value
  * of a form looks in a request, and how a refusal becomes an answer. Amounts travel as decimal strings of minor units
  * ("123456" is 1 234.56): a JSON number would have been through floating point. The ids of documents and forms are
  * UUIDs the client makes, so a request sent twice is stored once.
@@ -52,7 +52,7 @@ export async function requireCurrency(client: pg.PoolClient, companyId: string, 
  * all) and in use. Locked, so it is the same when the form is written. The table is named in the code, never taken
  * from a request.
  */
-export async function requireActive(client: pg.PoolClient, table: "trucks" | "drivers" | "clients" | "cities", companyId: string, id: number | string): Promise<void> {
+export async function requireActive(client: pg.PoolClient, table: "trucks" | "drivers" | "clients" | "cities" | "income_types", companyId: string, id: number | string): Promise<void> {
   const found = await client.query<{ is_active: boolean }>(`SELECT is_active FROM ${table} WHERE company_id = $1 AND id = $2 FOR SHARE`, [companyId, id]);
   if (!found.rows[0]) throw notFound();
   if (!found.rows[0].is_active) throw conflict("inactive");
