@@ -358,6 +358,8 @@ const CONSTRAINTS: Record<string, Refusal> = {
   trips_truck_fkey: notFound(),
   trips_driver_fkey: notFound(),
   trips_status_step: conflict("wrong_status"),
+  // The odometer at the start above the one the trip was closed with: not a reading of this trip.
+  trips_odometer_check: badRequest(),
   trips_crew_fixed: conflict("wrong_status"),
   loads_pkey: conflict("id_conflict"),
   loads_company_id_key: conflict("id_conflict"),
@@ -498,7 +500,15 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
       // A confirmed trip is closed for good: its salary is accrued by what it says.
       if (current.status === "confirmed") throw conflict("wrong_status");
       const columns: Record<string, unknown> = {};
-      if (body.number !== undefined) columns.number = body.number;
+      if (body.number !== undefined) {
+        // A number another trip has is refused before anything is written. Two trips that take each other's numbers
+        // at the same moment would otherwise each change its own row and then wait, in the unique set of the numbers,
+        // for the change of the other: a deadlock, which the database ends after a second by failing one of the two.
+        // A number nobody has yet is still for the unique set to decide (`number_taken`, by the table of constraints).
+        const holder = await client.query("SELECT 1 FROM trips WHERE company_id = $1 AND number = $2 AND id <> $3", [companyId, body.number, id]);
+        if (holder.rowCount !== 0) throw conflict("number_taken");
+        columns.number = body.number;
+      }
       if (body.salaryMinor !== undefined) columns.salary_minor = salaryOf(body.salaryMinor);
       if (body.odometerStartKm !== undefined) columns.odometer_start_km = body.odometerStartKm;
       // The crew that is there already is no change, whatever the state of the trip.

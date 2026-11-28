@@ -515,6 +515,56 @@ describe("trips and loads", () => {
       expect((await detailOf(fleet.owner, trip.id)).trip).toMatchObject({ status: "confirmed", salaryMinor: "0", number: trip.number + 5000 });
     });
 
+    it("409 number_taken, and no deadlock: two trips that take each other's numbers at the same moment", async () => {
+      const [one, two] = [await newTrip(), await newTrip()];
+      // The change to the second trip as it stands half way: its row is changed and not committed yet. A request
+      // cannot be held at that point, so a transaction of the test plays it.
+      const other = await pool.connect();
+      try {
+        await other.query("BEGIN");
+        await other.query("UPDATE trips SET number = $2 WHERE id = $1", [two.id, 900_000 + two.number]);
+        // The first trip asks for the number of the second.
+        const asked = patchTrip(fleet.owner, one.id, { number: two.number });
+        let answered = false;
+        void asked.then(() => (answered = true));
+        // Until it is answered, or stands in the database waiting for the row of the second trip.
+        for (let attempt = 0; attempt < 200 && !answered; attempt++) {
+          const waiting = await app.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'UPDATE trips SET number%'");
+          if (waiting.length > 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        // And the second trip asks for the number of the first: it has it, so this is refused. Were the first
+        // request waiting here, the two would wait for each other, and the database would fail one of them.
+        await expect(other.query("UPDATE trips SET number = $2 WHERE id = $1", [two.id, one.number])).rejects.toMatchObject({ code: "23505", constraint: "trips_number_key" });
+        await other.query("ROLLBACK");
+
+        await refused(await asked, 409, "number_taken");
+      } finally {
+        await other.query("ROLLBACK").catch(() => {});
+        other.release();
+      }
+      expect((await detailOf(fleet.owner, one.id)).trip.number).toBe(one.number);
+      expect((await detailOf(fleet.owner, two.id)).trip.number).toBe(two.number);
+
+      // The same through the routes alone, both at once, a few times over: each is told the number is taken.
+      for (let round = 0; round < 5; round++) {
+        const answers = await Promise.all([patchTrip(fleet.owner, one.id, { number: two.number }), patchTrip(fleet.admin, two.id, { number: one.number })]);
+        for (const answer of answers) await refused(answer, 409, "number_taken");
+      }
+    });
+
+    it("400 bad_request: an odometer at the start above the one the driver closed the trip with", async () => {
+      const trip = (await ok<{ trip: Trip }>(await startTrip(fleet.owner, (await newTrip()).id, { odometerStartKm: 250_000 }))).trip;
+      // The driver closes the trip with the odometer at its end, as ticket 11 will.
+      await app.query("UPDATE trips SET status = 'closed_by_driver', closed_at = now(), odometer_end_km = 251_800 WHERE id = $1", [trip.id]);
+
+      await refused(await patchTrip(fleet.admin, trip.id, { odometerStartKm: 251_801 }), 400, "bad_request");
+      await refused(await patchTrip(fleet.admin, trip.id, { salaryMinor: "1", odometerStartKm: 9_999_999 }), 400, "bad_request");
+      expect((await detailOf(fleet.owner, trip.id)).trip).toMatchObject({ odometerStartKm: 250_000, odometerEndKm: 251_800, salaryMinor: trip.salaryMinor });
+      // Up to the end it may be corrected.
+      expect((await ok<{ trip: Trip }>(await patchTrip(fleet.admin, trip.id, { odometerStartKm: 251_800 }))).trip.odometerStartKm).toBe(251_800);
+    });
+
     it("needs a truck and a driver that are there and in use; 400 for a body that is not the form", async () => {
       const trip = await newTrip();
       const [spare, retired] = [await newTruck(fleet.id), await newDriver(fleet.id, "Ушёл")];

@@ -291,7 +291,7 @@ function OperationRow({ operation, title, exponent, onMenu }: { operation: CashO
   const struck = hidden && "line-through decoration-1";
   return (
     <li className="flex items-center gap-2 py-3 pr-2 pl-4" data-operation={operation.id} data-hidden={hidden || undefined}>
-      <span className={cn("grid min-w-0 flex-1 gap-1", (hidden || reversal) && "text-muted-foreground")}>
+      <span className={cn("grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-1", (hidden || reversal) && "text-muted-foreground")}>
         {/* A long name takes the line to itself, and the amount goes under it. */}
         <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
           <span className={cn("min-w-0 font-semibold [overflow-wrap:break-word]", struck)}>{title}</span>

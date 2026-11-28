@@ -472,7 +472,8 @@ function LoadRow({ load, exponent, onMenu }: { load: Load; exponent: number; onM
   const title = routeText(load, lang);
   return (
     <li className="flex items-center gap-2 py-3 pr-2 pl-4" data-load={load.id}>
-      <span className="grid min-w-0 flex-1 gap-1">
+      {/* One column no wider than the row: a city named in one long word breaks, and the amount stays in sight. */}
+      <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-1">
         <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
           <span className="min-w-0 font-semibold [overflow-wrap:break-word]">{title}</span>
           <span className="ml-auto text-right font-semibold tabular-nums [overflow-wrap:anywhere]">
@@ -511,7 +512,7 @@ function ExpenseRow({ expense, exponent, load }: { expense: TripExpense; exponen
   const t = useT();
   const lang = useLang();
   return (
-    <li className="grid gap-1 px-4 py-3" data-expense={expense.id}>
+    <li className="grid grid-cols-[minmax(0,1fr)] gap-1 px-4 py-3" data-expense={expense.id}>
       <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
         <span className="min-w-0 font-semibold [overflow-wrap:break-word]">{categoryName(expense.category, lang)}</span>
         <span className="ml-auto text-right font-semibold tabular-nums [overflow-wrap:anywhere]">
