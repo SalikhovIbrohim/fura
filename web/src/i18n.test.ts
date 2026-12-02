@@ -236,7 +236,7 @@ describe("guessLang", () => {
 describe("the words of advances and the wallet", () => {
   const keys = (Object.keys(DICTIONARY.ru) as TextKey[]).filter((key) => /^(wallet|drivers|advance|return)\./.test(key) || key === "section.wallet");
   const others: TextKey[] = ["cash.kind.advance_issue", "cash.kind.wallet_return", "cash.tabs", "cash.tab.desk", "cash.tab.drivers", "cash.menu.advanceHint", "trips.advance"];
-  const errorCodes = ["confirmed", "not_confirmed", "advance_cancelled", "trip_mismatch", "no_driver_card"];
+  const errorCodes = ["confirmed", "not_confirmed", "advance_cancelled", "advance_changed", "trip_mismatch", "no_driver_card"];
 
   it("are there in both languages, each a text of its own", () => {
     expect(keys.length).toBeGreaterThanOrEqual(90);

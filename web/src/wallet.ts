@@ -1,4 +1,4 @@
-import type { Advance, AdvanceInput, Currency, Trip, Wallet } from "./api";
+import { isApiError, type Advance, type AdvanceInput, type Currency, type MyAdvance, type Trip, type Wallet } from "./api";
 import { formatAmount } from "./cash";
 import type { TextKey } from "./i18n";
 import { isNegative, isZero } from "./payments";
@@ -6,7 +6,8 @@ import { OPEN_TRIP_STATUSES } from "./trips";
 
 /**
  * What the screens of the wallets work out, kept apart from the screens so it can be tested: what a movement is
- * called, which trips an advance may name, what a correction changes, and how money reads with its sign.
+ * called, which trips an advance may name, what a correction changes, how money reads with its sign, and what a
+ * refused confirmation means for the card it was pressed on.
  */
 
 /** The kinds of documents that move a wallet which the app has a name for. */
@@ -75,3 +76,20 @@ export function returnCurrency(wallet: Pick<Wallet, "balances">, currencies: rea
 
 /** Whether a wallet holds nothing and awaits nothing: there is nothing to show of it but the word. */
 export const isEmptyWallet = (wallet: Pick<Wallet, "balances" | "pending">): boolean => wallet.balances.length === 0 && wallet.pending.length === 0;
+
+/**
+ * What the card of an advance that waits for the driver is known by: the advance and the issue it shows. An advance
+ * that was corrected is another card: it starts again at its first step, with the amount it says now, so nobody
+ * answers "yes" to a question that was asked about another amount.
+ */
+export const pendingCardKey = (advance: Pick<MyAdvance, "id" | "issueDocumentId">): string => `${advance.id}:${advance.issueDocumentId}`;
+
+/**
+ * What a refusal of the driver's confirmation means for the card: "gone" (the issue was cancelled, or the advance is
+ * not his any more: there is nothing to confirm), "changed" (it was corrected while the card was on the screen: the
+ * wallet is read again and the driver looks at the amount before he confirms), or an "error" to show on the card.
+ */
+export function confirmRefusal(error: unknown): "gone" | "changed" | "error" {
+  if (isApiError(error, "advance_cancelled") || isApiError(error, "not_found")) return "gone";
+  return isApiError(error, "advance_changed") ? "changed" : "error";
+}

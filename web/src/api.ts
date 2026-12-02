@@ -417,9 +417,14 @@ export type DriverWalletPage = {
   nextBefore: string | null;
 };
 
-/** An advance as its driver sees it: `issuedOn` is the day of the issue, `issuedBy` the name of who handed it out. */
+/**
+ * An advance as its driver sees it: `issuedOn` is the day of the issue, `issuedBy` the name of who handed it out.
+ * `issueDocumentId` is its current document of issue: the confirmation sends it back, so the driver confirms the
+ * amount he was shown and not what a correction has made of the advance since.
+ */
 export type MyAdvance = {
   id: string;
+  issueDocumentId: string;
   currency: string;
   amountMinor: string;
   status: AdvanceStatus;
@@ -510,6 +515,7 @@ const ERROR_TEXT = {
   confirmed: "error.confirmed",
   not_confirmed: "error.not_confirmed",
   advance_cancelled: "error.advance_cancelled",
+  advance_changed: "error.advance_changed",
   trip_mismatch: "error.trip_mismatch",
   no_driver_card: "error.no_driver_card",
   network: "error.network",
@@ -711,5 +717,9 @@ export const recordWalletReturn = (driverId: number, input: { documentId: string
 /** The driver's own: who he is, his wallet, and the confirmation that he received an advance. */
 export const fetchMyDriver = () => request<MyDriver>("GET", "/api/me/driver");
 export const fetchMyWallet = (options: { before?: string | null } = {}) => request<MyWallet>("GET", options.before ? `/api/me/wallet?before=${encodeURIComponent(options.before)}` : "/api/me/wallet");
-/** `documentId` is made once for the advance on the screen: pressed twice, confirmed once. */
-export const confirmMyAdvance = (id: string, documentId: string) => request<{ advance: MyAdvance }>("POST", `/api/me/advances/${id}/confirm`, { documentId }).then((answer) => answer.advance);
+/**
+ * `documentId` is made once for the advance on the screen: pressed twice, confirmed once. `issueDocumentId` is the
+ * issue the card shows: an advance corrected since is refused with `advance_changed` and read again.
+ */
+export const confirmMyAdvance = (id: string, documentId: string, issueDocumentId: string) =>
+  request<{ advance: MyAdvance }>("POST", `/api/me/advances/${id}/confirm`, { documentId, issueDocumentId }).then((answer) => answer.advance);

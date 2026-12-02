@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { confirmMyAdvance, errorTextKey, fetchCurrencies, fetchMyDriver, fetchMyWallet, isApiError, type Currency, type MyAdvance, type MyDriver, type Wallet as WalletFigures, type WalletMovement } from "@/api";
+import { confirmMyAdvance, errorTextKey, fetchCurrencies, fetchMyDriver, fetchMyWallet, type Currency, type MyAdvance, type MyDriver, type Wallet as WalletFigures, type WalletMovement } from "@/api";
 import { formatAmount, newId } from "@/cash";
 import { Icon } from "@/components/icons";
 import { alertVariants } from "@/components/ui/alert";
@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { isNegative } from "@/payments";
 import { dayText } from "@/rates";
 import { useSession } from "@/session";
-import { money, movementKey, signedMoney } from "@/wallet";
+import { confirmRefusal, money, movementKey, pendingCardKey, signedMoney } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
 
@@ -68,7 +68,7 @@ export function Wallet() {
             <ul className="grid gap-3.5" aria-label={t("wallet.pendingList")}>
               {page.advances.map((advance) => (
                 <PendingAdvance
-                  key={advance.id}
+                  key={pendingCardKey(advance)}
                   advance={advance}
                   exponent={exponentOf(known, advance.currency)}
                   onConfirmed={() => {
@@ -77,6 +77,10 @@ export function Wallet() {
                   }}
                   onGone={() => {
                     toast(t("wallet.gone"), "warn");
+                    wallet.refresh();
+                  }}
+                  onChanged={() => {
+                    toast(t("wallet.changed"), "warn");
                     wallet.refresh();
                   }}
                 />
@@ -152,14 +156,17 @@ type PendingProps = {
   onConfirmed: () => void;
   /** The advance turned out to be cancelled meanwhile: there is nothing to confirm any more. */
   onGone: () => void;
+  /** The advance turned out to be corrected meanwhile: the card is read again before anything is confirmed. */
+  onChanged: () => void;
 };
 
 /**
  * Money that was handed to the driver and waits for his word: how much, from whom and when, and one large button.
  * The button does not confirm yet: it asks, with the amount once more, and "yes" confirms. The id of the confirmation
- * is made once for the card, so a second press or a retry over a bad connection confirms once.
+ * is made once for the card, so a second press or a retry over a bad connection confirms once. The confirmation names
+ * the issue the card shows: the server confirms that amount or nothing.
  */
-function PendingAdvance({ advance, exponent, onConfirmed, onGone }: PendingProps) {
+function PendingAdvance({ advance, exponent, onConfirmed, onGone, onChanged }: PendingProps) {
   const t = useT();
   const { lost, refused } = useSession();
   const [documentId] = useState(newId);
@@ -173,13 +180,15 @@ function PendingAdvance({ advance, exponent, onConfirmed, onGone }: PendingProps
     setBusy(true);
     setError(null);
     try {
-      await confirmMyAdvance(advance.id, documentId);
+      await confirmMyAdvance(advance.id, documentId, advance.issueDocumentId);
       onConfirmed();
     } catch (caught) {
       if (lost(caught)) return;
       await refused(caught);
-      // The owner cancelled the issue while the card was on the screen.
-      if (isApiError(caught, "advance_cancelled") || isApiError(caught, "not_found")) onGone();
+      // The owner cancelled the issue, or corrected it, while the card was on the screen.
+      const meaning = confirmRefusal(caught);
+      if (meaning === "gone") onGone();
+      else if (meaning === "changed") onChanged();
       else setError(errorTextKey(caught));
     } finally {
       setBusy(false);

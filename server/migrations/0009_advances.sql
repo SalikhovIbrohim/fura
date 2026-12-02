@@ -20,6 +20,9 @@
 --     correction: the old document is replaced by the new one), and not at all once the advance is confirmed;
 --   * an advance is confirmed only while its issue stands, and its issue is reversed only while it is not confirmed;
 --   * a confirmation is taken back by reversing its document, and only so;
+--   * an advance is never deleted (the rules above are kept through its row: without it the issue of a confirmed
+--     advance could be reversed), and what is said once stays said: its id, who issued it and when, and who
+--     confirmed a confirmation that stands and when;
 --   * the documents say what the advance says: the issue debits advance_pending of the driver by the amount, against
 --     the cash desk; the confirmation moves exactly that line to the wallet, with its rate and its US cents, so
 --     advance_pending ends at nothing in the currency and in dollars.
@@ -85,11 +88,21 @@ CREATE INDEX advances_trip_idx ON advances (company_id, trip_id) WHERE trip_id I
 -- issue, and that document is the one the old one was replaced by: the correction of the journal, and nothing else.
 -- A confirmed advance is not corrected at all. It is confirmed only while its issue stands, by a document that
 -- stands, and a confirmation is not swapped for another: it is taken back first.
+--
+-- An advance is never deleted. Everything the database keeps about the money of an advance it keeps through this row
+-- (documents_advance_reversal finds the advance of a document by it): with the row gone, the issue of a confirmed
+-- advance could be reversed, and the wallet would keep money the cash desk has taken back. A cancelled advance stays,
+-- pointing at its hidden issue. Its id, who issued it and when do not change; nor do the moment and the author of a
+-- confirmation that stands (they come and go with the pointer at it, and with nothing else).
 CREATE FUNCTION advances_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   hidden timestamptz;
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'advance %: advances are never deleted, their issue is reversed', OLD.id
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'advances_immutable';
+  END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.confirm_document_id IS NOT NULL THEN
       RAISE EXCEPTION 'advance %: a new advance is issued, not confirmed', NEW.id
@@ -100,6 +113,16 @@ BEGIN
   IF NEW.company_id <> OLD.company_id THEN
     RAISE EXCEPTION 'advance %: an advance does not move to another company', OLD.id
       USING ERRCODE = 'check_violation', CONSTRAINT = 'advances_company_fixed';
+  END IF;
+  IF NEW.id <> OLD.id OR NEW.created_at <> OLD.created_at OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
+    RAISE EXCEPTION 'advance %: its id, who issued it and when do not change', OLD.id
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'advances_origin_fixed';
+  END IF;
+  -- A pointer that comes or goes with the wrong moment is left to advances_confirmed_check.
+  IF OLD.confirm_document_id IS NOT NULL AND NEW.confirm_document_id = OLD.confirm_document_id
+     AND (NEW.confirmed_at IS DISTINCT FROM OLD.confirmed_at OR NEW.confirmed_by IS DISTINCT FROM OLD.confirmed_by) THEN
+    RAISE EXCEPTION 'advance %: who confirmed it and when does not change while the confirmation stands', OLD.id
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'advances_confirmation_fixed';
   END IF;
   IF NEW.issue_document_id <> OLD.issue_document_id THEN
     IF OLD.confirm_document_id IS NOT NULL OR NEW.confirm_document_id IS NOT NULL THEN
@@ -140,8 +163,13 @@ END;
 $$;
 
 CREATE TRIGGER advances_guard
-  BEFORE INSERT OR UPDATE ON advances
+  BEFORE INSERT OR UPDATE OR DELETE ON advances
   FOR EACH ROW EXECUTE FUNCTION advances_guard();
+
+-- Nor all of them at once (the refusal is named advances_immutable, as the one of a single row is).
+CREATE TRIGGER advances_no_truncate
+  BEFORE TRUNCATE ON advances
+  FOR EACH STATEMENT EXECUTE FUNCTION journal_no_truncate();
 
 -- The earlier driver, trip, amount and currency of an advance, every document it has pointed at, and every
 -- confirmation given and taken back.

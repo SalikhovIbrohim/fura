@@ -35,8 +35,8 @@ import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, emptyWallet, movementOf, 
  *
  * WHAT THE OTHER FILES USE
  *
- *   confirmAdvance(client, acting, driverId, advanceId, documentId) -> whether this call wrote the confirmation
- *     The driver's confirmation (driver.ts calls it with the driver of the session).
+ *   confirmAdvance(client, acting, driverId, advanceId, documentId, issueDocumentId) -> whether this call wrote the confirmation
+ *     The driver's confirmation (driver.ts calls it with the driver of the session, and with the issue the driver was shown).
  *   cancelAdvance(client, acting, advanceId, documentId?): cancels an advance that is not confirmed. The cash desk
  *     cancels the issue of an advance through it, and names the document its list showed.
  *   pendingAdvances(db, companyId, driverId): what waits for a driver's confirmation, oldest first.
@@ -245,13 +245,18 @@ export async function cancelAdvance(client: pg.PoolClient, acting: Acting, advan
  * answers the advance as it stands. `not_found` for an advance of another driver or company (one answer for both: a
  * driver learns nothing about what is not his), `advance_cancelled` for one whose issue was reversed, `id_conflict`
  * for an id of a document that is taken (a confirmation that was taken back is not brought back: a new one has a new id).
+ *
+ * `issueDocumentId` is the document of issue the driver was shown: his word is about that amount and no other. An
+ * advance that was corrected since (it points at another document now) is not confirmed: `advance_changed`, and the
+ * driver looks at what it says now before he confirms.
  */
-export async function confirmAdvance(client: pg.PoolClient, acting: Acting, driverId: string, advanceId: string, documentId: string): Promise<boolean> {
+export async function confirmAdvance(client: pg.PoolClient, acting: Acting, driverId: string, advanceId: string, documentId: string, issueDocumentId: string): Promise<boolean> {
   const companyId = String(acting.companyId);
   const stored = await lockAdvance(client, companyId, advanceId, driverId);
   if (!stored) throw notFound();
   if (stored.confirm_document_id !== null) return false;
   if (stored.hidden_at !== null) throw conflict("advance_cancelled");
+  if (stored.issue_document_id !== issueDocumentId) throw conflict("advance_changed");
   if (await documentExists(client, documentId)) throw conflict("id_conflict");
   const issue = (await getDocument(client, companyId, stored.issue_document_id))!;
   const pending = issue.lines.find((line) => line.account === "advance_pending")!;
@@ -279,6 +284,7 @@ export async function confirmAdvance(client: pg.PoolClient, acting: Acting, driv
  * What the database refuses about an advance on its own, should a request get past the checks of the code (two
  * requests at once). The other names of migration 0009 are not here on purpose: a request cannot run into them, so
  * one of them is a fault of the server and is answered as one (advances_new_check, advances_company_fixed,
+ * advances_immutable, advances_origin_fixed, advances_confirmation_fixed,
  * advances_correction_only, advances_confirm_once, advances_confirm_hidden, advances_confirm_pointed,
  * advances_confirm_left, advances_issue_mirror, advances_confirm_mirror, advances_confirmed_check,
  * advances_confirmed_by_check, advances_documents_differ_check, advances_issue_kind_check, advances_confirm_kind_check,

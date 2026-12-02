@@ -159,7 +159,7 @@ describe("advances and the driver's wallet", () => {
       ]);
       // The driver sees it waiting, with who handed it out; his wallet does not have it yet.
       const mine = await kit.myWallet(driver.cookie);
-      expect(mine.advances.find((advance) => advance.id === body.id)).toEqual({ id: body.id, currency: "USD", amountMinor: "70000", status: "pending", issuedOn: TODAY, issuedAt: NOON.toISOString(), issuedBy: "Владелец", confirmedAt: null, tripNumber: null });
+      expect(mine.advances.find((advance) => advance.id === body.id)).toEqual({ id: body.id, issueDocumentId: body.documentId, currency: "USD", amountMinor: "70000", status: "pending", issuedOn: TODAY, issuedAt: NOON.toISOString(), issuedBy: "Владелец", confirmedAt: null, tripNumber: null });
       await kit.ok(await kit.cancelAdvance(company.owner, body.id));
     });
 
@@ -474,7 +474,7 @@ describe("advances and the driver's wallet", () => {
       const answer = await kit.ok<{ advance: MyAdvance }>(await kit.confirm(driver.cookie, body.id, confirmId), 201);
       app.setNow(NOON);
 
-      expect(answer.advance).toEqual({ id: body.id, currency: "USD", amountMinor: "45000", status: "confirmed", issuedOn: TODAY, issuedAt: NOON.toISOString(), issuedBy: "Владелец", confirmedAt: later.toISOString(), tripNumber: null });
+      expect(answer.advance).toEqual({ id: body.id, issueDocumentId: body.documentId, currency: "USD", amountMinor: "45000", status: "confirmed", issuedOn: TODAY, issuedAt: NOON.toISOString(), issuedBy: "Владелец", confirmedAt: later.toISOString(), tripNumber: null });
       expect(await kit.rowOf(body.id)).toMatchObject({ confirm_document_id: confirmId, confirmed: true, confirmed_by: driver.userId });
       expect(await kit.advanceOf(company, body.id)).toMatchObject({ status: "confirmed", confirmedAt: later.toISOString(), confirmedBy: "Гайрат" });
       expect(await kit.totals(company.id, "driver_wallet", driver.id)).toEqual({ USD: ["45000", "45000"] });
@@ -520,13 +520,49 @@ describe("advances and the driver's wallet", () => {
       await kit.checkInvariant(company.id);
     });
 
+    it("is of the issue the driver was shown: an advance corrected behind a card that is still on his screen is not confirmed until he has seen it", async () => {
+      // The owner hands out 500.00, and the driver opens his wallet: the card says 500.00.
+      const body = await kit.issue(company, driver.id, { amountMinor: "50000" });
+      const [card] = (await kit.myWallet(driver.cookie)).advances.filter((advance) => advance.id === body.id);
+      expect(card).toMatchObject({ amountMinor: "50000", issueDocumentId: body.documentId });
+      // The owner corrects it to 5 000.00 while the card is on the screen, and the driver presses "received" on what he sees.
+      const edit = kit.advanceEdit(body, { amountMinor: "500000" });
+      await kit.ok(await kit.putAdvance(company.owner, body.id, edit));
+      const wallet = await kit.totals(company.id, "driver_wallet", driver.id);
+      const confirmId = uuid();
+
+      await kit.refused(await kit.confirm(driver.cookie, body.id, confirmId, card!.issueDocumentId), 409, "advance_changed");
+
+      // Nothing was confirmed: no document, the wallet as it was, the 5 000.00 still waiting for his word.
+      expect(await kit.documentOf(confirmId)).toBeUndefined();
+      expect(await kit.rowOf(body.id)).toMatchObject({ amount_minor: "500000", confirmed: false, confirm_document_id: null });
+      expect(await kit.totals(company.id, "driver_wallet", driver.id)).toEqual(wallet);
+      // An id that is no issue of this advance at all confirms nothing either.
+      await kit.refused(await kit.confirm(driver.cookie, body.id, uuid(), uuid()), 409, "advance_changed");
+      // The screen read again shows what the advance says now, and that is what he confirms.
+      const [fresh] = (await kit.myWallet(driver.cookie)).advances.filter((advance) => advance.id === body.id);
+      expect(fresh).toMatchObject({ amountMinor: "500000", issueDocumentId: edit.documentId });
+      const confirmed = await kit.ok<{ advance: MyAdvance }>(await kit.confirm(driver.cookie, body.id, confirmId, fresh!.issueDocumentId), 201);
+      expect(confirmed.advance).toMatchObject({ status: "confirmed", amountMinor: "500000" });
+      // Once it is confirmed the old card answers what stands, as any repeat does: nothing more is written.
+      await kit.ok(await kit.confirm(driver.cookie, body.id, uuid(), card!.issueDocumentId), 200);
+      expect(await kit.count("documents WHERE company_id = $1 AND kind = 'advance_confirm' AND id = $2", [company.id, confirmId])).toBe(1);
+      await kit.checkInvariant(company.id);
+      // Out of the way of the tests that follow.
+      await kit.ok(await kit.unconfirm(company.admin, body.id));
+      await kit.ok(await kit.cancelAdvance(company.owner, body.id));
+    });
+
     it("needs an id of a document that is free, and is no advance when the id in the path is not one", async () => {
       const body = await kit.issue(company, driver.id, { amountMinor: "2500" });
 
       await kit.refused(await kit.confirm(driver.cookie, body.id, body.documentId), 409, "id_conflict");
       await kit.refused(await postJson(app, `/api/me/advances/${body.id}/confirm`, {}, driver.cookie), 400, "bad_request");
-      await kit.refused(await postJson(app, `/api/me/advances/${body.id}/confirm`, { documentId: NIL }, driver.cookie), 400, "bad_request");
-      await kit.refused(await postJson(app, `/api/me/advances/${body.id}/confirm`, { documentId: uuid(), driverId: driver.id }, driver.cookie), 400, "bad_request");
+      await kit.refused(await postJson(app, `/api/me/advances/${body.id}/confirm`, { documentId: NIL, issueDocumentId: body.documentId }, driver.cookie), 400, "bad_request");
+      await kit.refused(await postJson(app, `/api/me/advances/${body.id}/confirm`, { documentId: uuid(), issueDocumentId: body.documentId, driverId: driver.id }, driver.cookie), 400, "bad_request");
+      // Nor without the issue the driver was shown: a confirmation says what it confirms.
+      await kit.refused(await postJson(app, `/api/me/advances/${body.id}/confirm`, { documentId: uuid() }, driver.cookie), 400, "bad_request");
+      await kit.refused(await postJson(app, `/api/me/advances/${body.id}/confirm`, { documentId: uuid(), issueDocumentId: NIL }, driver.cookie), 400, "bad_request");
       await kit.refused(await kit.confirm(driver.cookie, "not-an-id"), 400, "bad_request");
       await kit.refused(await kit.confirm(driver.cookie, uuid()), 404, "not_found");
       expect((await kit.rowOf(body.id))!.confirmed).toBe(false);
@@ -659,28 +695,35 @@ describe("advances and the driver's wallet", () => {
       await kit.checkInvariant(company.id);
     });
 
-    it("a confirmation and a correction of one advance: either the correction is confirmed, or the confirmation stops it", async () => {
-      for (let round = 0; round < 10; round++) {
+    it("a confirmation and a correction of one advance, twenty times: the driver confirms what he was shown or nothing, never the corrected amount unseen", async () => {
+      const outcomes = new Set<string>();
+      for (let round = 0; round < 20; round++) {
         const body = await kit.issue(company, driver.id, { amountMinor: "20000" });
         const edit = kit.advanceEdit(body, { amountMinor: "21000" });
         const confirmId = uuid();
 
-        const [confirmed, corrected] = await Promise.all([kit.confirm(driver.cookie, body.id, confirmId), kit.putAdvance(company.owner, body.id, edit)]);
+        // The correction starts a moment later in some rounds, so that now one of the two gets there first, now the other.
+        const [confirmed, corrected] = await Promise.all([kit.confirm(driver.cookie, body.id, confirmId, body.documentId), new Promise((resolve) => setTimeout(resolve, round % 4)).then(() => kit.putAdvance(company.owner, body.id, edit))]);
 
-        expect(confirmed.status).toBe(201);
-        const [wallet] = await kit.linesOf(confirmId);
-        if (corrected.status === 200) {
-          // The correction got there first: what was confirmed is the corrected advance.
-          expect(wallet).toMatchObject({ account: "driver_wallet", amount: "21000" });
-          expect((await kit.rowOf(body.id))!).toMatchObject({ amount_minor: "21000", issue_document_id: edit.documentId, confirm_document_id: confirmId });
-        } else {
+        if (confirmed.status === 201) {
+          // The confirmation got there first: it is of the 200.00 the driver was shown, and the correction is stopped.
+          outcomes.add("confirmed");
           await kit.refused(corrected, 409, "confirmed");
+          const [wallet] = await kit.linesOf(confirmId);
           expect(wallet).toMatchObject({ account: "driver_wallet", amount: "20000" });
           expect((await kit.rowOf(body.id))!).toMatchObject({ amount_minor: "20000", issue_document_id: body.documentId, confirm_document_id: confirmId });
           expect(await kit.documentOf(edit.documentId)).toBeUndefined();
+        } else {
+          // The correction got there first: the 210.00 nobody has shown the driver are not confirmed by a press on 200.00.
+          outcomes.add("corrected");
+          await kit.refused(confirmed, 409, "advance_changed");
+          expect(corrected.status).toBe(200);
+          expect((await kit.rowOf(body.id))!).toMatchObject({ amount_minor: "21000", issue_document_id: edit.documentId, confirm_document_id: null, confirmed: false });
+          expect(await kit.documentOf(confirmId)).toBeUndefined();
         }
         await kit.checkInvariant(company.id);
       }
+      expect([...outcomes].every((outcome) => outcome === "confirmed" || outcome === "corrected")).toBe(true);
     });
   });
 

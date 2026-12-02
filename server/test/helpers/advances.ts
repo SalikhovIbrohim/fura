@@ -23,6 +23,7 @@ export type Advance = {
 };
 export type MyAdvance = {
   id: string;
+  issueDocumentId: string;
   currency: string;
   amountMinor: string;
   status: "pending" | "confirmed" | "cancelled";
@@ -125,7 +126,15 @@ export function advancesKit(app: TestApp) {
   const putAdvance = (cookie: string | undefined, id: string, body: object) => putJson(app, `/api/advances/${id}`, body, cookie);
   const cancelAdvance = (cookie: string | undefined, id: string) => postJson(app, `/api/advances/${id}/cancel`, undefined, cookie);
   const unconfirm = (cookie: string | undefined, id: string) => postJson(app, `/api/advances/${id}/unconfirm`, undefined, cookie);
-  const confirm = (cookie: string | undefined, id: string, documentId: string = uuid()) => postJson(app, `/api/me/advances/${id}/confirm`, { documentId }, cookie);
+  /**
+   * The driver's confirmation. He confirms the issue he was shown: `shown` is the document of that issue, and unless
+   * said it is the one the advance points at now (what a screen read this very moment would show; any id for an
+   * advance that is not there).
+   */
+  const confirm = async (cookie: string | undefined, id: string, documentId: string = uuid(), shown?: string) => {
+    const issueDocumentId = shown ?? (await app.query<{ id: string }>("SELECT issue_document_id AS id FROM advances WHERE id::text = $1", [id]))[0]?.id ?? uuid();
+    return postJson(app, `/api/me/advances/${id}/confirm`, { documentId, issueDocumentId }, cookie);
+  };
   /** The body of a correction of an advance: the same fields without the id of the advance, with the id of a new document. */
   const advanceEdit = (body: AdvanceBody, changes: Partial<AdvanceBody> = {}): Omit<AdvanceBody, "id"> => {
     const { driverId, docDate, currency, amountMinor } = body;

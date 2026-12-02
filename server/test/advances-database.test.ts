@@ -330,6 +330,26 @@ describe("the database of advances", () => {
       expect(await confirming({ amount: 600000000 })).toEqual(refusal(CHECK, "advances_confirm_mirror"));
       expect(await confirming({ wallet: driverB })).toEqual(refusal(CHECK, "advances_confirm_mirror"));
       expect(await confirming({ driverId: driverB })).toEqual(refusal(CHECK, "advances_confirm_mirror"));
+      // A confirmation that also does something else, the lines added after the advance was checked in the same
+      // transaction: more money into the wallet out of the cash desk, or lines of accounts an advance has nothing to do with.
+      for (const extra of [
+        ["driver_wallet", "cash"],
+        ["owner_equity", "cash"],
+      ] as const) {
+        const late = await advance(spec);
+        expect(
+          await attempt(pool, async (client) => {
+            const confirm = uuid();
+            await confirmDocument(client, confirm, spec);
+            await client.query(CONFIRM, [late.id, confirm, owner]);
+            await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+            await client.query("SET CONSTRAINTS ALL DEFERRED");
+            await insertLine(client, first, confirm, extra[0], "USD", 100, 1, 100, extra[0] === "driver_wallet" ? { driver_id: driverA } : {});
+            await insertLine(client, first, confirm, extra[1], "USD", -100, 1, -100);
+          }),
+          extra[0],
+        ).toEqual(refusal(CHECK, "advances_confirm_mirror"));
+      }
       // The very line of the issue: accepted, and nothing is left waiting.
       const waiting = await advance(spec);
       const confirm = uuid();
@@ -433,6 +453,72 @@ describe("the database of advances", () => {
         expect(state.confirmed).toBe(confirmed.code === "accepted");
         expect(state.cancelled).toBe(reversed.code === "accepted");
       }
+    });
+  });
+
+  describe("what is said once", () => {
+    it("an advance is never deleted, one by one or all at once: with its row gone the issue of a confirmed advance could be reversed", async () => {
+      const confirmed = await confirmedAdvance();
+      const waiting = await advance();
+      const cancelled = await advance();
+      expect(await tryReverse(cancelled.issue)).toEqual(ACCEPTED);
+
+      for (const id of [confirmed.id, waiting.id, cancelled.id]) expect(await rejected(pool, "DELETE FROM advances WHERE id = $1", [id])).toEqual(refusal(CHECK, "advances_immutable"));
+      expect(await rejected(pool, "DELETE FROM advances")).toEqual(refusal(CHECK, "advances_immutable"));
+      expect(await rejected(pool, "TRUNCATE advances")).toEqual(refusal(CHECK, "advances_immutable"));
+      // Not in the transaction that reverses the issue either: the row, and with it the guard of the issue, stay.
+      expect(
+        await attempt(pool, async (client) => {
+          await client.query("DELETE FROM advances WHERE id = $1", [confirmed.id]);
+          await insertReversal(client, first, confirmed.issue, uuid(), "2026-11-20");
+        }),
+      ).toEqual(refusal(CHECK, "advances_immutable"));
+
+      expect((await one<{ n: number }>("SELECT count(*)::int AS n FROM advances WHERE id = ANY($1::uuid[])", [[confirmed.id, waiting.id, cancelled.id]])).n).toBe(3);
+      // So the money that is in the wallet stays out of the cash desk: the issue of the confirmed one is not reversed.
+      expect(await tryReverse(confirmed.issue)).toEqual(refusal(CHECK, "advances_issue_confirmed"));
+      expect(await one("SELECT hidden_at IS NOT NULL AS hidden FROM documents WHERE id = $1", [confirmed.issue])).toEqual({ hidden: false });
+    });
+
+    it("its id, who issued it and when do not change", async () => {
+      const waiting = await advance();
+      const before = await one("SELECT * FROM advances WHERE id = $1", [waiting.id]);
+
+      expect(await rejected(pool, "UPDATE advances SET id = $2 WHERE id = $1", [waiting.id, uuid()])).toEqual(refusal(CHECK, "advances_origin_fixed"));
+      expect(await rejected(pool, "UPDATE advances SET created_at = '2020-01-01T00:00:00Z' WHERE id = $1", [waiting.id])).toEqual(refusal(CHECK, "advances_origin_fixed"));
+      expect(await rejected(pool, "UPDATE advances SET created_by = $2 WHERE id = $1", [waiting.id, owner])).toEqual(refusal(CHECK, "advances_origin_fixed"));
+
+      expect(await one("SELECT * FROM advances WHERE id = $1", [waiting.id])).toEqual(before);
+    });
+
+    it("who confirmed it and when do not change while the confirmation stands; they go with it when it is taken back", async () => {
+      const confirmed = await confirmedAdvance();
+      const before = await one("SELECT confirm_document_id, confirmed_at, confirmed_by FROM advances WHERE id = $1", [confirmed.id]);
+      expect(before).toMatchObject({ confirm_document_id: confirmed.confirm, confirmed_by: String(owner) });
+
+      expect(await rejected(pool, "UPDATE advances SET confirmed_at = '2020-01-01T00:00:00Z' WHERE id = $1", [confirmed.id])).toEqual(refusal(CHECK, "advances_confirmation_fixed"));
+      expect(await rejected(pool, "UPDATE advances SET confirmed_by = NULL WHERE id = $1", [confirmed.id])).toEqual(refusal(CHECK, "advances_confirmation_fixed"));
+      const another = (await app.admin.addMember(first, 92003, "Другой", "driver")).userId;
+      expect(await rejected(pool, "UPDATE advances SET confirmed_by = $2 WHERE id = $1", [confirmed.id, another])).toEqual(refusal(CHECK, "advances_confirmation_fixed"));
+      expect(await one("SELECT confirm_document_id, confirmed_at, confirmed_by FROM advances WHERE id = $1", [confirmed.id])).toEqual(before);
+
+      // An update that says nothing new about the confirmation is none of this guard's business.
+      expect(await rejected(pool, "UPDATE advances SET confirmed_at = confirmed_at, confirmed_by = confirmed_by WHERE id = $1", [confirmed.id])).toEqual(ACCEPTED);
+      // Taken back, as the server does it: the three go together, and the advance can be confirmed anew by somebody else.
+      expect(
+        await attempt(pool, async (client) => {
+          await client.query("UPDATE advances SET confirm_document_id = NULL, confirmed_at = NULL, confirmed_by = NULL WHERE id = $1", [confirmed.id]);
+          await insertReversal(client, first, confirmed.confirm, uuid(), "2026-11-23");
+        }),
+      ).toEqual(ACCEPTED);
+      const again = uuid();
+      expect(
+        await attempt(pool, async (client) => {
+          await confirmDocument(client, again);
+          await client.query("UPDATE advances SET confirm_document_id = $2, confirmed_at = '2026-11-24T10:00:00Z', confirmed_by = $3 WHERE id = $1", [confirmed.id, again, another]);
+        }),
+      ).toEqual(ACCEPTED);
+      expect(await one("SELECT confirm_document_id, confirmed_by FROM advances WHERE id = $1", [confirmed.id])).toEqual({ confirm_document_id: again, confirmed_by: String(another) });
     });
   });
 

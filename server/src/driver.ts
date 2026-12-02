@@ -22,7 +22,8 @@ import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDri
  * He records no return of money himself: the owner does, when the money is in the cash desk.
  */
 
-const CONFIRM_BODY = { type: "object", required: ["documentId"], additionalProperties: false, properties: { documentId: UUID } } as const;
+// `documentId` is the id of the confirmation the request writes; `issueDocumentId` the document of issue the driver was shown.
+const CONFIRM_BODY = { type: "object", required: ["documentId", "issueDocumentId"], additionalProperties: false, properties: { documentId: UUID, issueDocumentId: UUID } } as const;
 const ADVANCE_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
 const WALLET_QUERY = {
   type: "object",
@@ -32,10 +33,13 @@ const WALLET_QUERY = {
 
 /**
  * An advance as its driver sees it. `issuedOn` is the day of the issue, `issuedAt` the moment it was first recorded,
- * `issuedBy` the name of who handed it out; `trip` the number of the trip it was handed out for.
+ * `issuedBy` the name of who handed it out; `trip` the number of the trip it was handed out for. `issueDocumentId` is
+ * its current document of issue: the confirmation sends it back, so the driver confirms what he was shown and not
+ * what a correction has made of the advance since.
  */
 export type MyAdvance = {
   id: string;
+  issueDocumentId: string;
   currency: string;
   amountMinor: string;
   status: Advance["status"];
@@ -48,6 +52,7 @@ export type MyAdvance = {
 
 const mine = (advance: Advance): MyAdvance => ({
   id: advance.id,
+  issueDocumentId: advance.documentId,
   currency: advance.currency,
   amountMinor: advance.amountMinor,
   status: advance.status,
@@ -116,8 +121,9 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
   });
 
   // "I received it": the advance goes from "issued, not confirmed" into the wallet. Asked a second time, with the
-  // same id of a document or another, it writes nothing and answers the advance as it stands.
-  app.post<{ Params: { id: string }; Body: { documentId: string } }>("/api/me/advances/:id/confirm", { ...drivers, schema: { params: ADVANCE_PARAMS, body: CONFIRM_BODY } }, async (request, reply) => {
+  // same id of a document or another, it writes nothing and answers the advance as it stands. The driver confirms
+  // the issue he was shown: an advance corrected since is 409 `advance_changed`, and he reads it again first.
+  app.post<{ Params: { id: string }; Body: { documentId: string; issueDocumentId: string } }>("/api/me/advances/:id/confirm", { ...drivers, schema: { params: ADVANCE_PARAMS, body: CONFIRM_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;
     const { id } = request.params;
     const result = await change(
@@ -129,7 +135,7 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
           // The driver of the session, held until the confirmation is written: an unlinking of the card or a closing
           // of the access that runs beside this request waits for it, and one that got there first is seen here.
           const driver = await sessionDriver(client, request.auth, { lock: true });
-          const confirmed = await confirmAdvance(client, acting(request), driver.id, id, request.body.documentId);
+          const confirmed = await confirmAdvance(client, acting(request), driver.id, id, request.body.documentId, request.body.issueDocumentId);
           const advance = await advanceOf(client, companyId, id);
           if (!advance) throw notFound();
           return { confirmed, advance: mine(advance) };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Advance, Trip, Wallet } from "./api";
+import { ApiError, type Advance, type Trip, type Wallet } from "./api";
 import { DICTIONARY } from "./i18n";
-import { advanceChanged, defaultTripId, isEmptyWallet, money, movementKey, returnCurrency, signedMoney, tripChoices } from "./wallet";
+import { advanceChanged, confirmRefusal, defaultTripId, isEmptyWallet, money, movementKey, pendingCardKey, returnCurrency, signedMoney, tripChoices } from "./wallet";
 
 const NBSP = "\u{A0}";
 
@@ -121,5 +121,27 @@ describe("an empty wallet", () => {
     expect(isEmptyWallet(wallet([]))).toBe(true);
     expect(isEmptyWallet(wallet([["USD", "100"]]))).toBe(false);
     expect(isEmptyWallet(wallet([], [["USD", "100"]]))).toBe(false);
+  });
+});
+
+describe("the card of an advance that waits for the driver", () => {
+  it("is another card once the advance was corrected: the question about the old amount is not answered for the new one", () => {
+    const shown = { id: "a1", issueDocumentId: "d1" };
+    expect(pendingCardKey(shown)).toBe(pendingCardKey({ ...shown }));
+    expect(pendingCardKey({ id: "a1", issueDocumentId: "d2" })).not.toBe(pendingCardKey(shown));
+    expect(pendingCardKey({ id: "a2", issueDocumentId: "d1" })).not.toBe(pendingCardKey(shown));
+  });
+
+  it("goes when the issue was cancelled or is not his any more, is read again when it was corrected, and shows any other refusal", () => {
+    expect(confirmRefusal(new ApiError("advance_cancelled", 409))).toBe("gone");
+    expect(confirmRefusal(new ApiError("not_found", 404))).toBe("gone");
+    expect(confirmRefusal(new ApiError("advance_changed", 409))).toBe("changed");
+    for (const code of ["id_conflict", "period_closed", "no_driver_card", "network", "unknown"]) expect(confirmRefusal(new ApiError(code, 409)), code).toBe("error");
+    expect(confirmRefusal(new Error("anything else"))).toBe("error");
+  });
+
+  it("says in both languages that the advance was corrected and is to be looked at again", () => {
+    expect(DICTIONARY.ru["wallet.changed"]).toMatch(/исправили/);
+    expect(DICTIONARY.uz["wallet.changed"]).toMatch(/tuzatildi/);
   });
 });

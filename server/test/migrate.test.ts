@@ -773,7 +773,7 @@ describe("migrations", () => {
     // What came: one table with nothing in it, its guards, and two guards on the tables of the journal.
     expect((await db.query("SELECT count(*)::int AS advances FROM advances")).rows).toEqual([{ advances: 0 }]);
     const triggers = (await db.query<{ tgname: string }>("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND (tgrelid::regclass::text = 'advances' OR tgname LIKE '%advance%') ORDER BY tgname")).rows.map((row) => row.tgname);
-    expect(triggers).toEqual(["advances_audit", "advances_check", "advances_confirm_released", "advances_guard", "documents_advance_reversal", "entry_lines_advance_check"]);
+    expect(triggers).toEqual(["advances_audit", "advances_check", "advances_confirm_released", "advances_guard", "advances_no_truncate", "documents_advance_reversal", "entry_lines_advance_check"]);
     // The guards that came hold for the documents that were there: a document of before the migration is reversed as it always was.
     expect((await db.query("SELECT hidden_at IS NOT NULL AS hidden FROM documents WHERE id = $1", [ids.expense])).rows).toEqual([{ hidden: true }]);
 
@@ -804,7 +804,7 @@ describe("migrations", () => {
 
       // The 26th: the driver confirms the soums, at the value of the 23rd though the rate is 12 800 now.
       app.setNow(new Date("2026-11-26T07:00:00Z"));
-      await sent(await postJson(app, `/api/me/advances/${advance.soums}/confirm`, { documentId: advance.confirmId }, driver), 201);
+      await sent(await postJson(app, `/api/me/advances/${advance.soums}/confirm`, { documentId: advance.confirmId, issueDocumentId: advance.soumsDocument }, driver), 201);
       expect(await myWallet()).toMatchObject({ wallet: { balances: [{ currency: "UZS", amountMinor: "500000000", usdMinor: "40000" }], pending: [{ currency: "USD", amountMinor: "30000" }], netUsdMinor: "39063" }, advances: [{ id: advance.id }] });
       // 1 000 000.00 soums come back, at 12 800: 78.13.
       await sent(await postJson(app, `/api/drivers/${driverId}/returns`, { documentId: advance.returned, docDate: "2026-11-26", currency: "UZS", amountMinor: "100000000" }, owner), 201);
