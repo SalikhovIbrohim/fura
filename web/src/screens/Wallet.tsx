@@ -39,6 +39,7 @@ import { useSession } from "@/session";
 import { confirmRefusal, money, movementKey, pendingCardKey, signedMoney } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
 import { categoryText, ExchangeCard, ExchangeForm, ExpenseCard, ExpenseForm, OdometerCard } from "./DriverForms";
+import { WaitingProofs } from "./Proofs";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
 
 const firstPage = () => fetchMyWallet();
@@ -208,6 +209,9 @@ export function Wallet() {
           )}
 
           <Holdings wallet={page.wallet} currencies={known} />
+
+          {/* What still waits for a proof, with the way to the bot. Read again whenever the wallet is. */}
+          <WaitingProofs currencies={known} version={page} onChanged={wallet.refresh} />
 
           {/* The one main thing a driver does here, and the exchange beside it. */}
           <div className="grid gap-2.5" role="group" aria-label={t("wallet.actions")}>

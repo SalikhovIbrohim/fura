@@ -449,6 +449,29 @@ describe("closing a trip and the driver's salary", () => {
       }
     });
 
+    it("asked again by the same member with the same reading (the answer was lost) it is quiet: 200, the trip as it stands, nothing written twice", async () => {
+      const { trip } = await onRoad();
+      const first = await kit.ok<{ trip: Trip }>(await kit.closeFor(company.owner, trip.id, 100_900));
+      const audited = await kit.count("audit_log WHERE table_name = 'trips' AND row_id = $1", [String(trip.id)]);
+
+      const again = await kit.ok<{ trip: Trip }>(await kit.closeFor(company.owner, trip.id, 100_900));
+
+      expect(again.trip).toEqual(first.trip);
+      // The mirrors were told once, and the row of the trip was not touched.
+      expect(await kit.tripOutbox(trip.id)).toHaveLength(2);
+      expect(await kit.count("audit_log WHERE table_name = 'trips' AND row_id = $1", [String(trip.id)])).toBe(audited);
+      // Another reading, or another member, is not the same request: the trip is no longer on the road.
+      await kit.refused(await kit.closeFor(company.owner, trip.id, 100_901), 409, "wrong_status");
+      await kit.refused(await kit.closeFor(company.admin, trip.id, 100_900), 409, "wrong_status");
+      // Nor is a trip its driver closed himself the owner's request sent again.
+      const { driver, trip: own } = await onRoad();
+      await kit.ok(await kit.closeMine(driver.cookie, 100_900));
+      await kit.refused(await kit.closeFor(company.owner, own.id, 100_900), 409, "wrong_status");
+      // Once confirmed, the trip is past it.
+      await kit.confirmed(company, trip.id);
+      await kit.refused(await kit.closeFor(company.owner, trip.id, 100_900), 409, "wrong_status");
+    });
+
     it("409 wrong_status: only a trip that is on the road; 404: a trip that is not there; the same two readings", async () => {
       const idle = await kit.newDriver(company, "Ждёт выезда");
       const waiting = await kit.newTrip(company, idle.id, false);

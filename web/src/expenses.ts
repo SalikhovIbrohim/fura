@@ -95,6 +95,16 @@ export function destinationOf(scope: ExpenseScope, trip: Pick<MyTrip, "number" |
   return { key: "expense.goes.company" };
 }
 
+/**
+ * Where an expense that is recorded already stands, said on its card: the same three places, in words of what is and
+ * not of what will be ("the expense will go to the trip" is for the form that has not saved it yet).
+ */
+export function placeOfRecorded(scope: ExpenseScope, trip: Pick<MyTrip, "number" | "truckPlate"> | null): { key: TextKey; params?: Record<string, string | number> } {
+  if (scope === "trip" && trip) return { key: "expense.in.trip", params: { number: trip.number, plate: trip.truckPlate } };
+  if (scope === "truck" && trip) return { key: "expense.in.truck", params: { plate: trip.truckPlate } };
+  return { key: "expense.in.company" };
+}
+
 /** The day `days` days before a day of the server ("2026-03-01" and 1 give "2026-02-28"). */
 function daysBefore(day: string, days: number): string {
   const [year, month, date] = day.split("-").map(Number);

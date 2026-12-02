@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_TIME_ZONE, isTimeZone } from "./days.js";
+import { DEFAULT_API_BASE, isWebhookSecret } from "./telegram-bot.js";
 
 export type Config = {
   host: string;
@@ -25,6 +26,13 @@ export type Config = {
   telegramBotToken: string | undefined;
   /** The bot's username without "@", for the Telegram Login Widget in a browser. */
   telegramBotUsername: string | undefined;
+  /**
+   * The secret Telegram sends with every update of the bot (TELEGRAM_WEBHOOK_SECRET). Unset: one is derived from the
+   * token of the bot, so nothing needs to be configured.
+   */
+  telegramWebhookSecret: string | undefined;
+  /** Where the Bot API is: https://api.telegram.org unless TELEGRAM_API_BASE names a stand-in (a test, a local stub). */
+  telegramApiBase: string;
   /**
    * Sign-in by a bare Telegram id, for local runs and tests: DEV_LOGIN=1 and NODE_ENV explicitly "development" or
    * "test". A server that forgot to set NODE_ENV never has it.
@@ -86,6 +94,30 @@ export function publicOriginOf(env: { PUBLIC_ORIGIN?: string }): string | undefi
   return publicOrigin;
 }
 
+/** TELEGRAM_WEBHOOK_SECRET, or undefined when it is not set. Throws when it is not what Telegram takes as a secret. */
+export function webhookSecretSettingOf(env: { TELEGRAM_WEBHOOK_SECRET?: string }): string | undefined {
+  const secret = env.TELEGRAM_WEBHOOK_SECRET?.trim() || undefined;
+  // The value itself is not repeated: it is a secret.
+  if (secret !== undefined && !isWebhookSecret(secret)) throw new Error("TELEGRAM_WEBHOOK_SECRET must be 1 to 256 characters of A-Z, a-z, 0-9, _ and -");
+  return secret;
+}
+
+/** TELEGRAM_API_BASE as the address of the Bot API without a slash at the end; https://api.telegram.org when it is not set. */
+export function telegramApiBaseOf(env: { TELEGRAM_API_BASE?: string }): string {
+  const text = env.TELEGRAM_API_BASE?.trim().replace(/\/+$/, "") || undefined;
+  if (text === undefined) return DEFAULT_API_BASE;
+  let url: URL | null = null;
+  try {
+    url = new URL(text);
+  } catch {
+    url = null;
+  }
+  if (url === null || (url.protocol !== "http:" && url.protocol !== "https:") || url.username !== "" || url.search !== "" || url.hash !== "") {
+    throw new Error(`TELEGRAM_API_BASE must be an http(s) address like ${DEFAULT_API_BASE}, got "${env.TELEGRAM_API_BASE}"`);
+  }
+  return text;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) {
@@ -134,6 +166,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustProxy: trustedProxies.length > 0 ? trustedProxies : undefined,
     telegramBotToken: env.TELEGRAM_BOT_TOKEN?.trim() || undefined,
     telegramBotUsername: botUsername,
+    telegramWebhookSecret: webhookSecretSettingOf(env),
+    telegramApiBase: telegramApiBaseOf(env),
     devLogin: devLoginAllowed(env),
     timeZone,
     ratesAutoRefresh: autoRefresh === "1",

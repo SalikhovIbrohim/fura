@@ -253,8 +253,9 @@ describe("trips and loads", () => {
           return lines.flatMap((line) => (/\(([A-Z, ]+)\)/.exec(line)?.[1] ?? "").split(", ").filter((method) => method !== "" && method !== "HEAD"));
         };
 
-        // And one more, which is the admin's alone: PUT /api/trips/:id/salary, the correction of the salary of a confirmed trip (closing.test.ts).
-        expect([...methodsUnder("/api/trips"), ...methodsUnder("/api/loads")].sort()).toEqual([...routes.map((route) => route.name.split(" ")[0]), "PUT"].sort());
+        // And two more, which are the admin's alone: PUT /api/trips/:id/salary, the correction of the salary of a confirmed trip
+        // (closing.test.ts), and POST /api/trips/:id/driver-expenses, the expense a driver forgot (forgotten-expense.test.ts).
+        expect([...methodsUnder("/api/trips"), ...methodsUnder("/api/loads")].sort()).toEqual([...routes.map((route) => route.name.split(" ")[0]), "PUT", "POST"].sort());
       } finally {
         await direct.close();
       }
@@ -729,6 +730,7 @@ describe("trips and loads", () => {
           // 12 345.67 RUB at 95.37 are 129.45 dollars.
           usdMinor: "12945",
           proofStatus: "not_required",
+          proofCount: 0,
           fuel: null,
           createdAt: expect.any(String),
           createdBy: expect.any(String),

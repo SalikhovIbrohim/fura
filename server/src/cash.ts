@@ -4,10 +4,11 @@ import type { Role } from "./accounts.js";
 import { ADVANCE_CONSTRAINTS, cancelAdvance } from "./advances.js";
 import { lockClients } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
-import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, categoryRule, fuelOfBody, proofAfterMove, requireWalletEditor, requireWalletTrip, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
+import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, PROMPT_AFTER_MOVE, categoryRule, fuelOfBody, proofAfterMove, requireWalletEditor, requireWalletTrip, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { cancelPayment } from "./payments.js";
+import type { Proofs } from "./proofs.js";
 import { ID, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireLiveLoad, requireWritableTrip } from "./trips.js";
 
@@ -295,7 +296,7 @@ const CONSTRAINTS: Record<string, Refusal> = {
   ...EXPENSE_CONSTRAINTS,
 };
 
-export type CashRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string };
+export type CashRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string; proofs: Proofs };
 
 /** The cash desk of the signed-in member's company. Every query here is bound to that company and to no other. */
 export async function registerCash(app: FastifyInstance, options: CashRoutesOptions) {
@@ -647,7 +648,9 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
           // follows the category: an expense moved to one that asks for none waits for none.
           const proofStatus = wallet && !sameCategory ? proofAfterMove(expense.proof_status, rule!.proof) : expense.proof_status;
           await client.query(
-            "UPDATE expenses SET document_id = $3, category_id = $4, scope = $5, trip_id = $6, truck_id = $7, load_id = $8, amount_minor = $9, currency_code = $10, proof_status = $11 WHERE company_id = $1 AND id = $2",
+            `UPDATE expenses SET document_id = $3, category_id = $4, scope = $5, trip_id = $6, truck_id = $7, load_id = $8, amount_minor = $9, currency_code = $10, proof_status = $11,
+                    bot_prompt_message_id = ${PROMPT_AFTER_MOVE}
+              WHERE company_id = $1 AND id = $2`,
             [companyId, request.params.expenseId, body.id, body.categoryId, body.scope, place.tripId, truckId, place.loadId, body.amountMinor, body.currency, proofStatus],
           );
           if (fuel !== null) await saveFuel(client, acting(request), request.params.expenseId, fuel);
@@ -655,6 +658,9 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         return operationOf(client, companyId, body.id);
       });
       if (reply.sent) return reply;
+      // A wallet expense the correction left waiting for a proof (it was moved to a category that asks for one): the
+      // bot tells its driver, after the transaction.
+      await options.proofs.prompt(companyId, request.params.expenseId);
       return { operation };
     },
   );

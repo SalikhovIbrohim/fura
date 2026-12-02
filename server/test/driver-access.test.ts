@@ -36,10 +36,14 @@ describe("what a driver is let into", () => {
     "GET /api/currencies",
     "GET /api/health",
     "GET /api/me",
+    "GET /api/me/attachments/:id/file",
     "GET /api/me/driver",
     "GET /api/me/exchanges",
     "GET /api/me/expense-options",
     "GET /api/me/expenses",
+    "GET /api/me/expenses/:id/attachments",
+    "GET /api/me/history/:entity/:id",
+    "GET /api/me/proofs",
     "GET /api/me/salary",
     "GET /api/me/trips",
     "GET /api/me/trips/:id",
@@ -55,6 +59,7 @@ describe("what a driver is let into", () => {
     "POST /api/me/exchanges/:id/cancel",
     "POST /api/me/expenses",
     "POST /api/me/expenses/:id/cancel",
+    "POST /api/me/expenses/:id/photo",
     "POST /api/me/trip/close",
     "PUT /api/me/exchanges/:id",
     "PUT /api/me/expenses/:id",
@@ -63,6 +68,8 @@ describe("what a driver is let into", () => {
   /** The routes of the API as the application registered them, without the HEAD twin Fastify gives every GET. */
   const apiRoutes = () => app.routes.filter((route) => route.url.startsWith("/api/") && route.method !== "HEAD");
   const nameOf = (route: { method: string; url: string }) => `${route.method} ${route.url}`;
+  /** Where Telegram delivers the updates of the bot: the one route that has no session at all. Its secret lets a request in, and nothing else does. */
+  const WEBHOOK = "/api/telegram/webhook";
   const isOpen = (route: { method: string; url: string }) => route.url === "/api/me" || route.url.startsWith("/api/me/") || route.url.startsWith("/api/auth/") || ["/api/config", "/api/health", "/api/currencies"].includes(route.url);
   /** A route called as a driver would call it: every parameter of the path filled with an id that could be one. */
   const call = (route: { method: string; url: string }, cookie: string | undefined, id: string) => {
@@ -90,6 +97,11 @@ describe("what a driver is let into", () => {
         "POST /api/drivers/:id/returns",
         "GET /api/members",
         "GET /api/rates",
+        // The proofs and the histories as the owner and the admin read them, and the expense the admin records for a driver.
+        "GET /api/expenses/:id/attachments",
+        "GET /api/attachments/:id/file",
+        "GET /api/history/:entity/:id",
+        "POST /api/trips/:id/driver-expenses",
         // What the owner and the admin read and correct of the drivers' expenses and exchanges.
         "GET /api/expenses",
         "GET /api/exchanges",
@@ -119,7 +131,7 @@ describe("what a driver is let into", () => {
       const expense = await kit.spend(colleague, other, { amountMinor: "100" });
       const exchange = await kit.exchange(colleague);
       const before = { wallet: await kit.totals(company.id, "driver_wallet"), documents: await kit.count("documents WHERE company_id = $1", [company.id]) };
-      for (const route of apiRoutes().filter((item) => !isOpen(item))) {
+      for (const route of apiRoutes().filter((item) => !isOpen(item) && item.url !== WEBHOOK)) {
         // A number that is an id of something of the company, and a UUID that is an id of an advance of the colleague.
         const advance = await kit.issue(company, colleague.id, { amountMinor: "100" });
         for (const [who, cookie] of [["a driver", driver.cookie], ["a driver without a card", cardless.cookie]] as const) {
@@ -154,6 +166,23 @@ describe("what a driver is let into", () => {
         expect(response.status, nameOf(route)).toBe(401);
         expect(await response.json(), nameOf(route)).toEqual({ error: "unauthorized" });
       }
+    });
+
+    it("has one route with no session at all, the webhook of the bot, and it does nothing for anybody who lacks Telegram's secret", async () => {
+      // Every other route outside the sign-in asks for a session first (the walk above); this one never does.
+      expect(apiRoutes().map(nameOf)).toContain(`POST ${WEBHOOK}`);
+      const before = await kit.count("telegram_updates");
+      const update = { update_id: 424242, message: { message_id: 1, from: { id: driver.telegramId }, chat: { id: driver.telegramId, type: "private" }, photo: [{ file_id: "f", file_unique_id: "u" }] } };
+      const send = (cookie: string | undefined, secret?: string) =>
+        fetch(`${app.baseUrl}${WEBHOOK}`, { method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...(secret === undefined ? {} : { "x-telegram-bot-api-secret-token": secret }) }, body: JSON.stringify(update) });
+      // A session is no key to it, whoever's it is; nor is a guess at the secret.
+      for (const cookie of [undefined, driver.cookie, company.owner, company.admin]) {
+        await kit.refused(await send(cookie), 401, "unauthorized");
+        await kit.refused(await send(cookie, "a-guess"), 403, "forbidden");
+      }
+      expect(await kit.count("telegram_updates")).toBe(before);
+      expect(await kit.count("attachments")).toBe(0);
+      expect(app.telegram.messages).toEqual([]);
     });
 
     it("gives the driver's own routes to a driver alone: the owner, the admin and the office get 403", async () => {

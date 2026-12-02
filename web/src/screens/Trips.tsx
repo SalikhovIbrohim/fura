@@ -52,6 +52,7 @@ import { freeDrivers, freeTrucks, isOpenTrip, loadChange, parseOdometer, parseTr
 import { categoryName, exponentOf, isLoaded, OperationForm, useFresh } from "./Cash";
 import { AdvanceForm } from "./Drivers";
 import { ExchangeList, ExpenseList } from "./Spending";
+import { HistoryButton, HistoryView } from "./History";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
 /**
@@ -343,7 +344,7 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
 }
 
 /** The window that is open on the page of a trip. */
-type Open = null | { kind: "start" } | { kind: "edit" } | { kind: "load"; load?: Load } | { kind: "menu"; load: Load } | { kind: "expense" } | { kind: "advance" } | { kind: "close" } | { kind: "salary" };
+type Open = null | { kind: "start" } | { kind: "edit" } | { kind: "load"; load?: Load } | { kind: "menu"; load: Load } | { kind: "expense" } | { kind: "advance" } | { kind: "close" } | { kind: "salary" } | { kind: "history" } | { kind: "forgotten" };
 
 /**
  * The page of a trip: who drives what and where the trip stands, what it earned and spent, its loads and its
@@ -441,6 +442,11 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                   {t("trips.salary.edit")}
                 </Button>
               )}
+              {/* What became of the trip and of its salary, step by step. */}
+              <Button type="button" variant="outline" onClick={() => setOpen({ kind: "history" })} data-action="trip-history">
+                <Icon name="history" size={18} />
+                {t("trips.history")}
+              </Button>
             </div>
           </div>
 
@@ -483,19 +489,28 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
           ) : (
             <ul className={listClass} aria-label={t("trips.loads")}>
               {detail.loads.map((load) => (
-                <LoadRow key={load.id} load={load} exponent={exponentOf(known, load.currency)} onMenu={editable ? () => setOpen({ kind: "menu", load }) : undefined} />
+                <LoadRow key={load.id} load={load} exponent={exponentOf(known, load.currency)} onMenu={() => setOpen({ kind: "menu", load })} />
               ))}
             </ul>
           )}
 
           <div className="mt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <h3 className="text-[17px]">{t("trips.expenses")}</h3>
-            {editable && (
-              <Button type="button" size="sm" disabled={!ready} onClick={() => setOpen({ kind: "expense" })}>
-                <Icon name="plus" size={16} />
-                {t("trips.expenses.add")}
-              </Button>
-            )}
+            <span className="flex flex-wrap gap-2">
+              {/* What the driver paid from his wallet and forgot to enter: the admin records it, whatever has become of the trip since it left. */}
+              {admin && detail.trip.status !== "created" && (
+                <Button type="button" size="sm" variant="outline" disabled={!ready} onClick={() => setOpen({ kind: "forgotten" })} data-action="forgotten">
+                  <Icon name="wallet" size={16} />
+                  {t("trips.forgotten.add")}
+                </Button>
+              )}
+              {editable && (
+                <Button type="button" size="sm" disabled={!ready} onClick={() => setOpen({ kind: "expense" })}>
+                  <Icon name="plus" size={16} />
+                  {t("trips.expenses.add")}
+                </Button>
+              )}
+            </span>
           </div>
           {detail.expenses.length === 0 ? (
             <p className="text-muted-foreground">{t("trips.expenses.empty")}</p>
@@ -549,6 +564,7 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                   title={routeText(open.load, lang)}
                   exponent={exponentOf(known, open.load.currency)}
                   canEdit={ready}
+                  canChange={editable}
                   onEdit={() => setOpen({ kind: "load", load: open.load })}
                   onCancelled={() => done(t("trips.load.cancelled"))}
                   onStale={page.refresh}
@@ -558,6 +574,8 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
               {open?.kind === "advance" && ready && <AdvanceForm settings={detail} currencies={known} driver={detail.trip.driver} presetTrip={detail.trip} onDone={() => done(t("drivers.advance.saved"))} />}
               {open?.kind === "close" && <CloseForm detail={detail} onDone={() => done(t("trips.closed"))} />}
               {open?.kind === "salary" && <SalaryForm trip={detail.trip} onDone={() => done(t("trips.salary.changed"))} />}
+              {open?.kind === "history" && <HistoryView entity="salary" id={detail.trip.id} />}
+              {open?.kind === "forgotten" && ready && <OperationForm kind="cash_expense" forgotten cash={detail} currencies={known} presetTrip={detail.trip} onDone={() => done(t("trips.forgotten.saved"))} />}
             </DialogContent>
           </Dialog>
         </>
@@ -1036,6 +1054,8 @@ type LoadMenuProps = {
   title: string;
   exponent: number;
   canEdit: boolean;
+  /** Whoever reads the menu may correct and cancel the load; its history is for every reader. */
+  canChange: boolean;
   onEdit: () => void;
   onCancelled: () => void;
   /** The load turned out to be changed already: what is on the page behind the window is out of date. */
@@ -1046,10 +1066,10 @@ type LoadMenuProps = {
  * The menu of a load: what it is, and what can be done with it. It can be corrected, and cancelled after a second
  * step that asks (on the page itself: no window of the browser).
  */
-function LoadMenu({ load, title, exponent, canEdit, onEdit, onCancelled, onStale }: LoadMenuProps) {
+function LoadMenu({ load, title, exponent, canEdit, canChange, onEdit, onCancelled, onStale }: LoadMenuProps) {
   const t = useT();
   const { lost, refused } = useSession();
-  const [step, setStep] = useState<"menu" | "confirm">("menu");
+  const [step, setStep] = useState<"menu" | "confirm" | "history">("menu");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TextKey | null>(null);
   const amount = `${formatAmount(load.amountMinor, exponent)}\u{A0}${load.currency}`;
@@ -1071,6 +1091,8 @@ function LoadMenu({ load, title, exponent, canEdit, onEdit, onCancelled, onStale
       setBusy(false);
     }
   }
+
+  if (step === "history") return <HistoryView entity="load" id={load.id} onBack={() => setStep("menu")} />;
 
   if (step === "confirm") {
     return (
@@ -1113,14 +1135,19 @@ function LoadMenu({ load, title, exponent, canEdit, onEdit, onCancelled, onStale
         )}
       </dl>
       <div className="grid gap-2">
-        <Button type="button" variant="outline" className="justify-start" disabled={!canEdit} onClick={onEdit}>
-          <Icon name="edit" size={18} />
-          {t("trips.load.menu.edit")}
-        </Button>
-        <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
-          <Icon name="x" size={18} />
-          {t("trips.load.menu.cancel")}
-        </Button>
+        {canChange && (
+          <Button type="button" variant="outline" className="justify-start" disabled={!canEdit} onClick={onEdit}>
+            <Icon name="edit" size={18} />
+            {t("trips.load.menu.edit")}
+          </Button>
+        )}
+        <HistoryButton onClick={() => setStep("history")} />
+        {canChange && (
+          <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
+            <Icon name="x" size={18} />
+            {t("trips.load.menu.cancel")}
+          </Button>
+        )}
       </div>
     </div>
   );

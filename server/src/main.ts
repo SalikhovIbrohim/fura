@@ -11,6 +11,7 @@ if (applied.length > 0) {
   console.log(`Applied migrations: ${applied.join(", ")}`);
 }
 if (!config.telegramBotToken) console.error("Settings: TELEGRAM_BOT_TOKEN is not set, signing in through Telegram is off");
+if (config.telegramBotToken && config.production && !config.publicOrigin) console.error("Settings: PUBLIC_ORIGIN is not set, so Telegram is not told where to deliver what drivers send to the bot (set it, or run the admin command set-webhook)");
 if (config.devLogin) console.error("Settings: DEV_LOGIN=1, anyone who knows a Telegram id can sign in. Never on a real server");
 else if (process.env.DEV_LOGIN === "1") console.error('Settings: DEV_LOGIN=1 is ignored, it needs NODE_ENV=development (or "test")');
 
@@ -23,6 +24,10 @@ const app = await buildApp({
   trustProxy: config.trustProxy,
   telegramBotToken: config.telegramBotToken,
   telegramBotUsername: config.telegramBotUsername,
+  telegramWebhookSecret: config.telegramWebhookSecret,
+  telegramApiBase: config.telegramApiBase,
+  // A real server tells Telegram where the updates of the bot go, each time it starts: the address may have changed.
+  registerTelegramWebhook: config.production && config.telegramBotToken !== undefined && config.publicOrigin !== undefined,
   devLogin: config.devLogin,
   timeZone: config.timeZone,
   ratesAutoRefresh: config.ratesAutoRefresh,

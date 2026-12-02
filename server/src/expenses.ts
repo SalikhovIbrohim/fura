@@ -5,9 +5,10 @@ import { lockClients } from "./allocations.js";
 import type { Proof } from "./categories.js";
 import { DAY_PATTERN, businessDay, daysBefore, isDay } from "./days.js";
 import { DRIVER_EDIT_DAYS, categoryOf, driverMayChange, expenseRowOf, expensesWhere, fuelOf, toExpense, type Expense, type ExpenseRow, type ExpenseScope, type Fuel, type ProofStatus } from "./expense-view.js";
-import { conflict, documentExists, requireCurrency } from "./forms.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
 import { correctionDays, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
-import { Refusal, badRequest, idOf, notFound } from "./reference.js";
+import type { Proofs } from "./proofs.js";
+import { ID, ID_PARAMS, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireLiveLoad, type TripRef } from "./trips.js";
 
 /**
@@ -188,6 +189,12 @@ export const proofFor = (proof: Proof): ProofStatus => (proof === "none" ? "not_
  */
 export const proofAfterMove = (current: ProofStatus, proof: Proof): ProofStatus => (current === "received" ? current : proofFor(proof));
 
+/**
+ * The message of the bot an expense keeps after a correction (SQL for `bot_prompt_message_id`, where $11 is the new
+ * proof status): none once no proof is asked for, so an expense that comes to wait again is asked for anew.
+ */
+export const PROMPT_AFTER_MOVE = "CASE WHEN $11 = 'not_required' THEN NULL ELSE bot_prompt_message_id END";
+
 // ---------------------------------------------------------------------------------------------------------------
 // The lines, the fuel details and the row
 
@@ -319,6 +326,11 @@ export type MyExpense = {
   amountMinor: string;
   usdMinor: string;
   proofStatus: ProofStatus;
+  /** What its category asks for as a proof now, and how many files he has sent. */
+  proof: Proof;
+  proofCount: number;
+  /** The bot has told him what to send (false while it could not: he has not started the bot). */
+  botPrompted: boolean;
   fuel: Fuel | null;
   /** What the form of its category asks for now: the fuel fields, a load. */
   hasFuelFields: boolean;
@@ -340,6 +352,9 @@ export const toMyExpense = (row: ExpenseRow, today: string): MyExpense => ({
   amountMinor: row.amount_minor,
   usdMinor: row.usd_minor,
   proofStatus: row.proof_status,
+  proof: row.proof,
+  proofCount: row.proof_count,
+  botPrompted: row.bot_prompt_message_id !== null,
   fuel: fuelOf(row),
   hasFuelFields: row.has_fuel_fields,
   hasLoadField: row.has_load_field,
@@ -558,7 +573,9 @@ export async function correctDriverExpense(client: pg.PoolClient, acting: Acting
     if (!replaced.created) throw conflict("id_conflict");
     // The form keeps its id: the fuel details and the files hang on it, not on the document.
     await client.query(
-      "UPDATE expenses SET document_id = $3, category_id = $4, scope = $5, trip_id = $6, truck_id = $7, load_id = $8, amount_minor = $9, currency_code = $10, proof_status = $11 WHERE company_id = $1 AND id = $2",
+      `UPDATE expenses SET document_id = $3, category_id = $4, scope = $5, trip_id = $6, truck_id = $7, load_id = $8, amount_minor = $9, currency_code = $10, proof_status = $11,
+              bot_prompt_message_id = ${PROMPT_AFTER_MOVE}
+        WHERE company_id = $1 AND id = $2`,
       [companyId, expenseId, body.documentId, body.categoryId, place.scope, place.tripId, place.truckId, loadId, body.amountMinor, body.currency, sameCategory ? stored.proof_status : proofAfterMove(stored.proof_status, rule.proof)],
     );
   }
@@ -582,6 +599,71 @@ export async function cancelDriverExpense(client: pg.PoolClient, acting: Acting,
   if (stored.document_id !== currentDocumentId) throw conflict("changed");
   await reverseDocument(client, { ...acting, documentId: stored.document_id });
   return shownTo(client, companyId, expenseId, today);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The expense a driver forgot
+
+/**
+ * The admin records an expense a driver paid from his wallet and forgot to enter: on a trip of that driver that is on
+ * the road, closed by him or confirmed (after the closing the driver's own form no longer lands on the trip, and the
+ * cash desk did not pay). The same entry as the driver's own (Dr expense of the trip, with who paid / Cr his wallet),
+ * written by the admin (`created_by`), with the proof status its category asks for: the bot then asks the driver for
+ * the proof, as for an expense he entered himself. The request names the trip; the driver is the driver of that trip
+ * and the truck its truck. The category: in use, a leaf, tied to trips, not the salary; whether a driver may pick it
+ * in his own form is not asked. The day: not before the trip started, not after today, not in a closed period.
+ * 404 for a trip of another company, 409 `wrong_status` for one that has not left yet. Sent twice, stored once.
+ *
+ * The order of the locks is the one of the driver's own forms: the row of the driver (FOR SHARE: a confirmation of a
+ * trip of his, which revalues the wallet, waits), then the trip (FOR SHARE).
+ */
+export async function recordForgottenExpense(client: pg.PoolClient, acting: Acting, tripId: string, body: DriverExpenseBody): Promise<{ created: boolean; expense: Expense }> {
+  const companyId = String(acting.companyId);
+  if (!isDay(body.docDate)) throw badRequest();
+  const loadId = body.loadId ?? null;
+  const seen = await findTrip(client, companyId, tripId);
+  if (!seen) throw notFound();
+  await client.query("SELECT 1 FROM drivers WHERE company_id = $1 AND id = $2 FOR SHARE", [companyId, seen.driverId]);
+  const trip = (await findTrip(client, companyId, tripId, "FOR SHARE"))!;
+  const lines = walletExpenseLines({ currency: body.currency, amountMinor: body.amountMinor, categoryId: body.categoryId, driverId: trip.driverId }, { tripId: trip.id, truckId: trip.truckId, loadId });
+  const document = { ...acting, id: body.documentId, kind: "driver_expense" as const, docDate: body.docDate, tripId: trip.id, truckId: trip.truckId, lines };
+
+  /** The request is the same one again only if its document is a version of this very expense of this very trip. */
+  const sameAgain = async (): Promise<{ created: boolean; expense: Expense }> => {
+    const expense = await client.query<{ document_id: string }>("SELECT document_id FROM expenses WHERE company_id = $1 AND id = $2 AND paid_from = 'wallet' AND driver_id = $3", [companyId, body.id, trip.driverId]);
+    if (!expense.rows[0] || !(await documentVersions(client, companyId, expense.rows[0].document_id)).includes(body.documentId)) throw conflict("id_conflict");
+    return { created: false, expense: toExpense((await expenseRowOf(client, companyId, body.id))!) };
+  };
+  // A request that is here a second time is answered with what the first one wrote, whatever has changed since.
+  if ((await getDocument(client, companyId, body.documentId)) !== null) {
+    await postDocument(client, document);
+    return sameAgain();
+  }
+
+  if (trip.status === "created") throw conflict("wrong_status");
+  const rule = await categoryRule(client, companyId, body.categoryId, true);
+  if (!rule) throw notFound();
+  if (!rule.isActive || rule.parentActive === false) throw conflict("inactive");
+  if (rule.systemCode === "salary" || rule.hasSubcategories || !rule.scopeTrip) throw conflict("category_not_allowed");
+  await requireCurrency(client, companyId, body.currency);
+  const fuel = requireFuel(rule, body);
+  if (rule.hasLoadField !== (loadId !== null)) throw badRequest();
+  if (loadId !== null) await requireLiveLoad(client, companyId, trip.id, loadId);
+  const started = await client.query<{ started_on: string }>("SELECT to_char(started_on, 'YYYY-MM-DD') AS started_on FROM trips WHERE company_id = $1 AND id = $2", [companyId, trip.id]);
+  if (body.docDate < started.rows[0]!.started_on) throw conflict("date_too_early");
+
+  const posted = await postDocument(client, document);
+  if (!posted.created) return sameAgain();
+  const inserted = await client.query(
+    `INSERT INTO expenses (id, company_id, document_id, doc_kind, category_id, paid_from, driver_id, scope, trip_id, truck_id, load_id, amount_minor, currency_code, proof_status, created_at, created_by)
+     VALUES ($1, $2, $3, 'driver_expense', $4, 'wallet', $5, 'trip', $6, $7, $8, $9, $10, $11, $12, $13)
+     ON CONFLICT DO NOTHING`,
+    [body.id, companyId, body.documentId, body.categoryId, trip.driverId, trip.id, trip.truckId, loadId, body.amountMinor, body.currency, proofFor(rule.proof), acting.at, acting.actor],
+  );
+  // The id of the expense is taken, by another expense: the document just written is not kept either.
+  if (inserted.rowCount !== 1) throw conflict("id_conflict");
+  if (fuel !== null) await saveFuel(client, acting, body.id, fuel);
+  return { created: true, expense: toExpense((await expenseRowOf(client, companyId, body.id))!) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -690,11 +772,18 @@ const EXPENSES_QUERY = {
 
 type ExpensesQuery = { driverId?: string; tripId?: string; truckId?: string; categoryId?: string; from?: string; to?: string; paidFrom?: "cash" | "wallet"; other?: "0" | "1"; limit?: string; before?: string };
 
-export type ExpenseRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string };
+const FORGOTTEN_BODY = {
+  type: "object",
+  required: ["id", "documentId", "categoryId", "docDate", "currency", "amountMinor"],
+  additionalProperties: false,
+  properties: { id: UUID, documentId: UUID, categoryId: ID, docDate: DAY, currency: CURRENCY, amountMinor: AMOUNT, litersMilli: LITERS, odometerKm: ODOMETER, loadId: { anyOf: [UUID, { type: "null" }] } },
+} as const;
+
+export type ExpenseRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string; proofs: Proofs };
 
 /** The expenses of the signed-in member's company, for the owner and the admin. Every query here is bound to that company and to no other. */
 export async function registerExpenses(app: FastifyInstance, options: ExpenseRoutesOptions) {
-  const { pool, now, timeZone } = options;
+  const { pool, now, timeZone, proofs } = options;
 
   const requireReader = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.auth || !READER_ROLES.includes(request.auth.role)) {
@@ -702,6 +791,34 @@ export async function registerExpenses(app: FastifyInstance, options: ExpenseRou
     }
   };
   const readers = { onRequest: [app.authenticate, requireReader] };
+
+  // The admin records an expense a driver forgot, on a trip of his that is on the road, closed or confirmed: see
+  // `recordForgottenExpense`. When its category asks for a proof, the bot asks the driver, after the transaction.
+  app.post<{ Params: { id: string }; Body: DriverExpenseBody }>("/api/trips/:id/driver-expenses", { onRequest: [app.authenticate, app.requireAdmin], schema: { params: ID_PARAMS, body: FORGOTTEN_BODY } }, async (request, reply) => {
+    const companyId = request.auth!.company.id;
+    const acting: Acting = { companyId, actor: request.auth!.user.id, at: now(), timeZone };
+    const result = await change(
+      pool,
+      request,
+      reply,
+      async (client) => {
+        try {
+          return await recordForgottenExpense(client, acting, request.params.id, request.body);
+        } catch (error) {
+          throw journalRefusal(error);
+        }
+      },
+      { ...DOCUMENT_CONSTRAINTS, ...EXPENSE_CONSTRAINTS },
+    );
+    if (reply.sent || !result) return reply;
+    let expense = result.expense;
+    if (expense.proofStatus === "waiting") {
+      await proofs.prompt(companyId, expense.id);
+      const row = await expenseRowOf(pool, companyId, expense.id);
+      if (row) expense = toExpense(row);
+    }
+    return reply.code(result.created ? 201 : 200).send({ expense });
+  });
 
   // The expenses that stand, newest first: of one driver (who paid from his wallet), of a trip, of a truck (those of
   // its trips among them), of a category (with its subcategories), of a period, from the cash desk or from wallets.

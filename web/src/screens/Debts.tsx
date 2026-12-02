@@ -39,6 +39,7 @@ import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { useTelegramBackButton } from "@/telegram";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
+import { HistoryButton, HistoryView } from "./History";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
 /**
@@ -535,7 +536,7 @@ function PaymentMenu({ payment, currencies, canEdit, onEdit, onAllocate, onCance
   const t = useT();
   const lang = useLang();
   const { lost, refused } = useSession();
-  const [step, setStep] = useState<"menu" | "confirm">("menu");
+  const [step, setStep] = useState<"menu" | "confirm" | "history">("menu");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TextKey | null>(null);
   const settledExponent = exponentOf(currencies, payment.settledCurrency);
@@ -559,6 +560,8 @@ function PaymentMenu({ payment, currencies, canEdit, onEdit, onAllocate, onCance
       setBusy(false);
     }
   }
+
+  if (step === "history") return <HistoryView entity="payment" id={payment.id} onBack={() => setStep("menu")} />;
 
   if (step === "confirm") {
     return (
@@ -608,6 +611,7 @@ function PaymentMenu({ payment, currencies, canEdit, onEdit, onAllocate, onCance
           <Icon name="debts" size={18} />
           {t("payments.menu.allocate")}
         </Button>
+        <HistoryButton onClick={() => setStep("history")} />
         <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
           <Icon name="x" size={18} />
           {t("payments.menu.cancel")}

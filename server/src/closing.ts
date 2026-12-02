@@ -151,11 +151,18 @@ export async function closeOwnTrip(client: pg.PoolClient, acting: Acting, driver
   return trip.id;
 }
 
-/** The owner or the admin closes a trip for its driver. 404 for a trip that is not the company's, 409 `wrong_status` for one that is not on the road. */
+/**
+ * The owner or the admin closes a trip for its driver. 404 for a trip that is not the company's, 409 `wrong_status`
+ * for one that is not on the road; except that the same request sent again (the same member, the same odometer, the
+ * trip still waiting for its confirmation) is answered quietly with the trip as it stands.
+ */
 export async function closeTripFor(client: pg.PoolClient, acting: Acting, tripId: string, odometerEndKm: number): Promise<void> {
-  const found = await client.query<OnTheRoad & { status: TripStatus }>("SELECT id, status, odometer_start_km FROM trips WHERE company_id = $1 AND id = $2 FOR UPDATE", [acting.companyId, tripId]);
+  const found = await client.query<OnTheRoad & { status: TripStatus; odometer_end_km: number | null; closed_by: string | null }>("SELECT id, status, odometer_start_km, odometer_end_km, closed_by FROM trips WHERE company_id = $1 AND id = $2 FOR UPDATE", [acting.companyId, tripId]);
   const trip = found.rows[0];
   if (!trip) throw notFound();
+  // The same request again (its answer was lost on the way): the trip stands closed by this very member with this
+  // very reading, and nothing is written or told to the mirrors a second time.
+  if (trip.status === "closed_by_driver" && trip.odometer_end_km === odometerEndKm && acting.actor !== null && trip.closed_by === String(acting.actor)) return;
   if (trip.status !== "in_transit") throw conflict("wrong_status");
   await close(client, acting, trip, odometerEndKm);
 }
@@ -396,6 +403,8 @@ export type SalaryEntry = {
   trip: { id: number; number: number; truckPlate: string } | null;
   createdAt: string;
   createdBy: string | null;
+  /** The entry was cancelled: only on the answer to a payout or an offset sent again after its cancellation (the lists hold what stands). */
+  cancelled: boolean;
 };
 
 type EntryRow = {
@@ -445,6 +454,7 @@ const toEntry = (row: EntryRow): SalaryEntry => ({
   trip: row.trip_id === null ? null : { id: idOf(row.trip_id), number: row.trip_number!, truckPlate: row.plate! },
   createdAt: row.created_at.toISOString(),
   createdBy: row.created_by_name,
+  cancelled: row.hidden_at !== null,
 });
 
 /**

@@ -16,9 +16,12 @@ import { registerExpenses } from "./expenses.js";
 import { registerFleet } from "./fleet.js";
 import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
+import { registerHistory } from "./history.js";
 import { isApiPath, pathnameOf, withoutInviteCode } from "./paths.js";
 import { registerPayments } from "./payments.js";
+import { createProofs, registerProofs } from "./proofs.js";
 import { registerRates, startRatesRefresh } from "./rates.js";
+import { TelegramError, WEBHOOK_PATH, botClient, webhookSecretOf, webhookUrlOf } from "./telegram-bot.js";
 import { registerTrips } from "./trips.js";
 
 export type AppOptions = {
@@ -50,6 +53,16 @@ export type AppOptions = {
   telegramBotToken?: string;
   /** The bot's username, handed to the web app for the Telegram Login Widget. */
   telegramBotUsername?: string;
+  /** The secret Telegram sends with every update of the bot; derived from the token when not given. */
+  telegramWebhookSecret?: string;
+  /** Where the Bot API is: https://api.telegram.org unless said. */
+  telegramApiBase?: string;
+  /**
+   * Tell Telegram, once the server is ready, where the updates of the bot go (setWebhook with `publicOrigin`, the
+   * secret and the updates the bot reads). A failure is logged and nothing more: the server runs, and the admin
+   * command `set-webhook` does the same by hand. Off unless asked for (main.ts asks on a real server).
+   */
+  registerTelegramWebhook?: boolean;
   /**
    * Sign-in by a bare Telegram id. For local runs and tests only: `loadConfig` turns it on only when NODE_ENV says
    * "development" or "test", and `production` here switches it off again.
@@ -181,7 +194,25 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   }
 
+  // The bot: it asks drivers for the proofs of their expenses and takes the files they send (proofs.ts). Its
+  // requests are short: a driver's request waits for the message the bot sends him, and must not wait long.
+  const botToken = options.telegramBotToken;
+  const bot = botToken === undefined ? null : botClient({ token: botToken, apiBase: options.telegramApiBase, fetch: fetchImpl, timeoutMs: 5_000 });
+  const webhookSecret = botToken === undefined ? undefined : webhookSecretOf(botToken, options.telegramWebhookSecret);
+  const proofs = createProofs({ pool: database.pool, now, timeZone, bot, botUsername: options.telegramBotUsername, log: app.log });
+  let webhookRegistration: Promise<void> | undefined;
+  if (options.registerTelegramWebhook && bot && webhookSecret !== undefined && publicOrigin) {
+    app.addHook("onReady", async () => {
+      // Not waited for: a Telegram that cannot be reached must not hold the start of the server.
+      webhookRegistration = bot.setWebhook(webhookUrlOf(publicOrigin), webhookSecret, ["message"]).then(
+        () => app.log.info("Telegram delivers the updates of the bot to this server"),
+        (error: unknown) => app.log.error({ telegram: error instanceof TelegramError ? error.code : "failed" }, "Telegram was not told where to deliver the updates of the bot; run the admin command set-webhook"),
+      );
+    });
+  }
+
   app.addHook("onClose", async () => {
+    await webhookRegistration;
     // First the refresh, which uses the database; a turn that is under way gives up and is waited for.
     await ratesRefresh?.stop();
     await database.close();
@@ -192,7 +223,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // is what keeps another site from acting with a signed-in person's cookie. No Origin header: not a browser
   // acting for a page (curl, a script), and such a client has no cookie of anyone else to abuse.
   app.addHook("onRequest", async (request, reply) => {
-    if (!STATE_CHANGING_METHODS.has(request.method) || !isApiPath(pathnameOf(request.url))) return;
+    const pathname = pathnameOf(request.url);
+    if (!STATE_CHANGING_METHODS.has(request.method) || !isApiPath(pathname)) return;
+    // Telegram's updates come from no page and carry no session: the secret of the webhook lets them in, or nothing does.
+    if (pathname === WEBHOOK_PATH) return;
     const origin = request.headers.origin;
     if (origin === undefined) return;
     const own = ownOrigin(request);
@@ -222,14 +256,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerFleet(app, { pool: database.pool });
   await registerCategories(app, { pool: database.pool });
   await registerRates(app, { pool: database.pool, now, timeZone, fetchImpl });
-  await registerCash(app, { pool: database.pool, now, timeZone });
+  await registerCash(app, { pool: database.pool, now, timeZone, proofs });
   await registerTrips(app, { pool: database.pool, now, timeZone });
   await registerClosing(app, { pool: database.pool, now, timeZone });
   await registerPayments(app, { pool: database.pool, now, timeZone });
   await registerAdvances(app, { pool: database.pool, now, timeZone });
-  await registerExpenses(app, { pool: database.pool, now, timeZone });
+  await registerExpenses(app, { pool: database.pool, now, timeZone, proofs });
   await registerExchanges(app, { pool: database.pool, now, timeZone });
-  await registerDriver(app, { pool: database.pool, now, timeZone });
+  await registerDriver(app, { pool: database.pool, now, timeZone, proofs });
+  await registerProofs(app, { pool: database.pool, now, timeZone, proofs, webhookSecret });
+  await registerHistory(app, { pool: database.pool });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({

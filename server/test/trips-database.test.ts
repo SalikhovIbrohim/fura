@@ -824,7 +824,7 @@ describe("the database of trips and loads", () => {
   });
 
   describe("the queue of the mirrors", () => {
-    it("takes an event about a trip of the company, and still no attachment", async () => {
+    it("takes an event about a trip of the company, and no attachment without a document", async () => {
       const id = await trip();
       const outbox = (columns: string, values: string, event: string, companyId = first) =>
         rejected(pool, `INSERT INTO outbox_messages (company_id, channel, event, ${columns}) VALUES ($1, 'telegram', '${event}', ${values})`, [companyId]);
@@ -836,17 +836,16 @@ describe("the database of trips and loads", () => {
       expect(await outbox("trip_id", "999999", "trip_closed")).toEqual({ code: FOREIGN_KEY, constraint: "outbox_messages_trip_fkey" });
       expect(await outbox("trip_id", String(other.trip), "trip_closed", second)).toEqual(ACCEPTED);
       expect(await outbox("channel", "'sheets'", "created").then((answer) => answer.code)).not.toBe("accepted");
-      // The attachments come with ticket 12: until then the guard stands.
-      expect(await outbox("trip_id, attachment_id", `${id}, 1`, "proof_added")).toEqual({ code: CHECK, constraint: "outbox_messages_no_attachments_yet" });
+      // The attachments came with ticket 12 (proofs-database.test.ts): a file is told with the document of its expense, never with a trip alone.
+      expect(await outbox("trip_id, attachment_id", `${id}, 1`, "proof_added")).toEqual({ code: CHECK, constraint: "outbox_messages_attachment_document_check" });
     });
   });
 
   describe("what the journal postponed until the trips came", () => {
-    it("the CHECKs that kept trips and loads out are gone, and the one that keeps attachments out is still there", async () => {
+    it("the CHECKs that kept trips and loads out are gone, and so is the one that kept attachments out (ticket 12)", async () => {
       const waiting = await pool.query<{ conname: string }>("SELECT conname FROM pg_constraint WHERE conname LIKE '%\\_yet' ORDER BY conname");
 
-      expect(waiting.rows.map((row) => row.conname)).toEqual(["outbox_messages_no_attachments_yet"]);
-      expect(await definition("outbox_messages_no_attachments_yet")).toBe("CHECK ((attachment_id IS NULL))");
+      expect(waiting.rows.map((row) => row.conname)).toEqual([]);
       for (const name of ["documents_no_trips_yet", "entry_lines_no_trips_yet", "expenses_no_trips_yet", "outbox_messages_no_trips_yet"]) {
         expect((await pool.query("SELECT 1 FROM pg_constraint WHERE conname = $1", [name])).rowCount, name).toBe(0);
       }

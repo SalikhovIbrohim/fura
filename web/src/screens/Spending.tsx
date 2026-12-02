@@ -20,6 +20,8 @@ import { useSession } from "@/session";
 import { routeText } from "@/trips";
 import { money } from "@/wallet";
 import { categoryName, exponentOf, isLoaded, OperationForm, useFresh } from "./Cash";
+import { HistoryButton, HistoryView } from "./History";
+import { ProofBadge, ProofsButton, ProofViewer } from "./Proofs";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
 /**
@@ -92,11 +94,7 @@ function ExpenseRow({ expense, exponent, load, showPlace = false, onMenu }: Expe
             {t("expense.liters", { value: formatLiters(expense.fuel.litersMilli) })} · {t("trips.km", { value: formatAmount(String(expense.fuel.odometerKm), 0) })}
           </span>
         )}
-        {expense.proofStatus === "waiting" && (
-          <Badge variant="outline" className="w-fit" data-proof="waiting">
-            {t("expense.proof.waiting")}
-          </Badge>
-        )}
+        <ProofBadge status={expense.proofStatus} count={expense.proofCount} />
       </span>
       {onMenu ? (
         <Button type="button" variant="ghost" size="icon" className="flex-none" aria-label={t("cash.actionsOf", { name: title })} onClick={onMenu}>
@@ -147,7 +145,7 @@ export function ExpenseList({ expenses, settings, currencies, loads = [], showPl
             exponent={exponentOf(currencies, expense.currency)}
             load={loads.find((load) => load.id === expense.loadId)}
             showPlace={showPlace}
-            onMenu={(expense.paidFrom === "wallet" ? mayChange : cashMenu) ? () => setOpen({ kind: "menu", expense }) : undefined}
+            onMenu={() => setOpen({ kind: "menu", expense })}
           />
         ))}
       </ul>
@@ -157,6 +155,7 @@ export function ExpenseList({ expenses, settings, currencies, loads = [], showPl
             <ExpenseMenu
               expense={open.expense}
               exponent={exponentOf(currencies, open.expense.currency)}
+              canChange={open.expense.paidFrom === "wallet" ? mayChange : cashMenu}
               onEdit={() => setOpen({ kind: "edit", expense: open.expense })}
               onCancelled={() => {
                 setOpen(null);
@@ -184,17 +183,17 @@ export function ExpenseList({ expenses, settings, currencies, loads = [], showPl
   );
 }
 
-type ExpenseMenuProps = { expense: Expense; exponent: number; onEdit: () => void; onCancelled: () => void; onStale: () => void };
+type ExpenseMenuProps = { expense: Expense; exponent: number; /** Whoever reads the menu may correct and cancel the expense; its proofs and its history are for every reader. */ canChange: boolean; onEdit: () => void; onCancelled: () => void; onStale: () => void };
 
 /**
  * The menu of an expense (one a driver paid, or one of the cash desk on the page of its trip): what it says, and what can be done with it. It is corrected (an expense in
  * "other" is moved to where it belongs this way) and cancelled, after a second step that asks, on the page itself.
  */
-function ExpenseMenu({ expense, exponent, onEdit, onCancelled, onStale }: ExpenseMenuProps) {
+function ExpenseMenu({ expense, exponent, canChange, onEdit, onCancelled, onStale }: ExpenseMenuProps) {
   const t = useT();
   const lang = useLang();
   const { lost, refused } = useSession();
-  const [step, setStep] = useState<"menu" | "confirm">("menu");
+  const [step, setStep] = useState<"menu" | "confirm" | "history" | "proofs">("menu");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TextKey | null>(null);
   const title = categoryName(expense.category, lang);
@@ -217,6 +216,9 @@ function ExpenseMenu({ expense, exponent, onEdit, onCancelled, onStale }: Expens
       setBusy(false);
     }
   }
+
+  if (step === "history") return <HistoryView entity="expense" id={expense.id} onBack={() => setStep("menu")} />;
+  if (step === "proofs") return <ProofViewer expenseId={expense.id} onBack={() => setStep("menu")} />;
 
   if (step === "confirm") {
     return (
@@ -257,24 +259,26 @@ function ExpenseMenu({ expense, exponent, onEdit, onCancelled, onStale }: Expens
         {expense.fuel && (
           <>
             <Fact name={t("expense.field.liters")}>{t("expense.liters", { value: formatLiters(expense.fuel.litersMilli) })}</Fact>
-            <Fact name={t("expense.field.odometer")}>{t("trips.km", { value: formatAmount(String(expense.fuel.odometerKm), 0) })}</Fact>
+            <Fact name={t("expense.detail.odometer")}>{t("trips.km", { value: formatAmount(String(expense.fuel.odometerKm), 0) })}</Fact>
           </>
         )}
       </dl>
-      {expense.proofStatus === "waiting" && (
-        <Badge variant="outline" className="w-fit">
-          {t("expense.proof.waiting")}
-        </Badge>
-      )}
+      <ProofBadge status={expense.proofStatus} count={expense.proofCount} />
       <div className="grid gap-2">
-        <Button type="button" variant="outline" className="justify-start" onClick={onEdit}>
-          <Icon name="edit" size={18} />
-          {t(expense.category.systemCode === "other" ? "expense.menu.move" : "cash.menu.edit")}
-        </Button>
-        <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
-          <Icon name="x" size={18} />
-          {t("cash.menu.cancel")}
-        </Button>
+        {expense.proofCount > 0 && <ProofsButton count={expense.proofCount} onClick={() => setStep("proofs")} />}
+        {canChange && (
+          <Button type="button" variant="outline" className="justify-start" onClick={onEdit}>
+            <Icon name="edit" size={18} />
+            {t(expense.category.systemCode === "other" ? "expense.menu.move" : "cash.menu.edit")}
+          </Button>
+        )}
+        <HistoryButton onClick={() => setStep("history")} />
+        {canChange && (
+          <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
+            <Icon name="x" size={18} />
+            {t("cash.menu.cancel")}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -351,7 +355,7 @@ export function ExchangeList({ exchanges, settings, currencies, showDriver, labe
     <>
       <ul className={listClass} aria-label={label}>
         {exchanges.map((exchange) => (
-          <ExchangeRow key={exchange.id} exchange={exchange} currencies={currencies} showDriver={showDriver} onMenu={admin ? () => setOpen({ kind: "menu", exchange }) : undefined} />
+          <ExchangeRow key={exchange.id} exchange={exchange} currencies={currencies} showDriver={showDriver} onMenu={() => setOpen({ kind: "menu", exchange })} />
         ))}
       </ul>
       <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
@@ -360,6 +364,7 @@ export function ExchangeList({ exchanges, settings, currencies, showDriver, labe
             <ExchangeMenu
               exchange={open.exchange}
               currencies={currencies}
+              canChange={admin}
               onEdit={() => setOpen({ kind: "edit", exchange: open.exchange })}
               onCancelled={() => {
                 setOpen(null);
@@ -387,10 +392,10 @@ export function ExchangeList({ exchanges, settings, currencies, showDriver, labe
 }
 
 /** The menu of an exchange, for the admin: what it says, a correction, and a cancellation after a second step that asks. */
-function ExchangeMenu({ exchange, currencies, onEdit, onCancelled, onStale }: { exchange: Exchange; currencies: readonly Currency[]; onEdit: () => void; onCancelled: () => void; onStale: () => void }) {
+function ExchangeMenu({ exchange, currencies, canChange, onEdit, onCancelled, onStale }: { exchange: Exchange; currencies: readonly Currency[]; canChange: boolean; onEdit: () => void; onCancelled: () => void; onStale: () => void }) {
   const t = useT();
   const { lost, refused } = useSession();
-  const [step, setStep] = useState<"menu" | "confirm">("menu");
+  const [step, setStep] = useState<"menu" | "confirm" | "history">("menu");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TextKey | null>(null);
   const gave = money(exchange.fromAmountMinor, exponentOf(currencies, exchange.fromCurrency), exchange.fromCurrency);
@@ -414,6 +419,8 @@ function ExchangeMenu({ exchange, currencies, onEdit, onCancelled, onStale }: { 
       setBusy(false);
     }
   }
+
+  if (step === "history") return <HistoryView entity="exchange" id={exchange.id} onBack={() => setStep("menu")} />;
 
   if (step === "confirm") {
     return (
@@ -457,14 +464,19 @@ function ExchangeMenu({ exchange, currencies, onEdit, onCancelled, onStale }: { 
         {exchange.trip !== null && <Fact name={t("advance.field.trip")}>{t("cash.tripOf", { number: exchange.trip.number })}</Fact>}
       </dl>
       <div className="grid gap-2">
-        <Button type="button" variant="outline" className="justify-start" onClick={onEdit}>
-          <Icon name="edit" size={18} />
-          {t("cash.menu.edit")}
-        </Button>
-        <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
-          <Icon name="x" size={18} />
-          {t("cash.menu.cancel")}
-        </Button>
+        {canChange && (
+          <Button type="button" variant="outline" className="justify-start" onClick={onEdit}>
+            <Icon name="edit" size={18} />
+            {t("cash.menu.edit")}
+          </Button>
+        )}
+        <HistoryButton onClick={() => setStep("history")} />
+        {canChange && (
+          <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
+            <Icon name="x" size={18} />
+            {t("cash.menu.cancel")}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -630,6 +642,8 @@ export function OtherExpenses() {
             settings={page}
             currencies={known}
             showPlace
+            // The list is the admin's alone, and he moves whatever waits in it: what a driver paid and what the cash desk paid.
+            cashMenu
             label={t("cash.tab.other")}
             onChanged={(message) => {
               toast(message);

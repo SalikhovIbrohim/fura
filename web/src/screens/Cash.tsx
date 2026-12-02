@@ -6,7 +6,6 @@ import {
   changeCashExpense,
   errorTextKey,
   fetchCash,
-  fetchCashHistory,
   fetchCashOperations,
   fetchCategories,
   fetchCurrencies,
@@ -21,6 +20,7 @@ import {
   type Fuel,
   type Load,
   type Trip,
+  addForgottenExpense,
 } from "@/api";
 import { amountToInput, dayAfter, dayProblem, formatAmount, magnitude, newId, parseAmount, pickableCategories } from "@/cash";
 import { Icon } from "@/components/icons";
@@ -42,6 +42,7 @@ import { dayText, momentText } from "@/rates";
 import { localName, newestOnly } from "@/reference";
 import { useSession } from "@/session";
 import { OPEN_TRIP_STATUSES, parseOdometer, routeText } from "@/trips";
+import { HistoryView } from "./History";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit, type Loaded } from "./reference/parts";
 
 /** The window that is open: a form of a new operation, the correction of an expense, or the menu of an operation. */
@@ -348,6 +349,12 @@ type FormProps = {
   presetTrip?: Pick<Trip, "id" | "number" | "truck" | "driver">;
   /** The litres and the odometer of the expense being corrected, when it has them (an expense a driver paid). */
   fuel?: Fuel | null;
+  /**
+   * The admin records an expense the driver of `presetTrip` paid from his wallet and forgot to enter: a new expense
+   * of that wallet on that trip, not of the cash desk. The category may be any that is tied to trips, and the litres
+   * and the odometer are asked when it has the fuel fields.
+   */
+  forgotten?: boolean;
   onDone: () => void;
 };
 
@@ -365,13 +372,13 @@ const fetchOpenTrips = (): Promise<Trip[]> => fetchTrips({ status: OPEN_TRIP_STA
  * paid from the wallet of its driver. It may go to any category that is tied to where it is put, whoever picks that
  * category in a form of his own, and to a trip of that driver alone.
  */
-export function OperationForm({ kind, editing, cash, currencies, presetTrip, fuel, onDone }: FormProps) {
+export function OperationForm({ kind, editing, cash, currencies, presetTrip, fuel, forgotten = false, onDone }: FormProps) {
   const t = useT();
   const lang = useLang();
   const state = useSubmit();
   const [ids] = useState(() => ({ id: newId(), expenseId: newId() }));
   const expense = kind === "cash_expense";
-  const wallet = editing?.kind === "driver_expense";
+  const wallet = editing?.kind === "driver_expense" || forgotten;
   const who = wallet ? "anyone" : "owner";
   // An expense of a closed period keeps its date on the screen; its correction is dated today by the server.
   const fromClosedPeriod = editing !== undefined && dayProblem(editing.docDate, cash.today, cash.closedThrough) === "closed";
@@ -463,6 +470,11 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, fue
         if (km === null || km === false) return "expense.badOdometer";
         figures = { litersMilli, odometerKm: km };
       }
+      if (forgotten && presetTrip) {
+        // The litres and the odometer are part of a fuel expense from the start: both, when the category asks.
+        if (wantsFuel && figures.litersMilli === undefined) return "expense.badLiters";
+        return addForgottenExpense(presetTrip.id, { id: ids.expenseId, documentId: ids.id, categoryId: leaf.id, docDate, currency, amountMinor, ...figures, ...(load === null ? {} : { loadId: load }) }).then(onDone);
+      }
       const input = { ...money, categoryId: leaf.id, scope, truckId: scope === "truck" ? Number(truckId) : null, tripId: scope === "trip" ? Number(tripId) : null, loadId: load };
       const sent = editing?.expenseId ? changeCashExpense(editing.expenseId, { ...input, ...figures }) : addCashExpense({ ...input, expenseId: ids.expenseId });
       return sent.then(onDone);
@@ -471,9 +483,9 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, fue
   const text = FORM_TEXT[kind];
   return (
     <FormFrame
-      title={t(wallet ? "expense.correct.title" : editing ? "cash.form.edit.title" : text.title)}
-      lead={t(wallet ? "expense.correct.lead" : editing ? "cash.form.edit.lead" : text.lead)}
-      submitLabel={t(editing ? "common.save" : "cash.form.submit")}
+      title={t(forgotten ? "trips.forgotten.title" : wallet ? "expense.correct.title" : editing ? "cash.form.edit.title" : text.title)}
+      lead={forgotten ? t("trips.forgotten.lead", { name: presetTrip?.driver.name ?? "" }) : t(wallet ? "expense.correct.lead" : editing ? "cash.form.edit.lead" : text.lead)}
+      submitLabel={t(forgotten ? "trips.forgotten.submit" : editing ? "common.save" : "cash.form.submit")}
       state={state}
       onSubmit={submit}
     >
@@ -574,7 +586,7 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, fue
               <Label>
                 {t("expense.field.odometer")}
                 <Input name="odometer" type="text" inputMode="numeric" autoComplete="off" placeholder="0" maxLength={12} value={odometer} onChange={(event) => setOdometer(event.target.value)} />
-                {!fuel && <span className="text-sm font-normal text-muted-foreground">{t("expense.fuelHint")}</span>}
+                {!fuel && !forgotten && <span className="text-sm font-normal text-muted-foreground">{t("expense.fuelHint")}</span>}
               </Label>
             </>
           )}
@@ -660,7 +672,7 @@ function OperationMenu({ operation, title, exponent, canEdit, onEdit, onCancelle
     }
   }
 
-  if (step === "history") return <OperationHistory operation={operation} exponent={exponent} onBack={() => setStep("menu")} />;
+  if (step === "history") return <HistoryView entity="cash-document" id={operation.id} onBack={() => setStep("menu")} />;
 
   if (step === "confirm") {
     return (
@@ -731,53 +743,5 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
       <dt className="text-muted-foreground">{name}</dt>
       <dd className="tabular-nums [overflow-wrap:anywhere]">{children}</dd>
     </>
-  );
-}
-
-/** The versions of an operation, the earliest first: what each said, who wrote it and when, and what became of it. */
-function OperationHistory({ operation, exponent, onBack }: { operation: CashOperation; exponent: number; onBack: () => void }) {
-  const t = useT();
-  const lang = useLang();
-  const fetcher = useCallback(() => fetchCashHistory(operation.id), [operation.id]);
-  const [versions, , reload] = useLoaded(fetcher);
-  const by = (name: string | null) => name ?? t("cash.system");
-  return (
-    <div className="grid gap-4">
-      <DialogTitle>{t("cash.history.title")}</DialogTitle>
-      <DialogDescription>{t("cash.history.lead")}</DialogDescription>
-      <LoadState value={versions} onRetry={reload} />
-      {Array.isArray(versions) && (
-        <ol className={listClass}>
-          {versions.map((version: CashOperation, index) => {
-            const scope = scopeText(version, t);
-            return (
-              <li key={version.id} className="grid gap-1 px-4 py-3" data-version={version.id}>
-                <span className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <span className="text-[13px] font-semibold tracking-wide text-muted-foreground uppercase">{t("cash.history.version", { number: index + 1 })}</span>
-                  <span className={cn("font-semibold whitespace-nowrap tabular-nums", version.hiddenAt !== null && "text-muted-foreground line-through decoration-1")}>
-                    {signed(version.amountMinor, exponent, version.currency)}
-                  </span>
-                </span>
-                <span className="[overflow-wrap:anywhere]">
-                  {operationTitle(version, t, lang)}
-                  {scope !== null && ` · ${scope}`} · {dayText(version.docDate)}
-                </span>
-                <span className="text-[13px] text-muted-foreground [overflow-wrap:anywhere]">{t("cash.history.created", { name: by(version.createdBy), date: momentText(version.createdAt) })}</span>
-                {version.hiddenAt === null ? (
-                  <Badge variant="secondary">{t("cash.history.current")}</Badge>
-                ) : (
-                  <span className="text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
-                    {t(version.replacedBy === null ? "cash.history.cancelled" : "cash.history.corrected", { name: by(version.hiddenBy), date: momentText(version.hiddenAt) })}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ol>
-      )}
-      <Button type="button" variant="outline" onClick={onBack}>
-        {t("cash.menu.back")}
-      </Button>
-    </div>
   );
 }

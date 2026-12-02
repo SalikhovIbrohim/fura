@@ -529,12 +529,12 @@ describe("the database of the journal", () => {
   });
 
   describe("what still waits for its table", () => {
-    it("a mirror row cannot name an attachment while that table is not there", async () => {
+    it("a mirror row cannot name an attachment that is not there (the table came with ticket 12, and the guard that stood in for it is gone)", async () => {
       const document = await committed(first, "cash_expense");
       const outbox = (columns: string, values: string, event = "created") =>
         rejected(pool, `INSERT INTO outbox_messages (company_id, channel, event, ${columns}) VALUES ($1, 'telegram', '${event}', ${values})`, [first]);
 
-      expect(await outbox("document_id, attachment_id", `'${document}', 1`, "proof_added")).toEqual({ code: CHECK, constraint: "outbox_messages_no_attachments_yet" });
+      expect(await outbox("document_id, attachment_id", `'${document}', 1`, "proof_added")).toEqual({ code: FOREIGN_KEY, constraint: "outbox_messages_attachment_fkey" });
     });
 
     it("a document that names a trip names its truck too", async () => {
@@ -552,24 +552,13 @@ describe("the database of the journal", () => {
       }
     });
 
-    it("once attachments are there, a mirror row names one only for the event of a proof", async () => {
+    it("a mirror row names an attachment only for the event of a proof (what it takes then is in proofs-database.test.ts)", async () => {
       const document = await committed();
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        // As ticket 12 will leave the table. Taken back below.
-        await client.query("ALTER TABLE outbox_messages DROP CONSTRAINT outbox_messages_no_attachments_yet");
-        const row = "INSERT INTO outbox_messages (company_id, channel, event, document_id, attachment_id) VALUES ($1, 'telegram', $2, $3, 1)";
+      const row = "INSERT INTO outbox_messages (company_id, channel, event, document_id, attachment_id) VALUES ($1, 'telegram', $2, $3, 1)";
 
-        expect(await refusedInside(client, row, [first, "created", document])).toEqual({ code: CHECK, constraint: "outbox_messages_attachment_check" });
-        expect(await refusedInside(client, row, [first, "proof_added", document])).toEqual(ACCEPTED);
-        // A second file of the same expense is a message of its own; the same file is not sent twice.
-        expect(await refusedInside(client, row.replace(", 1)", ", 2)"), [first, "proof_added", document])).toEqual(ACCEPTED);
-        expect(await refusedInside(client, row, [first, "proof_added", document])).toEqual({ code: UNIQUE, constraint: "outbox_messages_event_key" });
-      } finally {
-        await client.query("ROLLBACK");
-        client.release();
-      }
+      for (const event of ["created", "hidden"]) expect(await rejected(pool, row, [first, event, document]), event).toEqual({ code: CHECK, constraint: "outbox_messages_attachment_check" });
+      // And the event of a proof names one: a file is what it is about.
+      expect(await rejected(pool, "INSERT INTO outbox_messages (company_id, channel, event, document_id) VALUES ($1, 'telegram', 'proof_added', $2)", [first, document])).toEqual({ code: CHECK, constraint: "outbox_messages_proof_attachment_check" });
     });
 
     it("the columns of the trip, the load and the attachment are there with their types", async () => {

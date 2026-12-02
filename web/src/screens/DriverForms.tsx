@@ -16,6 +16,7 @@ import {
   type MyTrip,
   type OptionCategory,
   type Wallet,
+  fetchMyProofs,
 } from "@/api";
 import { amountToInput, formatAmount, newId, parseAmount } from "@/cash";
 import { alertVariants } from "@/components/ui/alert";
@@ -24,7 +25,7 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { dayChoices, dayName, destinationOf, exchangeChanged, exchangeHint, formatLiters, lastCurrency, leafOf, litersToInput, parseLiters, placeInLists, rateLine, rateTone, rememberCurrency, withKept } from "@/expenses";
+import { dayChoices, dayName, destinationOf, placeOfRecorded, exchangeChanged, exchangeHint, formatLiters, lastCurrency, leafOf, litersToInput, parseLiters, placeInLists, rateLine, rateTone, rememberCurrency, withKept } from "@/expenses";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
@@ -34,6 +35,8 @@ import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { parseOdometer } from "@/trips";
 import { money } from "@/wallet";
+import { HistoryButton, HistoryView } from "./History";
+import { BotButton, PhotoButton, ProofBadge, ProofsButton, ProofViewer } from "./Proofs";
 import { LoadState, useLoaded, useSubmit } from "./reference/parts";
 
 /**
@@ -264,9 +267,13 @@ function ExpenseFields({ options, editing, onSaved, onClose, onStale }: ExpenseF
 }
 
 /** A new expense that was saved: what was recorded, and, when its category asks for a proof, what to send to the bot. */
-function ExpenseSaved({ expense, proof, exponent, onClose }: { expense: MyExpense; proof: OptionCategory["proof"]; exponent: number; onClose: () => void }) {
+function ExpenseSaved({ expense: saved, proof, exponent, onClose }: { expense: MyExpense; proof: OptionCategory["proof"]; exponent: number; onClose: () => void }) {
   const t = useT();
   const lang = useLang();
+  // A photo attached right here settles the proof: the card then says so.
+  const [expense, setExpense] = useState(saved);
+  const [proofs] = useLoaded(fetchMyProofs);
+  const botLink = typeof proofs === "object" && proofs !== null ? proofs.bot.link : null;
   const waiting = expense.proofStatus === "waiting";
   return (
     <div className="grid gap-4" data-saved={expense.id} data-proof={expense.proofStatus}>
@@ -280,8 +287,18 @@ function ExpenseSaved({ expense, proof, exponent, onClose }: { expense: MyExpens
           </Badge>
           <span className="font-semibold">{t(proof === "photo" ? "expense.proof.sendPhoto" : "expense.proof.sendPhotoOrVideo")}</span>
           <span className="text-[15px]">{t("expense.proof.hint")}</span>
+          {/* The bot could not write to him: he has to open the chat and press Start first. */}
+          {!expense.botPrompted && botLink !== null && (
+            <span className="text-[15px] font-semibold" data-bot-hint>
+              {t("proof.startBot")}
+            </span>
+          )}
+          {botLink !== null && <BotButton link={botLink} />}
+          <PhotoButton expenseId={expense.id} onDone={setExpense} />
+          {proof === "photo_or_video" && <span className="text-[14px]">{t("proof.videoViaBot")}</span>}
         </div>
       )}
+      {!waiting && <ProofBadge status={expense.proofStatus} count={expense.proofCount} />}
       <Button type="button" size="lg" className="h-[60px] text-[19px]" onClick={onClose}>
         {t("expense.saved.done")}
       </Button>
@@ -522,11 +539,17 @@ function EntryActions({ editable, question, onEdit, cancel, onCancelled, onStale
   );
 }
 
-/** The card of an expense of the driver: what it says, and, while he may, the two things he can do with it. */
-export function ExpenseCard({ expense, exponentOf, onEdit, onCancelled, onStale }: CardProps & { expense: MyExpense }) {
+/** The card of an expense of the driver: what it says, its proof and its history, and, while he may, the two things he can do with it. */
+export function ExpenseCard({ expense: opened, exponentOf, onEdit, onCancelled, onStale }: CardProps & { expense: MyExpense }) {
   const t = useT();
   const lang = useLang();
-  const destination = destinationOf(expense.scope, expense.truckPlate === null ? null : { number: expense.trip?.number ?? 0, truckPlate: expense.truckPlate });
+  const [view, setView] = useState<"card" | "history" | "proofs">("card");
+  // A photo attached from the card changes the expense: the card shows it as it is now.
+  const [expense, setExpense] = useState(opened);
+  if (view === "history") return <HistoryView entity="expense" id={expense.id} mine onBack={() => setView("card")} />;
+  if (view === "proofs") return <ProofViewer expenseId={expense.id} mine onBack={() => setView("card")} />;
+  const place = placeOfRecorded(expense.scope, expense.truckPlate === null ? null : { number: expense.trip?.number ?? 0, truckPlate: expense.truckPlate });
+  const asksProof = !expense.cancelled && expense.proof !== "none" && expense.proofStatus !== "not_required";
   return (
     <div className="grid gap-4" data-expense={expense.id}>
       <DialogTitle className="text-[22px] [overflow-wrap:anywhere]">{categoryText(expense.category, lang)}</DialogTitle>
@@ -537,16 +560,27 @@ export function ExpenseCard({ expense, exponentOf, onEdit, onCancelled, onStale 
         {expense.fuel && (
           <>
             <Fact name={t("expense.field.liters")}>{t("expense.liters", { value: formatLiters(expense.fuel.litersMilli) })}</Fact>
-            <Fact name={t("expense.field.odometer")}>{t("trips.km", { value: formatAmount(String(expense.fuel.odometerKm), 0) })}</Fact>
+            <Fact name={t("expense.detail.odometer")}>{t("trips.km", { value: formatAmount(String(expense.fuel.odometerKm), 0) })}</Fact>
           </>
         )}
       </dl>
-      <p className="text-[15px] text-muted-foreground [overflow-wrap:anywhere]">{t(destination.key, destination.params)}</p>
-      {expense.proofStatus === "waiting" && (
-        <Badge variant="outline" className="w-fit" data-proof="waiting">
-          {t("expense.proof.waiting")}
-        </Badge>
+      <p className="text-[15px] text-muted-foreground [overflow-wrap:anywhere]" data-place>
+        {t(place.key, place.params)}
+      </p>
+      <ProofBadge status={expense.proofStatus} count={expense.proofCount} />
+      {asksProof && (
+        <PhotoButton
+          expenseId={expense.id}
+          onDone={(next) => {
+            setExpense(next);
+            onStale();
+          }}
+        />
       )}
+      <div className="grid gap-2">
+        {expense.proofCount > 0 && <ProofsButton count={expense.proofCount} onClick={() => setView("proofs")} />}
+        <HistoryButton onClick={() => setView("history")} />
+      </div>
       <EntryActions editable={expense.editable} question={t("expense.cancel.question")} onEdit={onEdit} cancel={() => cancelMyExpense(expense.id, expense.documentId)} onCancelled={onCancelled} onStale={onStale} />
     </div>
   );
@@ -555,7 +589,9 @@ export function ExpenseCard({ expense, exponentOf, onEdit, onCancelled, onStale 
 /** The card of an exchange of the driver: what he gave and got, at what rate beside the reference one, and what he can do with it. */
 export function ExchangeCard({ exchange, exponentOf, onEdit, onCancelled, onStale }: CardProps & { exchange: MyExchange }) {
   const t = useT();
+  const [history, setHistory] = useState(false);
   const tone = rateTone(exchange.rate, exchange.fromCurrency);
+  if (history) return <HistoryView entity="exchange" id={exchange.id} mine onBack={() => setHistory(false)} />;
   return (
     <div className="grid gap-4" data-exchange={exchange.id}>
       <DialogTitle className="text-[22px]">{t("wallet.movement.exchange")}</DialogTitle>
@@ -576,6 +612,7 @@ export function ExchangeCard({ exchange, exponentOf, onEdit, onCancelled, onStal
         {tone === "better" && <span className="text-success">{t("exchange.rate.better")}</span>}
       </div>
       {exchange.trip !== null && <p className="text-[15px] text-muted-foreground">{t("cash.tripOf", { number: exchange.trip.number })}</p>}
+      <HistoryButton onClick={() => setHistory(true)} />
       <EntryActions editable={exchange.editable} question={t("exchange.cancel.question")} onEdit={onEdit} cancel={() => cancelMyExchange(exchange.id, exchange.documentId)} onCancelled={onCancelled} onStale={onStale} />
     </div>
   );

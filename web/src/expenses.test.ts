@@ -302,6 +302,7 @@ describe("an expense a driver paid, in the shape the form of the cash desk corre
     amountMinor: "3800000",
     usdMinor: "40000",
     proofStatus: "waiting",
+    proofCount: 0,
     fuel: { litersMilli: "412500", odometerKm: 184250 },
     createdAt: "2026-11-26T07:00:00.000Z",
     createdBy: "Сардор",

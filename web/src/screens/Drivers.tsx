@@ -49,6 +49,7 @@ import { useTelegramBackButton } from "@/telegram";
 import { OPEN_TRIP_STATUSES } from "@/trips";
 import { advanceChanged, defaultTripId, isEmptyWallet, money, returnCurrency, signedMoney, tripChoices } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
+import { HistoryButton, HistoryView } from "./History";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 import { DriverSpending } from "./Spending";
 import { MovementRow } from "./Wallet";
@@ -526,7 +527,7 @@ type EntryMenuProps = { entry: SalaryEntry; driverId: number; exponent: number; 
 function SalaryEntryMenu({ entry, driverId, exponent, onCancelled, onStale }: EntryMenuProps) {
   const t = useT();
   const { lost, refused } = useSession();
-  const [step, setStep] = useState<"menu" | "confirm">("menu");
+  const [step, setStep] = useState<"menu" | "confirm" | "history">("menu");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TextKey | null>(null);
   const payout = entry.kind === "salary_payout";
@@ -550,6 +551,8 @@ function SalaryEntryMenu({ entry, driverId, exponent, onCancelled, onStale }: En
       setBusy(false);
     }
   }
+
+  if (step === "history") return <HistoryView entity="cash-document" id={entry.documentId} onBack={() => setStep("menu")} />;
 
   if (step === "confirm") {
     return (
@@ -587,6 +590,7 @@ function SalaryEntryMenu({ entry, driverId, exponent, onCancelled, onStale }: En
         {entry.currency !== "USD" && <Fact name={t("cash.detail.usd")}>{dollars(t, magnitude(entry.usdMinor))}</Fact>}
         <Fact name={t("cash.detail.by")}>{entry.createdBy ?? t("cash.system")}</Fact>
       </dl>
+      <HistoryButton onClick={() => setStep("history")} />
       <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
         <Icon name="x" size={18} />
         {t("salary.cancel.menu")}
@@ -878,7 +882,7 @@ type MenuProps = {
 function AdvanceMenu({ advance, exponent, canEdit, onEdit, onCancelled, onUnconfirmed, onStale }: MenuProps) {
   const t = useT();
   const { lost, refused } = useSession();
-  const [step, setStep] = useState<"menu" | "confirm">("menu");
+  const [step, setStep] = useState<"menu" | "confirm" | "history">("menu");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TextKey | null>(null);
   const confirmed = advance.status === "confirmed";
@@ -909,6 +913,8 @@ function AdvanceMenu({ advance, exponent, canEdit, onEdit, onCancelled, onUnconf
       setBusy(false);
     }
   }
+
+  if (step === "history") return <HistoryView entity="advance" id={advance.id} onBack={() => setStep("menu")} />;
 
   if (step === "confirm") {
     return (
@@ -948,6 +954,7 @@ function AdvanceMenu({ advance, exponent, canEdit, onEdit, onCancelled, onUnconf
         <Fact name={t("cash.detail.by")}>{advance.issuedBy ?? t("cash.system")}</Fact>
       </dl>
       <div className="grid gap-2">
+        <HistoryButton onClick={() => setStep("history")} />
         {confirmed ? (
           <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
             <Icon name="x" size={18} />

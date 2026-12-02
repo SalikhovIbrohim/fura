@@ -46,6 +46,8 @@ export type Expense = {
   amountMinor: string;
   usdMinor: string;
   proofStatus: ProofStatus;
+  /** How many files were sent as its proof (docs/data-model.md, 5.6: they hang on the expense, whatever was corrected). */
+  proofCount: number;
   fuel: Fuel | null;
   createdAt: string;
   createdBy: string | null;
@@ -83,6 +85,11 @@ export type ExpenseRow = {
   amount_minor: string;
   usd_minor: string;
   proof_status: ProofStatus;
+  /** What the category of the expense asks for now: "none", "photo", "photo_or_video". */
+  proof: "none" | "photo" | "photo_or_video";
+  proof_count: number;
+  /** The message of the bot that asked the driver for the proof; null while the bot has not reached him. */
+  bot_prompt_message_id: string | null;
   liters_milli: string | null;
   odometer_km: number | null;
   created_at: Date;
@@ -100,7 +107,9 @@ const EXPENSES_SQL = `
          e.paid_from, e.driver_id, dr.name AS driver_name, e.scope, e.trip_id, t.number AS trip_number, t.status AS trip_status,
          e.truck_id, k.plate, e.load_id, e.currency_code, e.amount_minor::text AS amount_minor,
          (SELECT COALESCE(sum(x.usd_minor), 0)::text FROM entry_lines x WHERE x.document_id = e.document_id AND x.account = 'expense') AS usd_minor,
-         e.proof_status, f.liters_milli::text AS liters_milli, f.odometer_km,
+         e.proof_status, c.proof, e.bot_prompt_message_id,
+         (SELECT count(*)::int FROM attachments a WHERE a.company_id = e.company_id AND a.expense_id = e.id) AS proof_count,
+         f.liters_milli::text AS liters_milli, f.odometer_km,
          e.created_at, author.name AS created_by_name
     FROM expenses e
     JOIN documents d ON d.company_id = e.company_id AND d.id = e.document_id
@@ -155,6 +164,7 @@ export const toExpense = (row: ExpenseRow): Expense => ({
   amountMinor: row.amount_minor,
   usdMinor: row.usd_minor,
   proofStatus: row.proof_status,
+  proofCount: row.proof_count,
   fuel: fuelOf(row),
   createdAt: row.created_at.toISOString(),
   createdBy: row.created_by_name,

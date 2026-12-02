@@ -5,11 +5,11 @@ import { buildApp } from "../../src/app.js";
 import { withTransaction } from "../../src/db.js";
 import { migrate } from "../../src/migrate.js";
 import { bankStub, type BankStub } from "./bank.js";
+import { TEST_BOT_TOKEN, botStub, type BotStub } from "./bot.js";
 
 const adminUrl = process.env.TEST_DATABASE_URL ?? "postgres://safar_test:safar_test@localhost:5432/postgres";
 
-/** The token of a bot that does not exist: tests sign Telegram's data with it the way Telegram would. */
-export const TEST_BOT_TOKEN = "7000000001:AAF-test-token-of-no-real-bot_0123456789";
+export { TEST_BOT_TOKEN };
 
 /** What the developer does with the admin commands, bound to this app's database. */
 export type TestAdmin = {
@@ -28,6 +28,8 @@ export type TestApp = {
   setNow(date: Date): void;
   /** The central bank as this app sees it: a stub, down until a test says what it answers. No test reaches the real one. */
   readonly bank: BankStub;
+  /** The Bot API of Telegram as this app sees it: a stub that takes what the bot sends. No test reaches the real one. */
+  readonly telegram: BotStub;
   /** Every route the application has registered: its method and its path as declared ("/api/trips/:id"). */
   readonly routes: ReadonlyArray<{ method: string; url: string }>;
   close(): Promise<void>;
@@ -45,6 +47,10 @@ type StartOptions = {
   /** The token of the Telegram bot; TEST_BOT_TOKEN unless said. `null` leaves Telegram sign-in unconfigured. */
   telegramBotToken?: string | null;
   telegramBotUsername?: string;
+  /** The secret of the webhook; derived from the token of the bot unless said. */
+  telegramWebhookSecret?: string;
+  /** Tell Telegram (the stub) where the updates go once the app is ready, as a real server does. */
+  registerTelegramWebhook?: boolean;
   /** Sign-in by a bare Telegram id: on unless said, it is how most tests sign in. Never on with `production`. */
   devLogin?: boolean;
   /** Gets the server's log lines, for tests that look at what is logged. */
@@ -75,6 +81,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
   };
 
   const bank = bankStub();
+  const telegram = botStub();
   let baseUrl = "";
   try {
     if (blank) await migrate(pool);
@@ -91,7 +98,13 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       logger: options.logStream ? { stream: options.logStream } : undefined,
       now: () => clock ?? new Date(),
       timeZone: options.timeZone,
-      fetch: bank.fetch,
+      telegramWebhookSecret: options.telegramWebhookSecret,
+      registerTelegramWebhook: options.registerTelegramWebhook,
+      // One way out of the process, and two stubs behind it: Telegram's addresses go to its stub, anything else to the bank's.
+      fetch: (input, init) => {
+        const address = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        return telegram.handles(address) ? telegram.fetch(input, init) : bank.fetch(input, init);
+      },
       ratesAutoRefresh: options.ratesAutoRefresh,
     });
     await app.listen({ port: 0, host: "127.0.0.1" });
@@ -124,6 +137,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       clock = date;
     },
     bank,
+    telegram,
     routes: app.routeList,
     close: stopAll,
   };

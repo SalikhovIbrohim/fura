@@ -17,14 +17,18 @@ import {
   driverLoads,
   earliestDriverDay,
   recordDriverExpense,
+  toMyExpense,
   tripInTransit,
   type DriverExpenseBody,
   type DriverExpenseEdit,
   type DriverTrip,
+  type MyExpense,
 } from "./expenses.js";
+import { expensesWhere } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal } from "./forms.js";
 import type { Acting } from "./journal.js";
 import { effectiveRates } from "./rates.js";
+import type { Proofs } from "./proofs.js";
 import { ID, ID_PARAMS, Refusal, badRequest, change, notFound } from "./reference.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDriver, walletMovements, walletOf, type SessionDriver } from "./wallet.js";
 
@@ -128,12 +132,23 @@ const CONSTRAINTS: Record<string, Refusal> = {
 /** The same for the closing of his trip, where the reading that does not fit is the one at the end. */
 const CLOSE_CONSTRAINTS: Record<string, Refusal> = { ...CONSTRAINTS, ...CLOSING_CONSTRAINTS };
 
-export type DriverRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string };
+export type DriverRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string; proofs: Proofs };
 
 /** The routes of the signed-in driver. Every query here is bound to the company of the session and to the driver's own card. */
 export async function registerDriver(app: FastifyInstance, options: DriverRoutesOptions) {
-  const { pool, now, timeZone } = options;
+  const { pool, now, timeZone, proofs } = options;
   const drivers = { onRequest: [app.authenticate, requireDriver] };
+
+  /**
+   * An expense that was just written, as its driver is answered: when it waits for a proof the bot has first been
+   * asked to tell him so (after the transaction, never inside it), and the answer says whether the bot reached him.
+   */
+  const afterWrite = async (request: FastifyRequest, expense: MyExpense): Promise<MyExpense> => {
+    if (expense.proofStatus !== "waiting" || expense.botPrompted || expense.cancelled) return expense;
+    await proofs.prompt(request.auth!.company.id, expense.id);
+    const [row] = await expensesWhere(pool, request.auth!.company.id, "e.id = $2", [expense.id]);
+    return row ? toMyExpense(row, businessDay(now(), timeZone)) : expense;
+  };
 
   const acting = (request: FastifyRequest): Acting => ({ companyId: request.auth!.company.id, actor: request.auth!.user.id, at: now(), timeZone });
 
@@ -286,14 +301,14 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
   app.post<{ Body: DriverExpenseBody }>("/api/me/expenses", { ...drivers, schema: { body: EXPENSE_CREATE_BODY } }, async (request, reply) => {
     const result = await act(request, reply, (client, driver) => recordDriverExpense(client, acting(request), driver.id, request.body));
     if (reply.sent || !result) return reply;
-    return reply.code(result.created ? 201 : 200).send({ expense: result.expense });
+    return reply.code(result.created ? 201 : 200).send({ expense: await afterWrite(request, result.expense) });
   });
 
   // He corrects his own expense, while he may (409 `locked` after), and only what his form showed (409 `changed`).
   app.put<{ Params: { id: string }; Body: DriverExpenseEdit }>("/api/me/expenses/:id", { ...drivers, schema: { params: FORM_PARAMS, body: EXPENSE_EDIT_BODY } }, async (request, reply) => {
     const expense = await act(request, reply, (client, driver) => correctDriverExpense(client, acting(request), driver.id, request.params.id, request.body));
-    if (reply.sent) return reply;
-    return { expense };
+    if (reply.sent || !expense) return reply;
+    return { expense: await afterWrite(request, expense) };
   });
 
   app.post<{ Params: { id: string }; Body: { currentDocumentId: string } }>("/api/me/expenses/:id/cancel", { ...drivers, schema: { params: FORM_PARAMS, body: CANCEL_BODY } }, async (request, reply) => {

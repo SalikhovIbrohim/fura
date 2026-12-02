@@ -1,3 +1,4 @@
+import type { History, HistoryEntity } from "./history";
 import type { Lang, TextKey } from "./i18n";
 
 /** The calls of the server's API, as the contract of the first ticket gives them. Errors carry a machine code. */
@@ -264,6 +265,8 @@ export type Expense = {
   amountMinor: string;
   usdMinor: string;
   proofStatus: ProofStatus;
+  /** How many files were sent as its proof. */
+  proofCount: number;
   fuel: Fuel | null;
   createdAt: string;
   createdBy: string | null;
@@ -360,6 +363,8 @@ export type SalaryEntry = {
   trip: { id: number; number: number; truckPlate: string } | null;
   createdAt: string;
   createdBy: string | null;
+  /** On the answer to a payout or an offset sent again after it was cancelled; the lists hold only what stands. */
+  cancelled: boolean;
 };
 
 /** Every driver with his salary; the total is what is left to pay to all of them together. */
@@ -637,6 +642,10 @@ export type MyExpense = {
   amountMinor: string;
   usdMinor: string;
   proofStatus: ProofStatus;
+  /** What its category asks for as a proof, how many files he has sent, and whether the bot has reached him about it. */
+  proof: Proof;
+  proofCount: number;
+  botPrompted: boolean;
   fuel: Fuel | null;
   hasFuelFields: boolean;
   hasLoadField: boolean;
@@ -748,6 +757,13 @@ const ERROR_TEXT = {
   already_confirmed: "error.already_confirmed",
   odometer_start_missing: "error.odometer_start_missing",
   odometer_below_start: "error.odometer_below_start",
+  telegram_unavailable: "error.telegram_unavailable",
+  bot_not_started: "error.bot_not_started",
+  proof_not_required: "error.proof_not_required",
+  too_large_to_show: "error.too_large_to_show",
+  unsupported_media_type: "error.unsupported_media_type",
+  payload_too_large: "error.payload_too_large",
+  file_used: "error.file_used",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -1023,3 +1039,61 @@ export const fetchExchanges = (filter: { driverId?: number; tripId?: number; bef
 /** The admin corrects an exchange; `currentDocumentId` is the document the form showed. */
 export const changeExchange = (id: string, input: ExchangeInput & { currentDocumentId: string }) => request<{ exchange: Exchange }>("PUT", `/api/exchanges/${id}`, input).then((answer) => answer.exchange);
 export const cancelExchange = (id: string, currentDocumentId: string) => request<{ exchange: Exchange }>("POST", `/api/exchanges/${id}/cancel`, { currentDocumentId }).then((answer) => answer.exchange);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Proofs of expenses
+
+export type AttachmentKind = "photo" | "video" | "video_note";
+
+/**
+ * A file sent as the proof of an expense. `source`: sent to the bot in the chat, or picked in the form of the
+ * expense (which may be an old picture from the gallery). `tooLarge`: above the 20 MB a bot may download, so the app
+ * cannot show it.
+ */
+export type Attachment = { id: number; kind: AttachmentKind; source: "chat" | "form"; sizeBytes: number | null; durationSeconds: number | null; createdAt: string; sentBy: string | null; tooLarge: boolean };
+
+/** What waits for a proof from the driver, oldest first, and where the bot is (`link` is null when the server does not know its name). */
+export type MyProofs = { bot: { configured: boolean; link: string | null }; waiting: MyExpense[] };
+
+export const fetchMyProofs = () => request<MyProofs>("GET", "/api/me/proofs");
+
+/** The files of an expense: for the owner and the admin, or (`mine`) for the driver who paid it. */
+export const fetchAttachments = (expenseId: string, mine = false) => request<{ attachments: Attachment[] }>("GET", `${mine ? "/api/me" : "/api"}/expenses/${expenseId}/attachments`).then((answer) => answer.attachments);
+
+/**
+ * The bytes of a file, through the server (the browser never talks to Telegram), as an address of this page's own to
+ * show it by. Whoever shows it gives the address back with `URL.revokeObjectURL` when it is not needed any more.
+ */
+export async function fetchAttachmentFile(id: number, mine = false): Promise<{ url: string; type: string }> {
+  let response: Response;
+  try {
+    response = await fetch(`${mine ? "/api/me" : "/api"}/attachments/${id}/file`, { credentials: "same-origin" });
+  } catch {
+    throw new ApiError("network", 0);
+  }
+  if (!response.ok) throw new ApiError(errorCodeOf(response.status, await response.json().catch(() => null)), response.status);
+  const blob = await response.blob();
+  return { url: URL.createObjectURL(blob), type: blob.type };
+}
+
+/** A photo picked in the form of an expense: the file itself is the body. The server passes it to Telegram and records it as a proof. */
+export async function uploadExpensePhoto(expenseId: string, file: Blob): Promise<{ expense: MyExpense; attachments: Attachment[] }> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/me/expenses/${expenseId}/photo`, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/octet-stream" }, body: file });
+  } catch {
+    throw new ApiError("network", 0);
+  }
+  const parsed: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw new ApiError(errorCodeOf(response.status, parsed), response.status);
+  return parsed as { expense: MyExpense; attachments: Attachment[] };
+}
+
+/** The admin records an expense a driver forgot, on a trip of his: from his wallet, as his own form would. */
+export const addForgottenExpense = (tripId: number, input: MyExpenseInput & { id: string }) => request<{ expense: Expense }>("POST", `/api/trips/${tripId}/driver-expenses`, input).then((answer) => answer.expense);
+
+// ---------------------------------------------------------------------------------------------------------------
+// History
+
+/** The history of an entry: for the owner and the admin any entry, for a driver (`mine`) his own expense or exchange. */
+export const fetchHistory = (entity: HistoryEntity, id: string | number, mine = false) => request<History>("GET", `${mine ? "/api/me" : "/api"}/history/${entity}/${id}`);

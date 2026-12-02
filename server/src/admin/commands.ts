@@ -11,12 +11,13 @@ import {
   lockCompanyMembers,
   type Role,
 } from "../accounts.js";
-import { botUsernameOf, publicOriginOf } from "../config.js";
+import { botUsernameOf, publicOriginOf, telegramApiBaseOf, webhookSecretSettingOf } from "../config.js";
 import { withTransaction } from "../db.js";
 import { createInvite, inviteLinks } from "../invites.js";
 import { migrate } from "../migrate.js";
 import { cleanName } from "../names.js";
 import { parseTelegramId } from "../telegram-auth.js";
+import { TelegramError, botClient, webhookSecretOf, webhookUrlOf } from "../telegram-bot.js";
 
 /** A mistake of the person at the command line: shown as one line, without a stack trace. */
 export class AdminError extends Error {}
@@ -39,6 +40,12 @@ Commands:
                                       for Telegram (needs TELEGRAM_BOT_USERNAME) and the one for a browser
                                       (needs PUBLIC_ORIGIN); the link is good for 7 days
   list-members   --company <id>
+  set-webhook                         tell Telegram to deliver what people send to the bot to this server
+                                      (<PUBLIC_ORIGIN>/api/telegram/webhook, with the secret). The server does
+                                      this itself at every start; this is the same by hand. Needs
+                                      TELEGRAM_BOT_TOKEN and PUBLIC_ORIGIN
+  webhook-info                        what Telegram says of the bot: where it delivers, how many updates wait,
+                                      the last error of a delivery. Needs TELEGRAM_BOT_TOKEN
 
 The database is DATABASE_URL (see .env.example).`;
 
@@ -71,7 +78,28 @@ function roleOption(value: string | undefined): Role {
 }
 
 /** The settings the invite links are made of, as the server reads them. */
-export type AdminEnv = { TELEGRAM_BOT_USERNAME?: string; PUBLIC_ORIGIN?: string };
+export type AdminEnv = { TELEGRAM_BOT_USERNAME?: string; PUBLIC_ORIGIN?: string; TELEGRAM_BOT_TOKEN?: string; TELEGRAM_WEBHOOK_SECRET?: string; TELEGRAM_API_BASE?: string };
+
+/** The bot of the installation as the commands about it need it; an `AdminError` when the settings do not name one. */
+function botOf(env: AdminEnv, fetchImpl: typeof fetch) {
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token) throw new AdminError("Set TELEGRAM_BOT_TOKEN (see .env.example): the command talks to Telegram as the bot");
+  try {
+    return { token, bot: botClient({ token, apiBase: telegramApiBaseOf(env), fetch: fetchImpl }), secret: webhookSecretOf(token, webhookSecretSettingOf(env)) };
+  } catch (error) {
+    throw new AdminError((error as Error).message);
+  }
+}
+
+/** Runs a command that asks Telegram; what Telegram refused is one line for the person, never with the token in it. */
+async function askTelegram<Result>(work: () => Promise<Result>): Promise<Result> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof TelegramError) throw new AdminError(error.message);
+    throw error;
+  }
+}
 
 /**
  * Runs one admin command against the database of `pool`. `print` gets the lines a person reads; `env` is where the
@@ -82,6 +110,7 @@ export async function runAdminCommand(
   argv: string[],
   print: (line: string) => void,
   env: AdminEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -164,6 +193,34 @@ export async function runAdminCommand(
       for (const member of members) {
         print([member.userId, member.telegramId, member.role, member.isActive ? "active" : "inactive", member.name].join("\t"));
       }
+      break;
+    }
+    case "set-webhook": {
+      const { bot, secret } = botOf(env, fetchImpl);
+      let origin: string | undefined;
+      try {
+        origin = publicOriginOf(env);
+      } catch (error) {
+        throw new AdminError((error as Error).message);
+      }
+      if (!origin) throw new AdminError("Set PUBLIC_ORIGIN (see .env.example): it is the address Telegram delivers the updates to");
+      if (!origin.startsWith("https://")) throw new AdminError(`Telegram delivers only to an https address, and PUBLIC_ORIGIN is ${origin}`);
+      const url = webhookUrlOf(origin);
+      const me = await askTelegram(async () => {
+        await bot.setWebhook(url, secret, ["message"]);
+        return bot.getMe();
+      });
+      print(`Telegram now delivers the updates of @${me.username} to ${url}`);
+      break;
+    }
+    case "webhook-info": {
+      const { bot } = botOf(env, fetchImpl);
+      const [me, info] = await askTelegram(async () => [await bot.getMe(), await bot.getWebhookInfo()] as const);
+      print(`Bot: @${me.username}`);
+      print(`Webhook: ${info.url === "" ? "(not set: Telegram delivers nothing)" : info.url}`);
+      print(`Updates waiting: ${info.pendingUpdateCount}`);
+      print(`Last error: ${info.lastErrorMessage === null ? "none" : `${info.lastErrorMessage}${info.lastErrorAt ? ` (${info.lastErrorAt.toISOString()})` : ""}`}`);
+      if (info.allowedUpdates) print(`Updates asked for: ${info.allowedUpdates.join(", ")}`);
       break;
     }
     default:
