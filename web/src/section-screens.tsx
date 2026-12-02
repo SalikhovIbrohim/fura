@@ -6,6 +6,7 @@ import { Launch } from "./screens/Launch";
 import { MonthEnd } from "./screens/MonthEnd";
 import { People } from "./screens/People";
 import { Reference } from "./screens/Reference";
+import { Reports } from "./screens/Reports";
 import { Settings } from "./screens/Settings";
 import { Trips } from "./screens/Trips";
 import { Wallet } from "./screens/Wallet";
@@ -14,6 +15,7 @@ import type { SectionKey } from "./sections";
 /** The screen of every section. A screen takes what it needs from `useSession`. */
 export const SECTION_SCREENS: Record<SectionKey, ComponentType> = {
   home: Home,
+  reports: Reports,
   wallet: Wallet,
   cash: CashSection,
   trips: Trips,

@@ -4,12 +4,26 @@ import { DICTIONARY } from "./i18n";
 import { SECTIONS, sectionsOf, TAB_SLOTS, tabsOf, type SectionKey } from "./sections";
 
 describe("the sections of a role", () => {
-  it("gives the admin the home, the cash desk, the trips, the debts, the people, the reference lists, the closing of the month, the launch day and the settings", () => {
-    expect(sectionsOf("admin")).toEqual(["home", "cash", "trips", "debts", "people", "reference", "closing", "launch", "settings"]);
+  it("gives the admin the reports, the cash desk, the trips, the debts, the people, the reference lists, the closing of the month, the launch day and the settings", () => {
+    expect(sectionsOf("admin")).toEqual(["reports", "cash", "trips", "debts", "people", "reference", "closing", "launch", "settings"]);
   });
 
-  it("gives the owner the home, the cash desk, the trips, the debts and the settings", () => {
-    expect(sectionsOf("owner")).toEqual(["home", "cash", "trips", "debts", "settings"]);
+  it("gives the owner the reports, the cash desk, the trips, the debts and the settings", () => {
+    expect(sectionsOf("owner")).toEqual(["reports", "cash", "trips", "debts", "settings"]);
+  });
+
+  it("keeps the reports for the owner and the admin: the office and a driver never see them, and they are where both start", () => {
+    expect(SECTIONS.reports.roles).toEqual(["admin", "owner"]);
+    for (const role of ["driver", "office"] as const) expect(sectionsOf(role), role).not.toContain("reports");
+    // The first screen of both is the summary: no home with nothing on it before the figures.
+    for (const role of ["admin", "owner"] as const) {
+      expect(sectionsOf(role)[0], role).toBe("reports");
+      expect(sectionsOf(role), role).not.toContain("home");
+      expect(tabsOf(sectionsOf(role)), role).toContain("reports");
+    }
+    expect(SECTIONS.home.roles).toEqual(["office"]);
+    expect(DICTIONARY.ru[SECTIONS.reports.label]).toBe("Отчёты");
+    expect(DICTIONARY.uz[SECTIONS.reports.label]).toBe("Hisobotlar");
   });
 
   it("gives the driver the wallet and the settings, and the office the home and the settings", () => {
@@ -22,7 +36,7 @@ describe("the sections of a role", () => {
     expect(sectionsOf("driver")[0]).toBe("wallet");
     for (const role of ROLES.filter((item) => item !== "driver")) expect(sectionsOf(role), role).not.toContain("wallet");
     // A driver has nothing of what the others see of the money: no cash desk, no trips with their income, no debts.
-    for (const key of ["home", "cash", "trips", "debts", "people", "reference"] as const) expect(sectionsOf("driver"), key).not.toContain(key);
+    for (const key of ["home", "reports", "cash", "trips", "debts", "people", "reference"] as const) expect(sectionsOf("driver"), key).not.toContain(key);
   });
 
   it("gives the owner and the admin no section of their own for the drivers: the bar of a phone is full, they are a tab of the cash desk", () => {
@@ -95,10 +109,11 @@ describe("the sections of a role", () => {
     expect(DICTIONARY.uz[SECTIONS.wallet.label]).toBe("Hamyon");
   });
 
-  it("starts a driver at the wallet and everybody else at the home, and ends every role at the settings", () => {
+  it("starts a driver at the wallet, the office at the home, the owner and the admin at the reports, and ends every role at the settings", () => {
+    const first = { driver: "wallet", office: "home", owner: "reports", admin: "reports" } as const;
     for (const role of ROLES) {
       const sections = sectionsOf(role);
-      expect(sections[0], role).toBe(role === "driver" ? "wallet" : "home");
+      expect(sections[0], role).toBe(first[role]);
       expect(sections.at(-1), role).toBe("settings");
     }
   });
@@ -106,7 +121,8 @@ describe("the sections of a role", () => {
 
 describe("the bottom bar of a phone", () => {
   it("holds every section while they fit", () => {
-    expect(tabsOf(sectionsOf("owner"))).toEqual(["home", "cash", "trips", "debts", "settings"]);
+    expect(tabsOf(sectionsOf("owner"))).toEqual(["reports", "cash", "trips", "debts", "settings"]);
+    expect(tabsOf(sectionsOf("office"))).toEqual(["home", "settings"]);
     expect(tabsOf(sectionsOf("driver"))).toEqual(["wallet", "settings"]);
   });
 
@@ -128,7 +144,7 @@ describe("the bottom bar of a phone", () => {
     const sections = sectionsOf("admin");
     const tabs = tabsOf(sections);
 
-    expect(tabs).toEqual(["home", "cash", "trips", "debts", "settings"]);
+    expect(tabs).toEqual(["reports", "cash", "trips", "debts", "settings"]);
     expect(sections.filter((key) => !tabs.includes(key))).toEqual(["people", "reference", "closing", "launch"]);
   });
 

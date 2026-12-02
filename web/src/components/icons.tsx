@@ -25,6 +25,9 @@ const ICONS = {
   // A calendar with a tick: the month that is closed. A flag: the day the books start.
   calendar: "M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM4 10h16M8 3v4M16 3v4M9 15.2l2 2 4-4",
   flag: "M5 21V4M5 4.5h12.5l-2.5 4 2.5 4H5",
+  // Three bars on a line: the reports. An arrow into a tray: a file to save.
+  chart: "M4 20h16M7 20v-7M12 20V5M17 20v-10",
+  download: "M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14",
 } as const;
 
 export type IconName = keyof typeof ICONS;

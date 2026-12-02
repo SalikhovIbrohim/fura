@@ -16,16 +16,19 @@ type SectionInfo = {
  * until it has one.
  *
  * The first section of a person is where the app opens. A driver's is the wallet: what he was handed, what he holds.
- * The others open at the home screen. The money on the drivers' hands has no section of its own for the owner and the
- * admin: the bottom bar of a phone is full (four sections and the settings), so it is a tab of the cash desk, two taps
- * away like everything else.
+ * The owner's and the admin's is the reports, which open at the summary: where the money is and what the month made.
+ * The office, which has no screens of its own yet, opens at the home screen; the owner and the admin have no home
+ * screen any more (the bottom bar of a phone holds four sections and the settings, and the summary says more than a
+ * greeting did). The money on the drivers' hands has no section of its own for the owner and the admin for the same
+ * reason: it is a tab of the cash desk, two taps away like everything else.
  *
  * The closing of the month and the launch day (the opening balances) are the admin's alone, like the people and the
  * reference lists: on a phone they open from the settings. An owner reads through which day the periods are closed
  * in his settings.
  */
 export const SECTIONS = {
-  home: { label: "section.home", icon: "home", roles: ["admin", "owner", "office"] },
+  home: { label: "section.home", icon: "home", roles: ["office"] },
+  reports: { label: "section.reports", icon: "chart", roles: ["admin", "owner"] },
   wallet: { label: "section.wallet", icon: "wallet", roles: ["driver"] },
   cash: { label: "section.cash", icon: "cash", roles: ["admin", "owner"] },
   trips: { label: "section.trips", icon: "truck", roles: ["admin", "owner"] },

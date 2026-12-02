@@ -223,7 +223,9 @@ export function zip(parts: readonly Part[], at: Date): Buffer {
   let offset = 0;
   for (const part of parts) {
     const name = Buffer.from(part.name, "utf8");
-    const packed = deflateRawSync(part.data, { level: 9 });
+    // The level zlib has by default: on a sheet of 85 000 rows the tightest level (9) takes three times as long for a
+    // file a tenth smaller, and the server does nothing else while it packs.
+    const packed = deflateRawSync(part.data, { level: 6 });
     const checksum = crc32(part.data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);

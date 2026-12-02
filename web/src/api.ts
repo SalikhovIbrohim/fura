@@ -770,6 +770,8 @@ const ERROR_TEXT = {
   not_due: "error.not_due",
   month_due: "error.month_due",
   already_closed: "error.already_closed",
+  bad_period: "error.bad_period",
+  period_too_long: "error.period_too_long",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -1274,3 +1276,157 @@ export const saveNotificationSettings = (settings: NotificationSettings) => requ
 
 /** The history of an entry: for the owner and the admin any entry, for a driver (`mine`) his own expense or exchange. */
 export const fetchHistory = (entity: HistoryEntity, id: string | number, mine = false) => request<History>("GET", `${mine ? "/api/me" : "/api"}/history/${entity}/${id}`);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The reports of the owner and the admin
+
+/** The five reports, by the names the server knows them by. */
+export const REPORTS = ["summary", "trucks", "trips", "expenses", "debts"] as const;
+export type ReportName = (typeof REPORTS)[number];
+
+/** The days a report is of, both inside. */
+export type ReportPeriod = { from: string; to: string };
+
+/** An amount in a currency with what the journal carries it at in US cents; both decimal strings, signed. */
+export type ReportMoney = { currency: string; amountMinor: string; usdMinor: string };
+
+/** The profit of a span of days, in US cents: what came in, what was spent on the trucks and on the company, the exchange differences. */
+export type PeriodProfit = ReportPeriod & {
+  incomeUsdMinor: string;
+  truckExpensesUsdMinor: string;
+  companyExpensesUsdMinor: string;
+  tripFxUsdMinor: string;
+  companyFxUsdMinor: string;
+  profitUsdMinor: string;
+};
+
+/**
+ * The summary, as of today: the desk by currency, what every driver holds (and what waits for his confirmation), what
+ * every client owes or paid ahead, the profit of this month and of the one before, and the day the months are closed
+ * through. `totalUsdMinor` is the desk, the wallets, the advances on the way and the debts together.
+ */
+export type SummaryReport = {
+  today: string;
+  period: { closedThrough: string | null };
+  cash: { balances: ReportMoney[]; usdMinor: string };
+  drivers: {
+    rows: Array<{ driver: { id: number; name: string }; balances: ReportMoney[]; usdMinor: string; pending: ReportMoney[]; pendingUsdMinor: string }>;
+    usdMinor: string;
+    pendingUsdMinor: string;
+  };
+  debts: { rows: Array<{ client: { id: number; name: string }; balances: ReportMoney[]; usdMinor: string }>; owedUsdMinor: string; prepaidUsdMinor: string; usdMinor: string };
+  profit: { month: PeriodProfit; previous: PeriodProfit };
+  totalUsdMinor: string;
+};
+
+/** What a truck made in a period, in US cents. `truckExpensesUsdMinor` is what was spent on it outside its trips. */
+export type TruckFigures = {
+  incomeUsdMinor: string;
+  tripExpensesUsdMinor: string;
+  salaryUsdMinor: string;
+  fxUsdMinor: string;
+  truckExpensesUsdMinor: string;
+  profitUsdMinor: string;
+};
+
+/** The profit of the trucks; with the company's own block (its expenses, its exchange difference) it is the profit of the company. */
+export type TrucksReport = ReportPeriod & {
+  trucks: Array<{ truck: { id: number; plate: string; isActive: boolean } } & TruckFigures>;
+  totals: TruckFigures;
+  company: { expensesUsdMinor: string; fxUsdMinor: string };
+  profitUsdMinor: string;
+};
+
+export type TripFigures = { incomeUsdMinor: string; expensesUsdMinor: string; salaryUsdMinor: string; fxUsdMinor: string; profitUsdMinor: string };
+
+/** A trip in a period: what the operations dated in the period make of it. */
+export type ReportTrip = { trip: { id: number; number: number; startedOn: string | null }; truck: { id: number; plate: string }; driver: { id: number; name: string } } & TripFigures;
+
+export type TripsReport = ReportPeriod & { trips: ReportTrip[]; totals: TripFigures };
+
+/**
+ * A line under a trip: a load, an expense, the salary, or an exchange of the driver (its line is the difference it
+ * made). `correctionOf` is the day of an entry of an earlier period this line takes back (its amounts are turned).
+ */
+export type TripRow = {
+  tripId: number;
+  tripNumber: number;
+  date: string;
+  kind: "load" | "expense" | "salary" | "exchange";
+  correctionOf: string | null;
+  category: { nameRu: string; nameUz: string; parent: { nameRu: string; nameUz: string } | null } | null;
+  paidBy: { id: number; name: string } | null;
+  load: { client: string; fromCity: { nameRu: string; nameUz: string } | null; toCity: { nameRu: string; nameUz: string } | null } | null;
+  exchange: { fromCurrency: string; fromAmountMinor: string; toCurrency: string; toAmountMinor: string } | null;
+  currency: string;
+  amountMinor: string;
+  incomeUsdMinor: string;
+  expenseUsdMinor: string;
+};
+
+export type TripRowsReport = ReportPeriod & { trip: ReportTrip; rows: TripRow[] };
+
+/** A sum of expenses: in US cents, and by currency as it was paid. */
+export type ExpenseSums = { usdMinor: string; amounts: ReportMoney[] };
+
+/** The expenses by category. A subcategory with `category` null is what was spent on the category itself. */
+export type ExpensesReport = ReportPeriod & {
+  truck: { id: number; plate: string } | null;
+  driver: { id: number; name: string } | null;
+  categories: Array<
+    { category: { id: number; nameRu: string; nameUz: string; systemCode: "salary" | "other" | null } } & ExpenseSums & { subcategories: Array<{ category: { id: number; nameRu: string; nameUz: string } | null } & ExpenseSums> }
+  >;
+  totals: ExpenseSums;
+};
+
+/** What a client owes in one currency: accrued, paid, left; what of it is unpaid loads and how old they are. */
+export type ReportDebtRow = {
+  currency: string;
+  accruedMinor: string;
+  paidMinor: string;
+  balanceMinor: string;
+  usdMinor: string;
+  unpaidMinor: string;
+  prepaidMinor: string;
+  unpaidLoads: number;
+  oldestUnpaidDate: string | null;
+  oldestDays: number | null;
+  aging: { upTo30Minor: string; upTo60Minor: string; upTo90Minor: string; olderMinor: string };
+  overdueMinor: string;
+  overdue: boolean;
+};
+
+export type DebtsReport = {
+  today: string;
+  dueDays: number;
+  clients: Array<{ client: { id: number; name: string }; usdMinor: string; rows: ReportDebtRow[] }>;
+  totals: { owedUsdMinor: string; prepaidUsdMinor: string; usdMinor: string; currencies: Array<{ currency: string; balanceMinor: string; usdMinor: string }> };
+};
+
+/** What narrows the report of the expenses: a truck, and the driver whose wallet paid. */
+export type ExpensesFilter = { truckId?: number; driverId?: number };
+
+const periodQuery = (period: ReportPeriod, filter: ExpensesFilter = {}): string => {
+  const query = new URLSearchParams({ from: period.from, to: period.to });
+  if (filter.truckId !== undefined) query.set("truckId", String(filter.truckId));
+  if (filter.driverId !== undefined) query.set("driverId", String(filter.driverId));
+  return query.toString();
+};
+
+export const fetchSummaryReport = () => request<SummaryReport>("GET", "/api/reports/summary");
+export const fetchTrucksReport = (period: ReportPeriod) => request<TrucksReport>("GET", `/api/reports/trucks?${periodQuery(period)}`);
+export const fetchTripsReport = (period: ReportPeriod) => request<TripsReport>("GET", `/api/reports/trips?${periodQuery(period)}`);
+/** A trip of the report opened: its lines of the period. */
+export const fetchTripRows = (tripId: number, period: ReportPeriod) => request<TripRowsReport>("GET", `/api/reports/trips/${tripId}?${periodQuery(period)}`);
+export const fetchExpensesReport = (period: ReportPeriod, filter: ExpensesFilter = {}) => request<ExpensesReport>("GET", `/api/reports/expenses?${periodQuery(period, filter)}`);
+export const fetchDebtsReport = () => request<DebtsReport>("GET", "/api/reports/debts");
+
+/** What a file of a report is asked with: the report, its period where it has one, the filters of the expenses, the language of the file. */
+export type ExportRequest = { report: ReportName; from?: string; to?: string; truckId?: number; driverId?: number; lang: Lang };
+
+/**
+ * A link to the file of a report that needs no session cookie, good for ten minutes: `url` is a path of this server.
+ * Asked for before every download, so that Telegram's own downloader (which has no cookie) can fetch the file.
+ */
+export type ExportLink = { url: string; fileName: string; expiresAt: string };
+export const createExportLink = (body: ExportRequest) => request<ExportLink>("POST", "/api/reports/export-links", body);

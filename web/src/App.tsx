@@ -201,7 +201,8 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
     forgetTarget();
     setTarget(null);
   }, []);
-  // The app opens at the first section of the person: the home screen, or the wallet of a driver. With a link of the
+  // The app opens at the first section of the person: the reports of the owner and the admin (their summary), the
+  // wallet of a driver, the home screen of the office. With a link of the
   // bot, at the section of the screen the link names, when the person has that section.
   const [opened, setOpened] = useState<SectionKey>(() => sectionOfTarget(pendingTarget(), sections) ?? sections[0]!);
   useEffect(() => {
@@ -219,6 +220,17 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
     setOpened(key);
     window.scrollTo(0, 0);
   }, []);
+
+  const openTarget = useCallback(
+    (next: StartTarget) => {
+      const section = sectionOfTarget(next, sections);
+      if (section === null) return;
+      // Both at once: the screen of the section finds the target when it is first drawn.
+      setTarget(next);
+      open(section);
+    },
+    [sections, open],
+  );
 
   const changeLang = useCallback(
     (lang: Lang) => {
@@ -246,8 +258,8 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
   const refused = useCallback((error: unknown) => (isApiError(error, "forbidden") ? reloadMe() : false), [reloadMe]);
 
   const session = useMemo<Session>(
-    () => ({ me, sections, tabs, open, changeLang, reloadMe, lost, refused, signOut: onSignOut, target, clearTarget }),
-    [me, sections, tabs, open, changeLang, reloadMe, lost, refused, onSignOut, target, clearTarget],
+    () => ({ me, sections, tabs, open, changeLang, reloadMe, lost, refused, signOut: onSignOut, target, clearTarget, openTarget }),
+    [me, sections, tabs, open, changeLang, reloadMe, lost, refused, onSignOut, target, clearTarget, openTarget],
   );
 
   // A section that is not on the bottom bar was opened from the settings: the way back leads there.

@@ -8,7 +8,11 @@ import { useT } from "@/i18n-context";
 import { botBannerOf } from "@/proofs";
 import { useSession } from "@/session";
 
-/** One line for each role that has this screen: the sections the later tickets bring. A driver opens at his wallet instead. */
+/**
+ * One line for each role that may see this screen: what is still to come for it. Today that is the office alone: a
+ * driver opens at his wallet, the owner and the admin at their reports (the lines of those two are kept for a person
+ * whose role changes while the app is open).
+ */
 const LATER: Partial<Record<Role, TextKey>> = {
   admin: "home.later.admin",
   owner: "home.later.owner",
@@ -19,8 +23,9 @@ const LATER: Partial<Record<Role, TextKey>> = {
  * The admin's banner about the bot: while Telegram does not deliver the bot's updates to this installation, the bot
  * takes no photos and videos, and the admin is told, calmly, what to run on the server (see @/proofs). Nothing is
  * shown while the answer is on its way or could not be read: the banner is a notice, not a part of the screen.
+ * It stands on the first screen of the admin: the summary of the reports (screens/Reports.tsx).
  */
-function BotBanner() {
+export function BotBanner() {
   const t = useT();
   const [status, setStatus] = useState<TelegramStatus | null>(null);
   useEffect(() => {
@@ -61,7 +66,6 @@ export function Home() {
   const later = LATER[me.role];
   return (
     <div className="mx-auto grid w-full max-w-[560px] gap-3.5">
-      {me.role === "admin" && <BotBanner />}
       <Card className="gap-4 px-5 py-5">
         <h3 className="text-[22px] leading-tight [overflow-wrap:anywhere]">{t("home.greeting", { name: me.user.name })}</h3>
         <dl className="grid gap-3">

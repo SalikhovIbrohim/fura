@@ -43,6 +43,8 @@ type WebApp = {
   setBackgroundColor: (color: string) => void;
   setBottomBarColor?: (color: string) => void;
   openTelegramLink?: (url: string) => void;
+  openLink?: (url: string, options?: { try_instant_view?: boolean }) => void;
+  downloadFile?: (params: { url: string; file_name: string }, callback?: (accepted: boolean) => void) => void;
   onEvent: (event: string, handler: () => void) => void;
   BackButton: { show: () => void; hide: () => void; onClick: (handler: () => void) => void; offClick: (handler: () => void) => void };
 };
@@ -80,6 +82,49 @@ export function openTelegramLink(url: string) {
     }
   }
   window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/**
+ * What this Telegram can do with a file: hand it to its own downloader (`downloadFile`, Bot API 8.0), or at least
+ * open a link in the phone's browser (`openLink`). Nothing of either outside Telegram, or while its script is not there.
+ */
+export function telegramFileAbilities(): { canDownloadFile: boolean; canOpenLink: boolean } {
+  const app = webApp ?? telegramWebApp();
+  if (!app) return { canDownloadFile: false, canOpenLink: false };
+  let recent = false;
+  try {
+    recent = app.isVersionAtLeast("8.0");
+  } catch {
+    // a Telegram that cannot say its version is an old one
+  }
+  return { canDownloadFile: recent && typeof app.downloadFile === "function", canOpenLink: typeof app.openLink === "function" };
+}
+
+/**
+ * Hands a file to Telegram's downloader: Telegram asks the person and saves it. `url` is a whole https address the
+ * downloader can fetch without the session of the app. False when this Telegram has no downloader (or refused the call).
+ */
+export function telegramDownloadFile(url: string, fileName: string): boolean {
+  const app = webApp ?? telegramWebApp();
+  if (!app?.downloadFile) return false;
+  try {
+    app.downloadFile({ url, file_name: fileName });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens a link in the phone's browser, outside the Mini App. False when this Telegram cannot. */
+export function telegramOpenLink(url: string): boolean {
+  const app = webApp ?? telegramWebApp();
+  if (!app?.openLink) return false;
+  try {
+    app.openLink(url);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 type Bridge = { postEvent?: (type: string, data: string) => void };

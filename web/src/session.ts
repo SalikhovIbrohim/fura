@@ -35,6 +35,12 @@ export type Session = {
    */
   target: StartTarget | null;
   clearTarget: () => void;
+  /**
+   * Opens the page of a trip, a driver or a client from another screen (a row of a report): the section of the target
+   * is opened and its screen takes the target, as for a link of the bot. Nothing happens when the person has no such
+   * section.
+   */
+  openTarget: (target: StartTarget) => void;
 };
 
 const SessionContext = createContext<Session | null>(null);
