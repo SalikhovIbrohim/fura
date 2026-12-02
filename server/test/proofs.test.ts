@@ -6,7 +6,7 @@ import { closingKit } from "./helpers/closing.js";
 import { get, patchJson, postJson, putJson } from "./helpers/http.js";
 import { uuid } from "./helpers/journal.js";
 import type { ExpenseBody, MyExpense } from "./helpers/spending.js";
-import { startTestApp, type TestApp } from "./helpers/test-app.js";
+import { TEST_WEBHOOK_URL, startTestApp, type TestApp } from "./helpers/test-app.js";
 
 /**
  * The proofs of expenses: the bot asks a driver for what the category of his expense wants, takes the photo, the
@@ -72,6 +72,9 @@ describe("proofs of expenses", () => {
     expect(response.status).toBe(200);
   };
   const lastSaid = () => app.telegram.messages.at(-1)?.text ?? "";
+  /** A picture of its own: a real JPEG, with bytes after its end that no other picture of the tests has (the same bytes are the same file). */
+  let shots = 0;
+  const snap = (bytes = TINY_JPEG) => Buffer.concat([bytes, Buffer.from(`shot-${++shots}`)]);
   const promptOf = async (id: string): Promise<number> => Number((await row(id)).prompt);
 
   describe("the webhook", () => {
@@ -178,28 +181,124 @@ describe("proofs of expenses", () => {
       expect(await kit.count("telegram_updates")).toBe(before);
     });
 
-    it("is told to Telegram when a real server starts: the address, the secret and the updates the bot reads", async () => {
-      const real = await startTestApp({ production: true, devLogin: false, publicOrigin: "https://safar.example.com", registerTelegramWebhook: true });
-      try {
-        for (let attempt = 0; attempt < 100 && real.telegram.webhook === null; attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(real.telegram.webhook).toEqual({ url: "https://safar.example.com/api/telegram/webhook", secret: TEST_WEBHOOK_SECRET, allowedUpdates: ["message"] });
-      } finally {
-        await real.close();
+    it("is a POST and nothing else: any other method finds no such route, with the secret or without, and does nothing", async () => {
+      const driver = await onRoad();
+      const expense = await fuel(driver);
+      const before = await kit.count("telegram_updates");
+      const body = JSON.stringify(update({ from: driver.telegramId }, photo()));
+
+      for (const method of ["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+        for (const secret of [TEST_WEBHOOK_SECRET, undefined]) {
+          const response = await fetch(`${app.baseUrl}/api/telegram/webhook`, {
+            method,
+            headers: { "content-type": "application/json", ...(secret ? { "x-telegram-bot-api-secret-token": secret } : {}) },
+            ...(method === "GET" || method === "HEAD" ? {} : { body }),
+          });
+          expect([method, response.status]).toEqual([method, 404]);
+          if (method !== "HEAD") expect(await response.json()).toEqual({ error: "not_found" });
+        }
       }
-      // Telegram out of reach at the start: the server runs all the same.
+
+      expect(await kit.count("telegram_updates")).toBe(before);
+      expect(await files(expense.id)).toEqual([]);
+    });
+
+    it("drops, with a 200 and without a 5xx, an update whose numbers and names are not what Telegram sends; the next good update is taken", async () => {
+      const driver = await onRoad();
+      const expense = await fuel(driver);
+      const asked = await promptOf(expense.id);
+      app.telegram.reset();
+      const errorsBefore = logged.filter((line) => line.includes('"level":50')).length;
+      const [updatesBefore, filesBefore] = [await kit.count("telegram_updates"), await kit.count("attachments")];
+      const me = driver.telegramId;
+      /** An update as text, so a number is written exactly as an attacker would write it. */
+      const raw = (updateId: string, fromId: string, message: string) => `{"update_id":${updateId},"message":{"message_id":41,"from":{"id":${fromId},"is_bot":false},"chat":{"id":${fromId},"type":"private"},${message}}}`;
+      const good = '"photo":[{"file_id":"bad-1","file_unique_id":"bad-1-u","width":10,"height":10}]';
+      let next = 660_000;
+      const bodies: Array<[string, string]> = [
+        ["the sender beyond what a number keeps exactly", raw(String(next++), "9007199254740993", good)],
+        ["the sender beyond bigint", raw(String(next++), "9223372036854775808", good)],
+        ["the sender as 1e22", raw(String(next++), "1e22", good)],
+        ["the sender a fraction", raw(String(next++), "1.5", good)],
+        ["the sender negative", raw(String(next++), "-5", good)],
+        ["the update id a text", raw('"660900"', String(me), good)],
+        ["the update id beyond 2^53", raw("9007199254740993", String(me), good)],
+        ["the update id a fraction", raw("660901.5", String(me), good)],
+        ["the message id a fraction", raw(String(next++), String(me), good).replace('"message_id":41', '"message_id":1.5')],
+        ["the message id 1e30", raw(String(next++), String(me), good).replace('"message_id":41', '"message_id":1e30')],
+        ["a reply to a fraction", raw(String(next++), String(me), `"reply_to_message":{"message_id":1.5},"text":"x"`)],
+        ["a reply to 1e30", raw(String(next++), String(me), `"reply_to_message":{"message_id":1e30},"text":"x"`)],
+        ["a photo whose size is null", raw(String(next++), String(me), '"photo":[null]')],
+        ["a photo whose names are numbers", raw(String(next++), String(me), '"photo":[{"file_id":1,"file_unique_id":2}]')],
+        ["a file name with a NUL", raw(String(next++), String(me), '"photo":[{"file_id":"a\\u0000b","file_unique_id":"c\\u0000d"}]')],
+        ["a file name of 100 KB", raw(String(next++), String(me), `"photo":[{"file_id":"${"f".repeat(100_000)}","file_unique_id":"${"u".repeat(3_000)}"}]`)],
+        ["a video that is a text", raw(String(next++), String(me), '"video":"clip"')],
+      ];
+      for (const [name, body] of bodies) {
+        const response = await deliver(app, body);
+        expect([name, response.status, await response.json()]).toEqual([name, 200, { ok: true }]);
+      }
+      // None of them stored a file, none was a 5xx, and none left an error in the log.
+      expect(await kit.count("attachments")).toBe(filesBefore);
+      expect(await files(expense.id)).toEqual([]);
+      expect(logged.filter((line) => line.includes('"level":50')).length).toBe(errorsBefore);
+      // Whatever of them was a message of the driver without a file got the hint, and no more than that.
+      expect(app.telegram.messages.every((message) => message.text.startsWith("Пришлите фото"))).toBe(true);
+
+      // Numbers that are in range but absurd where they are kept as they are: a reply to a huge message id, a size and a length beyond any file.
+      await sends(driver, { photo: [{ file_id: "odd-1", file_unique_id: "odd-1-u", width: 1e30, height: -1, file_size: 1e30 }] }, { replyTo: 2 ** 52 });
+      expect(await files(expense.id)).toMatchObject([{ file: "odd-1", size: null }]);
+      await sends(driver, { video: { file_id: "odd-2", file_unique_id: "odd-2-u", duration: 1e12, file_size: 5 }, media_group_id: "g\u0000" }, { replyTo: asked });
+      expect(await files(expense.id)).toMatchObject([{ file: "odd-1" }, { file: "odd-2", duration: null, size: "5" }]);
+      expect(logged.filter((line) => line.includes('"level":50')).length).toBe(errorsBefore);
+      expect(await kit.count("telegram_updates")).toBeGreaterThan(updatesBefore);
+    });
+  });
+
+  // The bot may be shared with a program that reads it by polling: the server asks Telegram where the bot delivers
+  // and never tells it (telegram-webhook.ts). Telling is the admin command set-webhook (telegram-bot.test.ts).
+  describe("whose the webhook is", () => {
+    type Status = { configured: boolean; webhookIsOurs: boolean; lastError: string | null };
+    const collect = (lines: string[]) => new Writable({ write: (chunk, _encoding, done) => (lines.push(String(chunk)), done()) });
+    /** A company with an admin and a driver on the road, in an app of its own. */
+    const staffed = async (other: TestApp) => {
+      const otherKit = closingKit(other);
+      const firm = await otherKit.newCompany("Webhook");
+      const driver = await otherKit.newDriver(firm, "Водитель");
+      await otherKit.newTrip(firm, driver.id);
+      return { otherKit, firm, driver, tyres: await otherKit.categoryId(firm, "Шины") };
+    };
+    /** An expense of the driver in a category, as his form records it: the answer says whether the bot reached him. */
+    const record = async (other: TestApp, driver: Driver, category: number, amountMinor: string) =>
+      (await closingKit(other).ok<{ expense: { id: string; proofStatus: string; botPrompted: boolean } }>(await postJson(other, "/api/me/expenses", { id: uuid(), documentId: uuid(), categoryId: category, docDate: TODAY, currency: "USD", amountMinor }, driver.cookie), 201)).expense;
+    const statusOf = async (other: TestApp, cookie: string): Promise<Status> => (await (await get(other, "/api/telegram/status", cookie)).json()) as Status;
+
+    it("a real server never registers it at its start, whatever Telegram has: it only asks", async () => {
+      for (const registered of ["none", "other", "ours"] as const) {
+        const real = await startTestApp({ production: true, devLogin: false, publicOrigin: "https://safar.example.com", telegramWebhook: registered });
+        try {
+          const before = real.telegram.webhook === null ? null : { ...real.telegram.webhook };
+          expect((await fetch(`${real.baseUrl}/api/health`)).status).toBe(200);
+          await real.close();
+          expect(real.telegram.calls.map((call) => call.method)).toEqual(["getWebhookInfo"]);
+          expect(real.telegram.webhook).toEqual(before);
+        } finally {
+          await real.close();
+        }
+      }
+    });
+
+    it("Telegram out of reach at the start is logged and never fatal, and the token is in no line", async () => {
       const lines: string[] = [];
-      const offline = await startTestApp({ production: true, devLogin: false, publicOrigin: "https://safar.example.com", registerTelegramWebhook: false, logStream: new Writable({ write: (chunk, _encoding, done) => (lines.push(String(chunk)), done()) }) });
-      await offline.close();
       const failing = await import("../src/app.js").then(({ buildApp }) =>
         buildApp({
           databaseUrl: app.databaseUrl,
           production: true,
           publicOrigin: "https://safar.example.com",
           telegramBotToken: TEST_BOT_TOKEN,
-          registerTelegramWebhook: true,
-          logger: { stream: new Writable({ write: (chunk, _encoding, done) => (lines.push(String(chunk)), done()) }) },
+          logger: { stream: collect(lines) },
           fetch: async () => {
-            throw new TypeError(`fetch failed: https://api.telegram.org/bot${TEST_BOT_TOKEN}/setWebhook`);
+            throw new TypeError(`fetch failed: https://api.telegram.org/bot${TEST_BOT_TOKEN}/getWebhookInfo`);
           },
         }),
       );
@@ -210,8 +309,161 @@ describe("proofs of expenses", () => {
       } finally {
         await failing.close();
       }
-      expect(lines.some((line) => line.includes("Telegram was not told where to deliver"))).toBe(true);
+      expect(lines.some((line) => line.includes("Telegram could not be asked where it delivers") && line.includes('"telegram":"unreachable"'))).toBe(true);
       expect(lines.join("")).not.toContain(TEST_BOT_TOKEN);
+    });
+
+    it("the admin is told whether the bot takes files: ours, nobody's, another program's, unknown; and nobody else is told", async () => {
+      // This app: the webhook is its own.
+      expect(await statusOf(app, company.admin)).toEqual({ configured: true, webhookIsOurs: true, lastError: null });
+      const driver = await onRoad();
+      for (const cookie of [company.owner, driver.cookie, company.office]) {
+        const refused = await get(app, "/api/telegram/status", cookie);
+        expect([refused.status, await refused.json()]).toEqual([403, { error: "forbidden" }]);
+      }
+      expect((await get(app, "/api/telegram/status")).status).toBe(401);
+
+      for (const registered of ["none", "other"] as const) {
+        const other = await startTestApp({ telegramWebhook: registered });
+        try {
+          const { firm } = await staffed(other);
+          expect(await statusOf(other, firm.admin)).toEqual({ configured: true, webhookIsOurs: false, lastError: null });
+          // Asking changes nothing at Telegram.
+          expect(other.telegram.calls.every((call) => call.method === "getWebhookInfo")).toBe(true);
+        } finally {
+          await other.close();
+        }
+      }
+      const noBot = await startTestApp({ telegramBotToken: null });
+      try {
+        const { firm } = await staffed(noBot);
+        expect(await statusOf(noBot, firm.admin)).toEqual({ configured: false, webhookIsOurs: false, lastError: null });
+        expect(noBot.telegram.calls).toEqual([]);
+      } finally {
+        await noBot.close();
+      }
+    });
+
+    it("says why it could not tell: Telegram out of reach, or an installation that does not know its own address", async () => {
+      const lines: string[] = [];
+      const other = await startTestApp({ telegramWebhook: "none", logStream: collect(lines) });
+      try {
+        const { firm } = await staffed(other);
+        other.telegram.down();
+        other.setNow(new Date(Date.now() + 60 * 60_000));
+        expect(await statusOf(other, firm.admin)).toEqual({ configured: true, webhookIsOurs: false, lastError: "unreachable" });
+        expect(lines.join("")).not.toContain(TEST_BOT_TOKEN);
+      } finally {
+        await other.close();
+      }
+      const { buildApp } = await import("../src/app.js");
+      const blind = await buildApp({ databaseUrl: app.databaseUrl, telegramBotToken: TEST_BOT_TOKEN, devLogin: true, fetch: app.telegram.fetch });
+      try {
+        await blind.listen({ port: 0, host: "127.0.0.1" });
+        const address = blind.server.address() as { port: number };
+        app.telegram.reset();
+        const answer = await fetch(`http://127.0.0.1:${address.port}/api/telegram/status`, { headers: { cookie: company.admin } });
+        expect(await answer.json()).toEqual({ configured: true, webhookIsOurs: false, lastError: "no_public_origin" });
+        // Nothing to compare with: Telegram is not even asked.
+        expect(app.telegram.calls).toEqual([]);
+      } finally {
+        await blind.close();
+      }
+    });
+
+    it("an update that arrives with the secret is proof enough: the webhook is ours from then on, and the bot asks for what waited", async () => {
+      const other = await startTestApp({ telegramWebhook: "none" });
+      try {
+        other.setNow(NOON);
+        const { firm, driver, tyres: wheels } = await staffed(other);
+        const waited = await record(other, driver, wheels, "30000");
+        expect(waited.botPrompted).toBe(false);
+        expect(await statusOf(other, firm.admin)).toMatchObject({ webhookIsOurs: false });
+        // A delivery without the secret proves nothing.
+        expect((await deliver(other, update({ from: driver.telegramId }, { text: "/start" }), "not-the-secret")).status).toBe(403);
+        expect(await statusOf(other, firm.admin)).toMatchObject({ webhookIsOurs: false });
+        other.telegram.reset();
+
+        // The admin has run set-webhook a moment ago; the server has not asked Telegram since. The driver writes /start.
+        expect((await deliver(other, update({ from: driver.telegramId }, { text: "/start" }))).status).toBe(200);
+
+        expect(other.telegram.messages.some((message) => message.text.includes("Шины · 300.00 USD"))).toBe(true);
+        expect((await other.query<{ asked: boolean }>("SELECT bot_prompt_message_id IS NOT NULL AS asked FROM expenses WHERE id = $1", [waited.id]))[0]!.asked).toBe(true);
+        // Nobody had to ask Telegram for it.
+        expect(other.telegram.calls.map((call) => call.method)).not.toContain("getWebhookInfo");
+        expect(await statusOf(other, firm.admin)).toEqual({ configured: true, webhookIsOurs: true, lastError: null });
+      } finally {
+        await other.close();
+      }
+    });
+
+    it("a Telegram that does not answer the question is not asked a second thing in the same request: the expense is recorded and waits", async () => {
+      const other = await startTestApp();
+      try {
+        other.setNow(NOON);
+        const { driver, tyres: wheels } = await staffed(other);
+        expect((await record(other, driver, wheels, "10000")).botPrompted).toBe(true);
+        // A minute later Telegram is out of reach: the remembered answer is old, the question fails.
+        other.setNow(new Date(NOON.getTime() + 61_000));
+        other.telegram.down();
+        other.telegram.reset();
+        const calls: string[] = [];
+        const realFetch = other.telegram.fetch;
+        (other.telegram as { fetch: typeof fetch }).fetch = (input, init) => (calls.push(String(input).split("/").at(-1)!), realFetch(input, init));
+
+        const waits = await record(other, driver, wheels, "20000");
+
+        expect(waits).toMatchObject({ proofStatus: "waiting", botPrompted: false });
+        // One request to Telegram, not two: each would have cost the driver the whole timeout.
+        expect(calls).toEqual(["getWebhookInfo"]);
+        // What was known stays known: the next request does not ask again, it tries the message (and fails, quietly).
+        const next = await record(other, driver, wheels, "30000");
+        expect(next.botPrompted).toBe(false);
+        expect(calls).toEqual(["getWebhookInfo", "sendMessage"]);
+        // Telegram is back: the bot asks at once.
+        other.telegram.down(false);
+        expect((await record(other, driver, wheels, "40000")).botPrompted).toBe(true);
+      } finally {
+        await other.close();
+      }
+    });
+
+    it("while it is not ours the bot asks no driver for a proof, the app is told so, and a photo from the form still goes through; once it is ours, without a restart, the bot asks", async () => {
+      const other = await startTestApp({ telegramWebhook: "none", telegramBotUsername: "safar_test_bot" });
+      try {
+        other.setNow(NOON);
+        const { otherKit, firm, driver, tyres: wheels } = await staffed(other);
+        other.telegram.reset();
+        const first = await record(other, driver, wheels, "30000");
+        expect(first).toMatchObject({ proofStatus: "waiting", botPrompted: false });
+        // Not a word to the driver: "answer this message with a photo" would be a promise nobody keeps.
+        expect(other.telegram.messages).toEqual([]);
+        const told = await otherKit.ok<{ bot: { configured: boolean; link: string | null; webhookIsOurs: boolean }; waiting: Array<{ id: string }> }>(await get(other, "/api/me/proofs", driver.cookie));
+        expect(told.bot).toEqual({ configured: true, link: "https://t.me/safar_test_bot", webhookIsOurs: false });
+        expect(told.waiting.map((expense) => expense.id)).toEqual([first.id]);
+        // The photo from the form only SENDS: it works.
+        const sent = await fetch(`${other.baseUrl}/api/me/expenses/${first.id}/photo`, { method: "POST", headers: { cookie: driver.cookie, "content-type": "application/octet-stream" }, body: TINY_JPEG });
+        expect(sent.status).toBe(201);
+        expect((await other.query<{ proof_status: string }>("SELECT proof_status FROM expenses WHERE id = $1", [first.id]))[0]!.proof_status).toBe("received");
+        expect(other.telegram.photos).toHaveLength(1);
+
+        // The admin ran set-webhook next to the running server. Nothing is restarted.
+        const second = await record(other, driver, wheels, "40000");
+        expect(second.botPrompted).toBe(false);
+        other.telegram.webhook = { url: TEST_WEBHOOK_URL, secret: TEST_WEBHOOK_SECRET, allowedUpdates: ["message"] };
+        other.setNow(new Date(NOON.getTime() + 61_000));
+        expect(await statusOf(other, firm.admin)).toEqual({ configured: true, webhookIsOurs: true, lastError: null });
+        const third = await record(other, driver, wheels, "50000");
+        expect(third.botPrompted).toBe(true);
+        expect(other.telegram.messages.at(-1)!.text).toContain("Шины · 500.00 USD");
+        expect((await otherKit.ok<{ bot: { webhookIsOurs: boolean } }>(await get(other, "/api/me/proofs", driver.cookie))).bot.webhookIsOurs).toBe(true);
+        // What waited before is asked for when the driver writes /start.
+        other.telegram.reset();
+        expect((await deliver(other, update({ from: driver.telegramId }, { text: "/start" }))).status).toBe(200);
+        expect(other.telegram.messages.some((message) => message.text.includes("Шины · 400.00 USD"))).toBe(true);
+      } finally {
+        await other.close();
+      }
     });
   });
 
@@ -260,6 +512,22 @@ describe("proofs of expenses", () => {
       expect(app.telegram.messages).toHaveLength(1);
     });
 
+    it("once, even when the same request arrives twice at the same moment (the app sent it again while the first was on its way)", async () => {
+      const driver = await onRoad();
+      const body = kit.expenseBody(tyres, { amountMinor: "25000" });
+      // Telegram takes its time, as the real one does: long enough for the second request to come while the bot is still writing.
+      const realFetch = app.telegram.fetch;
+      (app.telegram as { fetch: typeof fetch }).fetch = async (input, init) => (await new Promise((resolve) => setTimeout(resolve, 60)), realFetch(input, init));
+
+      const answers = await Promise.all([kit.postExpense(driver.cookie, body), kit.postExpense(driver.cookie, body), kit.postExpense(driver.cookie, body)]).finally(() => ((app.telegram as { fetch: typeof fetch }).fetch = realFetch));
+
+      expect(answers.map((answer) => answer.status).sort()).toEqual([200, 200, 201]);
+      // One message about it in the driver's chat: a second one could be answered, and its number is kept nowhere.
+      const asked = app.telegram.messages.filter((message) => message.text.includes("Шины · 250.00 USD"));
+      expect(asked).toHaveLength(1);
+      expect(await promptOf(body.id)).toBe(asked[0]!.messageId);
+    });
+
     it("in vain when the driver never started the bot: the request succeeds, the expense waits, and the app can say so", async () => {
       const driver = await onRoad();
       app.telegram.notStarted(driver.telegramId);
@@ -271,7 +539,7 @@ describe("proofs of expenses", () => {
       expect(await row(body.id)).toMatchObject({ proof_status: "waiting", prompt: null });
       expect(app.telegram.messages).toEqual([]);
       const waiting = await kit.ok<{ bot: { configured: boolean; link: string | null }; waiting: Array<{ id: string; botPrompted: boolean }> }>(await get(app, "/api/me/proofs", driver.cookie));
-      expect(waiting.bot).toEqual({ configured: true, link: "https://t.me/safar_test_bot" });
+      expect(waiting.bot).toEqual({ configured: true, link: "https://t.me/safar_test_bot", webhookIsOurs: true });
       expect(waiting.waiting).toMatchObject([{ id: body.id, botPrompted: false }]);
 
       // He opens the chat and presses Start: what waits is asked for now, and a file is taken as from anybody.
@@ -650,16 +918,68 @@ describe("proofs of expenses", () => {
       const expense = await kit.spend(driver, tyres);
 
       app.telegram.down();
-      await kit.refused(await upload(driver, expense.id, TINY_JPEG), 502, "telegram_unavailable");
+      await kit.refused(await upload(driver, expense.id, snap()), 502, "telegram_unavailable");
       app.telegram.down(false);
       app.telegram.failNext(500);
-      await kit.refused(await upload(driver, expense.id, TINY_JPEG), 502, "telegram_unavailable");
+      await kit.refused(await upload(driver, expense.id, snap()), 502, "telegram_unavailable");
       app.telegram.notStarted(driver.telegramId);
-      await kit.refused(await upload(driver, expense.id, TINY_JPEG), 409, "bot_not_started");
+      await kit.refused(await upload(driver, expense.id, snap()), 409, "bot_not_started");
 
       expect(await files(expense.id)).toEqual([]);
       expect((await row(expense.id)).proof_status).toBe("waiting");
       expect(await kit.count("outbox_messages o WHERE o.event = 'proof_added' AND o.document_id = $1", [expense.documentId])).toBe(0);
+    });
+
+    it("stores the same picture once: a double tap and a request sent again are one file and one message to Telegram, and the picture proves no second expense", async () => {
+      const driver = await onRoad();
+      const [expense, second] = [await kit.spend(driver, tyres), await kit.spend(driver, tyres)];
+      const picture = snap();
+      app.telegram.reset();
+
+      // Two taps at once.
+      const [one, two] = await Promise.all([upload(driver, expense.id, picture), upload(driver, expense.id, picture)]);
+
+      expect([one.status, two.status].sort()).toEqual([200, 201]);
+      expect(await files(expense.id)).toHaveLength(1);
+      expect(app.telegram.photos).toHaveLength(1);
+      expect(await outbox(expense.id)).toHaveLength(2);
+      // The answer was lost and the app sends it again: the same answer, nothing new anywhere.
+      const again = await upload(driver, expense.id, picture, "application/octet-stream");
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({ expense: { id: expense.id, proofStatus: "received", proofCount: 1 }, attachments: [{ source: "form" }] });
+      expect(await files(expense.id)).toHaveLength(1);
+      expect(app.telegram.photos).toHaveLength(1);
+      // The same picture for another expense: refused before anything is sent, and that expense waits on.
+      await kit.refused(await upload(driver, second.id, picture), 409, "file_used");
+      expect(await files(second.id)).toEqual([]);
+      expect((await row(second.id)).proof_status).toBe("waiting");
+      expect(app.telegram.photos).toHaveLength(1);
+      // Another picture for the first expense is a second file of it.
+      expect((await upload(driver, expense.id, snap())).status).toBe(201);
+      expect(await files(expense.id)).toHaveLength(2);
+      // Every file of the form carries the SHA-256 of its bytes, and a file of the chat none.
+      await sends(driver, photo(), { replyTo: await promptOf(expense.id) });
+      expect(await app.query("SELECT source, content_sha256 IS NOT NULL AS hashed FROM attachments WHERE expense_id = $1 ORDER BY id", [expense.id])).toEqual([{ source: "form", hashed: true }, { source: "form", hashed: true }, { source: "chat", hashed: false }]);
+    });
+
+    it("says what Telegram refused: a picture it cannot make a photo of is not a photo (415), a driver it has never met has not started the bot (409)", async () => {
+      const driver = await onRoad();
+      const expense = await kit.spend(driver, tyres);
+
+      // Telegram is there, and says the bytes are no picture it can take: trying again later would not help.
+      app.telegram.failNext(400, 1, "Bad Request: IMAGE_PROCESS_FAILED");
+      await kit.refused(await upload(driver, expense.id, snap()), 415, "unsupported_media_type");
+      app.telegram.failNext(400, 1, "Bad Request: PHOTO_INVALID_DIMENSIONS");
+      await kit.refused(await upload(driver, expense.id, snap()), 415, "unsupported_media_type");
+      // A driver who never wrote to the bot: Telegram answers 400 "chat not found", not 403.
+      app.telegram.failNext(400, 1, "Bad Request: chat not found");
+      await kit.refused(await upload(driver, expense.id, snap()), 409, "bot_not_started");
+      // Any other refusal says nothing about the picture.
+      app.telegram.failNext(400, 1, "Bad Request: something else");
+      await kit.refused(await upload(driver, expense.id, snap()), 502, "telegram_unavailable");
+
+      expect(await files(expense.id)).toEqual([]);
+      expect((await row(expense.id)).proof_status).toBe("waiting");
     });
 
     it("is for his own expense that asks for a proof and stands: another's is 404, one that asks for none or is cancelled is refused", async () => {
@@ -668,11 +988,11 @@ describe("proofs of expenses", () => {
       await kit.ok(await kit.cancelExpense(driver.cookie, gone.id, gone.documentId));
       app.telegram.reset();
 
-      await kit.refused(await upload(driver, theirs.id, TINY_JPEG), 404, "not_found");
-      await kit.refused(await upload(driver, uuid(), TINY_JPEG), 404, "not_found");
-      await kit.refused(await upload(driver, plain.id, TINY_JPEG), 409, "proof_not_required");
-      await kit.refused(await upload(driver, gone.id, TINY_JPEG), 409, "already_hidden");
-      await kit.refused(await upload({ cookie: company.owner }, theirs.id, TINY_JPEG), 403, "forbidden");
+      await kit.refused(await upload(driver, theirs.id, snap()), 404, "not_found");
+      await kit.refused(await upload(driver, uuid(), snap()), 404, "not_found");
+      await kit.refused(await upload(driver, plain.id, snap()), 409, "proof_not_required");
+      await kit.refused(await upload(driver, gone.id, snap()), 409, "already_hidden");
+      await kit.refused(await upload({ cookie: company.owner }, theirs.id, snap()), 403, "forbidden");
       // From another site's page: the Origin check stands for this route as for every other.
       const foreign = await fetch(`${app.baseUrl}/api/me/expenses/${theirs.id}/photo`, { method: "POST", headers: { cookie: colleague.cookie, "content-type": "image/jpeg", origin: "https://evil.example" }, body: TINY_JPEG });
       expect(foreign.status).toBe(403);
@@ -801,7 +1121,7 @@ describe("proofs of expenses", () => {
       await get(app, "/api/me/proofs", driver.cookie),
       await get(app, "/api/config"),
       await kit.postExpense(driver.cookie, kit.expenseBody(diesel, FUEL)),
-      await fetch(`${app.baseUrl}/api/me/expenses/${expense.id}/photo`, { method: "POST", headers: { cookie: driver.cookie, "content-type": "image/jpeg" }, body: TINY_JPEG }),
+      await fetch(`${app.baseUrl}/api/me/expenses/${expense.id}/photo`, { method: "POST", headers: { cookie: driver.cookie, "content-type": "image/jpeg" }, body: snap() }),
       await deliver(app, update({ from: driver.telegramId }, { text: "/start" })),
     ];
     for (const answer of answers) {

@@ -1052,8 +1052,23 @@ export type AttachmentKind = "photo" | "video" | "video_note";
  */
 export type Attachment = { id: number; kind: AttachmentKind; source: "chat" | "form"; sizeBytes: number | null; durationSeconds: number | null; createdAt: string; sentBy: string | null; tooLarge: boolean };
 
-/** What waits for a proof from the driver, oldest first, and where the bot is (`link` is null when the server does not know its name). */
-export type MyProofs = { bot: { configured: boolean; link: string | null }; waiting: MyExpense[] };
+/** What waits for a proof from the driver, oldest first, and what the bot can do (`link` is null when the server does not know its name). */
+export type MyProofs = { bot: BotInfo; waiting: MyExpense[] };
+
+/**
+ * The bot as a driver is told of it: whether the installation has one, the link to its chat, and whether Telegram
+ * delivers to this installation what people send it (`webhookIsOurs`). While it does not, the bot takes no files, and
+ * the app must not send a driver to it as if it did.
+ */
+export type BotInfo = { configured: boolean; link: string | null; webhookIsOurs: boolean };
+
+/**
+ * Whether the bot can take proofs, for the admin: the installation has a bot (`configured`), Telegram delivers its
+ * updates here (`webhookIsOurs`), and why the server could not tell (`lastError`, a machine code, or null).
+ */
+export type TelegramStatus = { configured: boolean; webhookIsOurs: boolean; lastError: string | null };
+
+export const fetchTelegramStatus = () => request<TelegramStatus>("GET", "/api/telegram/status");
 
 export const fetchMyProofs = () => request<MyProofs>("GET", "/api/me/proofs");
 

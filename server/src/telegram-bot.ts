@@ -8,10 +8,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  *     Every call is one HTTPS request with a timeout and answers the `result` of the Bot API, or throws a
  *     `TelegramError` with a machine `code`:
  *       unreachable  no connection, or no answer in time (try again later)
- *       forbidden    403: the person has not started the bot, or has blocked it
+ *       forbidden    the person has not started the bot, or has blocked it (403, or 400 "chat not found")
  *       too_large    the file is more than a bot may download (20 MB)
  *       rate_limited 429 (`retryAfterSeconds` says how long Telegram asks to wait)
- *       refused      anything else Telegram answered that is not "ok"
+ *       refused      anything else Telegram answered that is not "ok" (`description` is what it said)
  *     The token is part of the address of every request, so the error of a failed request is never passed on or
  *     logged as it is: a `TelegramError` says what happened in words of its own and never holds the address.
  *
@@ -37,6 +37,8 @@ export class TelegramError extends Error {
     /** The HTTP status or the error_code of the Bot API, when there was an answer. */
     readonly status?: number,
     readonly retryAfterSeconds?: number,
+    /** What the Bot API said of a refusal, in its own words; never an address. */
+    readonly description?: string,
   ) {
     super(message);
     this.name = "TelegramError";
@@ -121,12 +123,14 @@ export function botClient(options: BotOptions): BotClient {
     const code = answer?.error_code ?? status;
     const said = answer?.description ?? `HTTP ${status}`;
     const text = `Telegram refused ${method} (${code}): ${said}`;
-    if (code === 403) return new TelegramError("forbidden", text, code);
+    // A person the bot may not write to. Telegram answers 403 for one who blocked the bot or whom it may not write
+    // to first, and 400 "chat not found" for one it has never met: he has not opened the chat with the bot either.
+    if (code === 403 || (code === 400 && /chat not found/i.test(said))) return new TelegramError("forbidden", text, code);
     if (code === 429) return new TelegramError("rate_limited", text, code, answer?.parameters?.retry_after);
     if (code === 400 && /file is too big/i.test(said)) return new TelegramError("too_large", text, code);
     // A gateway between us and Telegram that is down is the network's trouble, not the request's.
     if (code >= 500) return new TelegramError("unreachable", text, code);
-    return new TelegramError("refused", text, code);
+    return new TelegramError("refused", text, code, undefined, said);
   };
 
   const call = async <Result>(method: string, init: RequestInit, wait?: number): Promise<Result> => {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Lang, Role } from "./accounts.js";
@@ -9,6 +10,7 @@ import { UUID } from "./forms.js";
 import { MIRROR_CHANNELS } from "./journal.js";
 import { ID_PARAMS, Refusal, idOf } from "./reference.js";
 import { MAX_DOWNLOAD_BYTES, TelegramError, WEBHOOK_PATH, secretMatches, type BotClient, type TelegramMessage, type TelegramUpdate } from "./telegram-bot.js";
+import type { WebhookWatch } from "./telegram-webhook.js";
 import { requireDriver, sessionDriver } from "./wallet.js";
 
 /**
@@ -27,14 +29,20 @@ import { requireDriver, sessionDriver } from "./wallet.js";
  *     waits and has no message of the bot yet gets one, in the language of its driver, and the id of the message is
  *     kept in `expenses.bot_prompt_message_id`. It never throws and never fails a request: when the driver has not
  *     started the bot (Telegram answers 403) the expense simply goes on waiting, and the web app shows the driver a
- *     link to the bot.
+ *     link to the bot. While Telegram does not deliver the updates of the bot to this installation (the webhook is
+ *     not ours, telegram-webhook.ts) the bot asks nobody: the answer to its message would never come here.
+ *
+ *   GET /api/telegram/status                                                       the admin
+ *     { configured, webhookIsOurs, lastError }: whether the bot can take proofs, see telegram-webhook.ts.
  *
  *   POST /api/telegram/webhook
  *     Where Telegram delivers the updates of the bot. No session and no Origin check: the header
  *     X-Telegram-Bot-Api-Secret-Token must carry the secret (telegram-bot.ts), compared in constant time before the
  *     body is read: 401 without it, 403 with a wrong one. Anything the bot does not understand is answered 200, or
- *     Telegram would deliver it again and again. An update is handled once: its id is stored in `telegram_updates`
- *     in the transaction that handles it, and a redelivered one is answered 200 and not looked at.
+ *     Telegram would deliver it again and again; that includes an update whose numbers are not whole numbers the
+ *     database keeps exactly, or whose names of files are not texts it can store (Telegram sends no such thing). An
+ *     update is handled once: its id is stored in `telegram_updates` in the transaction that handles it, and a
+ *     redelivered one is answered 200 and not looked at.
  *
  *   WHOSE FILE, AND FOR WHICH EXPENSE
  *     The sender is known by `message.from.id` = `users.telegram_id`: an active member with the role "driver" and a
@@ -55,7 +63,9 @@ import { requireDriver, sessionDriver } from "./wallet.js";
  *     bytes say, never by the header; 10 MB at most). The server sends it to the driver's own chat with the bot
  *     (sendPhoto), which gives it a `file_id`, and records it like a photo sent in the chat, marked `source: "form"`.
  *     Telegram out of reach: 502 `telegram_unavailable`, and the expense goes on waiting; the driver has not started
- *     the bot: 409 `bot_not_started`. A video goes through the chat only.
+ *     the bot: 409 `bot_not_started`; Telegram cannot make a photo of the bytes: 415. The same bytes again for the
+ *     same expense (a double tap, a request sent again) store nothing more and answer 200; the same bytes for another
+ *     expense: 409 `file_used` (one picture does not prove two expenses). A video goes through the chat only.
  *
  *   GET /api/expenses/:id/attachments and GET /api/attachments/:id/file          the owner and the admin
  *   GET /api/me/expenses/:id/attachments and GET /api/me/attachments/:id/file    a driver
@@ -191,24 +201,35 @@ const whatOf = (row: Named, lang: Lang): string => `${categoryName(row, lang)} $
 // The file of a message, and of a body
 
 /** The file a message carries as a proof may be. */
-export type ProofFile = { kind: AttachmentKind; fileId: string; fileUniqueId: string; sizeBytes: number | null; durationSeconds: number | null };
+export type ProofFile = { kind: AttachmentKind; fileId: string; fileUniqueId: string; sizeBytes: number | null; durationSeconds: number | null; /** The SHA-256 of the bytes, in hex: only of a photo that came through the form. */ contentSha256?: string };
 
-const numberOrNull = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null);
+/** A whole number PostgreSQL keeps exactly and a message of Telegram may carry: an id of an update, a chat, a message. */
+const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value);
+
+const numberOrNull = (value: unknown, max = Number.MAX_SAFE_INTEGER): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max ? Math.trunc(value) : null);
+
+/** The longest name of a file Telegram gives is far below this; a longer one is no name of a file (and would not fit an index). */
+const FILE_ID_MAX = 512;
+/** A text of Telegram that names something and can be stored: not empty, not endless, and without the NUL PostgreSQL keeps in no text. */
+const isName = (value: unknown): value is string => typeof value === "string" && value !== "" && value.length <= FILE_ID_MAX && !value.includes("\u0000");
+/** The longest video a proof may be said to last, in seconds: what an `integer` of PostgreSQL holds. */
+const DURATION_MAX = 2_147_483_647;
 
 /** The photo, the video or the video note of a message; null when it has none. Of the sizes of a photo, the largest. */
 export function fileOfMessage(message: TelegramMessage): ProofFile | null {
-  if (Array.isArray(message.photo) && message.photo.length > 0) {
-    const area = (size: { width?: number; height?: number }) => (size.width ?? 0) * (size.height ?? 0);
+  // Whatever is not what Telegram describes (a size that is no object, a name that is no text) is no file at all.
+  const sizes = Array.isArray(message.photo) ? message.photo.filter((size) => typeof size === "object" && size !== null && isName(size.file_id) && isName(size.file_unique_id)) : [];
+  if (sizes.length > 0) {
+    const side = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+    const area = (size: { width?: number; height?: number }) => side(size.width) * side(size.height);
     // Telegram lists the sizes smallest first; the areas say so again, should the order ever differ.
-    const largest = message.photo.reduce((best, size) => (area(size) >= area(best) ? size : best));
-    if (typeof largest.file_id === "string" && typeof largest.file_unique_id === "string") {
-      return { kind: "photo", fileId: largest.file_id, fileUniqueId: largest.file_unique_id, sizeBytes: numberOrNull(largest.file_size), durationSeconds: null };
-    }
+    const largest = sizes.reduce((best, size) => (area(size) >= area(best) ? size : best));
+    return { kind: "photo", fileId: largest.file_id, fileUniqueId: largest.file_unique_id, sizeBytes: numberOrNull(largest.file_size), durationSeconds: null };
   }
   for (const kind of ["video", "video_note"] as const) {
     const file = message[kind];
-    if (file && typeof file.file_id === "string" && typeof file.file_unique_id === "string") {
-      return { kind, fileId: file.file_id, fileUniqueId: file.file_unique_id, sizeBytes: numberOrNull(file.file_size), durationSeconds: numberOrNull(file.duration) };
+    if (typeof file === "object" && file !== null && isName(file.file_id) && isName(file.file_unique_id)) {
+      return { kind, fileId: file.file_id, fileUniqueId: file.file_unique_id, sizeBytes: numberOrNull(file.file_size), durationSeconds: numberOrNull(file.duration, DURATION_MAX) };
     }
   }
   return null;
@@ -244,7 +265,12 @@ export type ProofsOptions = {
   /** The username of the bot, for the link to its chat. */
   botUsername: string | undefined;
   log: FastifyBaseLogger;
+  /** Whether Telegram delivers the updates of the bot here: while it does not, the bot asks nobody for a proof. */
+  webhook: WebhookWatch;
 };
+
+/** How old the remembered answer about the webhook may be before the bot asks Telegram again, in milliseconds. */
+export const WEBHOOK_STATUS_MAX_AGE_MS = 60_000;
 
 export type AttachOutcome = "stored" | "duplicate" | "used_elsewhere";
 
@@ -300,6 +326,24 @@ const TARGET_SQL = `
 const WAITING_OF_CARDS = `e.paid_from = 'wallet' AND e.proof_status = 'waiting' AND d.hidden_at IS NULL
    AND (e.company_id, e.driver_id) IN (SELECT * FROM unnest($1::bigint[], $2::bigint[]))`;
 
+/**
+ * Runs the works of one key one after another, in the order they came; another key does not wait. In this process
+ * only, which is what an installation is: one server. It is how two requests about one thing are kept from both
+ * talking to Telegram, where no transaction of the database reaches.
+ */
+function inTurn() {
+  const queues = new Map<string, Promise<unknown>>();
+  return <Result>(key: string, work: () => Promise<Result>): Promise<Result> => {
+    const run = (queues.get(key) ?? Promise.resolve()).then(work, work);
+    const tail = run.catch(() => undefined);
+    queues.set(key, tail);
+    void tail.then(() => {
+      if (queues.get(key) === tail) queues.delete(key);
+    });
+    return run;
+  };
+}
+
 export function createProofs(options: ProofsOptions): Proofs {
   const { pool, bot, log } = options;
   const botLink = options.botUsername ? `https://t.me/${options.botUsername}` : null;
@@ -315,9 +359,20 @@ export function createProofs(options: ProofsOptions): Proofs {
     }
   };
 
-  const prompt = async (companyId: string | number, expenseId: string): Promise<void> => {
+  // One expense is asked about by one request at a time: the same request sent twice at once (the app sends it again
+  // while the first is on its way) would otherwise write to the driver twice, and only one of the two messages is kept.
+  const promptInTurn = inTurn();
+  const prompt = (companyId: string | number, expenseId: string): Promise<void> => promptInTurn(`${companyId}:${expenseId}`, () => promptNow(companyId, expenseId));
+
+  const promptNow = async (companyId: string | number, expenseId: string): Promise<void> => {
     if (!bot) return;
     try {
+      // "Answer this message with a photo" is said only when the answer will come here.
+      const delivery = await options.webhook.fresh(WEBHOOK_STATUS_MAX_AGE_MS);
+      if (!delivery.webhookIsOurs) return;
+      // Telegram did not answer the question this very call waited for: it would not take the message either, and
+      // the request that waits for us has waited long enough. The expense waits; the driver's /start asks for it later.
+      if (delivery.asked && delivery.lastError !== null) return;
       const found = await pool.query<Named & { doc_date: string; proof: "none" | "photo" | "photo_or_video"; telegram_id: string; lang: Lang }>(
         `SELECT c.name_ru, c.name_uz, p.name_ru AS parent_name_ru, p.name_uz AS parent_name_uz,
                 e.amount_minor::text AS amount_minor, e.currency_code, cur.minor_exponent,
@@ -372,16 +427,18 @@ export function createProofs(options: ProofsOptions): Proofs {
   };
 
   const attach: Proofs["attach"] = async (client, target, file, carried) => {
+    const contentSha256 = file.contentSha256 ?? null;
+    // Whichever of the two says "this file is here already": the name Telegram gave it, or (a photo of the form) its bytes.
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO attachments (company_id, expense_id, kind, source, telegram_file_id, telegram_file_unique_id, size_bytes, duration_seconds,
-                                telegram_chat_id, telegram_message_id, telegram_media_group_id, sent_by, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-       ON CONFLICT (company_id, telegram_file_unique_id) DO NOTHING
+                                telegram_chat_id, telegram_message_id, telegram_media_group_id, sent_by, created_at, content_sha256)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       ON CONFLICT DO NOTHING
        RETURNING id`,
-      [target.company_id, target.id, file.kind, carried.source, file.fileId, file.fileUniqueId, file.sizeBytes, file.durationSeconds, carried.chatId, carried.messageId, carried.mediaGroupId, carried.sentBy, carried.at],
+      [target.company_id, target.id, file.kind, carried.source, file.fileId, file.fileUniqueId, file.sizeBytes, file.durationSeconds, carried.chatId, carried.messageId, carried.mediaGroupId, carried.sentBy, carried.at, contentSha256],
     );
     if (!inserted.rows[0]) {
-      const taken = await client.query<{ expense_id: string }>("SELECT expense_id FROM attachments WHERE company_id = $1 AND telegram_file_unique_id = $2", [target.company_id, file.fileUniqueId]);
+      const taken = await client.query<{ expense_id: string }>("SELECT expense_id FROM attachments WHERE company_id = $1 AND (telegram_file_unique_id = $2 OR content_sha256 = $3) ORDER BY id LIMIT 1", [target.company_id, file.fileUniqueId, contentSha256]);
       return { outcome: taken.rows[0]?.expense_id === target.id ? "duplicate" : "used_elsewhere", attachmentId: null };
     }
     const attachmentId = inserted.rows[0].id;
@@ -431,7 +488,7 @@ export function createProofs(options: ProofsOptions): Proofs {
     const userId = cards[0]!.user_id;
     await client.query("SELECT set_config('safar.user_id', $1, true)", [userId]);
 
-    const mediaGroupId = typeof message.media_group_id === "string" && message.media_group_id !== "" ? message.media_group_id : null;
+    const mediaGroupId = isName(message.media_group_id) ? message.media_group_id : null;
     let targetId: { company_id: string; id: string } | undefined;
     let albumGoesOn = false;
     if (mediaGroupId !== null) {
@@ -445,8 +502,8 @@ export function createProofs(options: ProofsOptions): Proofs {
       targetId = earlier.rows[0];
       albumGoesOn = targetId !== undefined;
     }
-    const repliedTo = message.reply_to_message?.message_id;
-    if (!targetId && typeof repliedTo === "number") {
+    const repliedTo = typeof message.reply_to_message === "object" && message.reply_to_message !== null ? message.reply_to_message.message_id : undefined;
+    if (!targetId && isId(repliedTo)) {
       // The message he answers is one the bot asked with, in his own chat: an expense of one of his own cards.
       const asked = await client.query<{ company_id: string; id: string }>(
         `SELECT e.company_id, e.id FROM expenses e
@@ -489,11 +546,13 @@ export function createProofs(options: ProofsOptions): Proofs {
   const handleUpdate = async (update: unknown): Promise<void> => {
     if (typeof update !== "object" || update === null) return;
     const { update_id: updateId, message } = update as Partial<TelegramUpdate>;
-    if (typeof updateId !== "number" || !Number.isSafeInteger(updateId)) return;
+    // Every number that goes on to the database is a whole one it keeps exactly. Telegram sends no other; whoever
+    // does (with the secret in hand) is not understood, and is answered like anything else that is not understood.
+    if (!isId(updateId)) return;
     // Only a message a person wrote to the bot in their own chat with it: a group (the mirror) is not listened to.
     if (typeof message !== "object" || message === null || typeof message.chat !== "object" || message.chat === null || message.chat.type !== "private") return;
-    if (typeof message.message_id !== "number" || typeof message.chat.id !== "number") return;
-    if (typeof message.from !== "object" || message.from === null || typeof message.from.id !== "number" || message.from.is_bot === true) return;
+    if (!isId(message.message_id) || !isId(message.chat.id)) return;
+    if (typeof message.from !== "object" || message.from === null || !isId(message.from.id) || message.from.id <= 0 || message.from.is_bot === true) return;
     if (message.from.id !== message.chat.id) return;
     const at = options.now();
 
@@ -552,10 +611,10 @@ export async function attachmentsOf(db: Queryable, companyId: string, expenseId:
   return rows.rows.map(toAttachment);
 }
 
-export type ProofRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string; proofs: Proofs; webhookSecret: string | undefined };
+export type ProofRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string; proofs: Proofs; webhookSecret: string | undefined; webhook: WebhookWatch };
 
 export async function registerProofs(app: FastifyInstance, options: ProofRoutesOptions) {
-  const { pool, now, timeZone, proofs, webhookSecret } = options;
+  const { pool, now, timeZone, proofs, webhookSecret, webhook } = options;
   const bot = proofs.bot;
 
   // The bytes of a picture, as they are: the form sends the file itself, and what it is the bytes say, not this header.
@@ -580,13 +639,34 @@ export async function registerProofs(app: FastifyInstance, options: ProofRoutesO
   };
 
   app.post(WEBHOOK_PATH, { onRequest: requireTelegram, bodyLimit: MAX_UPDATE_BYTES }, async (request, reply) => {
-    await proofs.handleUpdate(request.body);
+    // Telegram delivers here: whatever was remembered of the webhook, it is this installation's.
+    webhook.delivered();
+    try {
+      await proofs.handleUpdate(request.body);
+    } catch (error) {
+      // A value the database cannot take (SQLSTATE class 22: a number out of range, a text it keeps in no column)
+      // will not be taken the next time either: answered, or Telegram would deliver this one update for ever and
+      // hold back everything behind it. Any other failure (the database is away) is a 500, and Telegram tries again.
+      const code = (error as { code?: unknown }).code;
+      if (typeof code !== "string" || !code.startsWith("22")) throw error;
+      request.log.error({ sqlstate: code }, "An update of the bot carried a value the database does not take; it was dropped");
+    }
     // Whatever it was, understood or not: answered, so Telegram does not deliver it again.
     return reply.code(200).send({ ok: true });
   });
 
+  // Whether the bot can take proofs: the installation has a bot, and Telegram delivers its updates here. The admin
+  // sees a banner with the command to run when it does not. Asked of Telegram anew when what is remembered is older
+  // than a few seconds, so the banner goes as soon as `set-webhook` was run; no restart is needed.
+  app.get("/api/telegram/status", { onRequest: [app.authenticate, app.requireAdmin] }, async () => {
+    const { configured, webhookIsOurs, lastError } = await webhook.fresh(10_000);
+    return { configured, webhookIsOurs, lastError };
+  });
+
   // -------------------------------------------------------------------------------------------------------------
   // The driver
+
+  const oneAtATime = inTurn();
 
   /** The driver of the session for a route that only reads; null when its refusal was sent as the answer. */
   const driverOf = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -606,7 +686,8 @@ export async function registerProofs(app: FastifyInstance, options: ProofRoutesO
     if (!driver) return reply;
     const today = businessDay(now(), timeZone);
     const rows = await expensesWhere(pool, companyId, "e.paid_from = 'wallet' AND e.driver_id = $2 AND e.proof_status = 'waiting' AND d.hidden_at IS NULL", [driver.id], "ORDER BY e.created_at, d.seq");
-    return { bot: { configured: bot !== null, link: proofs.botLink }, waiting: rows.map((row) => toMyExpense(row, today)) };
+    // `webhookIsOurs` false: the bot takes no files yet, and the app must not send him to it as if it did.
+    return { bot: { configured: bot !== null, link: proofs.botLink, webhookIsOurs: webhook.glance(WEBHOOK_STATUS_MAX_AGE_MS).webhookIsOurs }, waiting: rows.map((row) => toMyExpense(row, today)) };
   });
 
   // The files he sent for an expense of his own. Another driver's expense is no expense at all.
@@ -641,37 +722,53 @@ export async function registerProofs(app: FastifyInstance, options: ProofRoutesO
       if (expense.proof_status === "not_required" || (expense.proof === "none" && expense.proof_status !== "received")) return new Refusal(409, "proof_not_required");
       return expense;
     };
-    const seen = await eligible(pool);
-    if (seen instanceof Refusal) return refuse(seen.status, seen.code);
-    if (!bot) return refuse(502, "telegram_unavailable");
+    const answerWith = async (status: number) => {
+      const [row] = await expensesWhere(pool, companyId, "e.id = $2", [expenseId]);
+      return reply.code(status).send({ expense: toMyExpense(row!, businessDay(now(), timeZone)), attachments: await attachmentsOf(pool, companyId, expenseId) });
+    };
 
-    // To his own chat with the bot: Telegram keeps the file and names it. No transaction is open while it is asked.
-    const account = await pool.query<{ telegram_id: string; lang: Lang }>("SELECT telegram_id::text AS telegram_id, lang FROM users WHERE id = $1", [request.auth!.user.id]);
-    const texts = TEXTS[account.rows[0]!.lang] ?? TEXTS.ru;
-    let sent: TelegramMessage;
-    try {
-      sent = await bot.sendPhoto(account.rows[0]!.telegram_id, { bytes: body, mimeType: image.mimeType, fileName: `expense.${image.extension}` }, texts.fromForm(whatOf(seen, account.rows[0]!.lang)));
-    } catch (error) {
-      if (!(error instanceof TelegramError)) throw error;
-      request.log.warn({ telegram: error.code, status: error.status }, "A photo from the form did not reach Telegram");
-      return error.code === "forbidden" ? refuse(409, "bot_not_started") : refuse(502, "telegram_unavailable");
-    }
-    const file = fileOfMessage(sent);
-    if (!file || file.kind !== "photo") return refuse(502, "telegram_unavailable");
+    // The same picture is one file, however many times it is sent: a double tap, or a request sent again after its
+    // answer was lost, stores nothing more and sends Telegram nothing more. The bytes say what "the same" is (Telegram
+    // names every upload anew). Requests with the same bytes go one after another, so the second finds what the
+    // first stored; the database keeps the rule besides (attachments_content_key).
+    const contentSha256 = createHash("sha256").update(body).digest("hex");
+    return oneAtATime(`${companyId}:${contentSha256}`, async () => {
+      const seen = await eligible(pool);
+      if (seen instanceof Refusal) return refuse(seen.status, seen.code);
+      const known = await pool.query<{ expense_id: string }>("SELECT expense_id FROM attachments WHERE company_id = $1 AND content_sha256 = $2", [companyId, contentSha256]);
+      if (known.rows[0]) return known.rows[0].expense_id === expenseId ? answerWith(200) : refuse(409, "file_used");
+      if (!bot) return refuse(502, "telegram_unavailable");
 
-    const at = now();
-    const stored = await withTransaction(pool, request.auth!.user.id, async (client) => {
-      await proofs.lockSender(client, account.rows[0]!.telegram_id);
-      await client.query("SELECT 1 FROM expenses WHERE company_id = $1 AND id = $2 FOR UPDATE", [companyId, expenseId]);
-      // Looked at again under the lock: it may have been cancelled while the photo was on its way.
-      const target = await eligible(client);
-      if (target instanceof Refusal) return target;
-      return proofs.attach(client, target, file, { chatId: sent.chat.id, messageId: sent.message_id, mediaGroupId: null, sentBy: request.auth!.user.id, source: "form", at });
+      // To his own chat with the bot: Telegram keeps the file and names it. No transaction is open while it is asked.
+      const account = await pool.query<{ telegram_id: string; lang: Lang }>("SELECT telegram_id::text AS telegram_id, lang FROM users WHERE id = $1", [request.auth!.user.id]);
+      const texts = TEXTS[account.rows[0]!.lang] ?? TEXTS.ru;
+      let sent: TelegramMessage;
+      try {
+        sent = await bot.sendPhoto(account.rows[0]!.telegram_id, { bytes: body, mimeType: image.mimeType, fileName: `expense.${image.extension}` }, texts.fromForm(whatOf(seen, account.rows[0]!.lang)));
+      } catch (error) {
+        if (!(error instanceof TelegramError)) throw error;
+        request.log.warn({ telegram: error.code, status: error.status }, "A photo from the form did not reach Telegram");
+        if (error.code === "forbidden") return refuse(409, "bot_not_started");
+        // Telegram is there and says the picture is none it can take (broken, of impossible dimensions): trying again will not help.
+        if (error.code === "refused" && error.status === 400 && /image|photo|dimensions/i.test(error.description ?? "")) return refuse(415, "unsupported_media_type");
+        return refuse(502, "telegram_unavailable");
+      }
+      const file = fileOfMessage(sent);
+      if (!file || file.kind !== "photo") return refuse(502, "telegram_unavailable");
+
+      const at = now();
+      const stored = await withTransaction(pool, request.auth!.user.id, async (client) => {
+        await proofs.lockSender(client, account.rows[0]!.telegram_id);
+        await client.query("SELECT 1 FROM expenses WHERE company_id = $1 AND id = $2 FOR UPDATE", [companyId, expenseId]);
+        // Looked at again under the lock: it may have been cancelled while the photo was on its way.
+        const target = await eligible(client);
+        if (target instanceof Refusal) return target;
+        return proofs.attach(client, target, { ...file, contentSha256 }, { chatId: sent.chat.id, messageId: sent.message_id, mediaGroupId: null, sentBy: request.auth!.user.id, source: "form", at });
+      });
+      if (stored instanceof Refusal) return refuse(stored.status, stored.code);
+      if (stored.outcome === "used_elsewhere") return refuse(409, "file_used");
+      return answerWith(stored.outcome === "stored" ? 201 : 200);
     });
-    if (stored instanceof Refusal) return refuse(stored.status, stored.code);
-    if (stored.outcome === "used_elsewhere") return refuse(409, "file_used");
-    const [row] = await expensesWhere(pool, companyId, "e.id = $2", [expenseId]);
-    return reply.code(stored.outcome === "stored" ? 201 : 200).send({ expense: toMyExpense(row!, businessDay(now(), timeZone)), attachments: await attachmentsOf(pool, companyId, expenseId) });
   });
 
   // -------------------------------------------------------------------------------------------------------------

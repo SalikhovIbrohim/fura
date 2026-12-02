@@ -41,6 +41,9 @@ describe("the database of attachments", () => {
     await app?.close();
   });
 
+  /** What a SHA-256 looks like, a different one for each number. */
+  const sha = (n: number): string => n.toString(16).padStart(64, "0");
+
   /** An attachment written straight into the table; `changes` are other values by column. */
   const insert = (changes: Record<string, unknown> = {}) => {
     const name = `file-${++files}`;
@@ -58,8 +61,24 @@ describe("the database of attachments", () => {
       expect(await insert()).toEqual(ACCEPTED);
       expect(await insert({ kind: "video", size_bytes: 3_000_000, duration_seconds: 12 })).toEqual(ACCEPTED);
       expect(await insert({ kind: "video_note", source: "chat", telegram_media_group_id: "album" })).toEqual(ACCEPTED);
-      expect(await insert({ source: "form" })).toEqual(ACCEPTED);
+      expect(await insert({ source: "form", content_sha256: sha(1) })).toEqual(ACCEPTED);
       expect((await app.query<{ n: number }>("SELECT count(*)::int AS n FROM attachments WHERE expense_id = $1", [expense.id]))[0]!.n).toBeGreaterThanOrEqual(4);
+    });
+
+    it("keeps the bytes of a photo of the form by their SHA-256: one picture is one file, in one company, and only a photo of the form has it", async () => {
+      // The same picture again, for the same expense and for another: refused, whatever Telegram named the upload.
+      expect(await insert({ source: "form", content_sha256: sha(2) })).toEqual(ACCEPTED);
+      expect(await insert({ source: "form", content_sha256: sha(2) })).toEqual({ code: UNIQUE, constraint: "attachments_content_key" });
+      expect(await insert({ source: "form", content_sha256: sha(2), expense_id: another.id })).toEqual({ code: UNIQUE, constraint: "attachments_content_key" });
+      // Another company may hold the same picture.
+      expect(await insert({ source: "form", content_sha256: sha(2), company_id: second.id, expense_id: foreign.id, sent_by: stranger.userId })).toEqual(ACCEPTED);
+      // A photo of the form without its bytes named, a file of the chat with them, and what is no SHA-256.
+      expect(await insert({ source: "form" })).toEqual({ code: CHECK, constraint: "attachments_content_source_check" });
+      expect(await insert({ source: "chat", content_sha256: sha(3) })).toEqual({ code: CHECK, constraint: "attachments_content_source_check" });
+      for (const not of ["", "abc", "A".repeat(64), "g".repeat(64), `${sha(4)}0`, sha(4).slice(1)]) expect(await insert({ source: "form", content_sha256: not }), not).toEqual({ code: CHECK, constraint: "attachments_content_sha256_check" });
+      // Any number of files of the chat have none.
+      expect(await insert()).toEqual(ACCEPTED);
+      expect(await insert()).toEqual(ACCEPTED);
     });
 
     it("refuses a file for an expense of another company, and for an expense that does not exist", async () => {
@@ -99,6 +118,7 @@ describe("the database of attachments", () => {
         `expense_id = '${another.id}'`,
         "kind = 'video'",
         "source = 'form'",
+        `content_sha256 = '${"a".repeat(64)}'`,
         "telegram_file_id = 'other'",
         "telegram_file_unique_id = 'other-u'",
         "size_bytes = 5",
@@ -180,6 +200,20 @@ describe("the database of attachments", () => {
       expect(await rejected(pool, "INSERT INTO telegram_updates (update_id) VALUES (700001)")).toEqual(ACCEPTED);
       expect(await rejected(pool, "INSERT INTO telegram_updates (update_id) VALUES (700001)")).toEqual({ code: UNIQUE, constraint: "telegram_updates_pkey" });
       expect((await pool.query("INSERT INTO telegram_updates (update_id) VALUES (700001) ON CONFLICT DO NOTHING")).rowCount).toBe(0);
+    });
+
+    it("an update that was handled stays handled: its row is not changed, not deleted and not truncated away", async () => {
+      expect(await rejected(pool, "INSERT INTO telegram_updates (update_id) VALUES (700002)")).toEqual(ACCEPTED);
+      const before = await app.query("SELECT update_id::text, received_at FROM telegram_updates ORDER BY update_id");
+
+      // Deleted, the update would be handled a second time when delivered again; renumbered, another one would be dropped unread.
+      expect(await rejected(pool, "DELETE FROM telegram_updates WHERE update_id = 700002")).toEqual({ code: CHECK, constraint: "telegram_updates_immutable" });
+      expect(await rejected(pool, "DELETE FROM telegram_updates")).toEqual({ code: CHECK, constraint: "telegram_updates_immutable" });
+      expect(await rejected(pool, "UPDATE telegram_updates SET update_id = 700003 WHERE update_id = 700002")).toEqual({ code: CHECK, constraint: "telegram_updates_immutable" });
+      expect(await rejected(pool, "UPDATE telegram_updates SET received_at = now() - interval '1 year' WHERE update_id = 700002")).toEqual({ code: CHECK, constraint: "telegram_updates_immutable" });
+      expect(await rejected(pool, "TRUNCATE telegram_updates")).toEqual({ code: CHECK, constraint: "telegram_updates_immutable" });
+
+      expect(await app.query("SELECT update_id::text, received_at FROM telegram_updates ORDER BY update_id")).toEqual(before);
     });
   });
 });

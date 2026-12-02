@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AdminError, runAdminCommand } from "../src/admin/commands.js";
+import { AdminError, POLLING_WARNING, runAdminCommand } from "../src/admin/commands.js";
 import { loadConfig, telegramApiBaseOf, webhookSecretSettingOf } from "../src/config.js";
 import { TelegramError, botClient, isWebhookSecret, secretMatches, webhookSecretOf, webhookUrlOf } from "../src/telegram-bot.js";
 import { TEST_BOT_TOKEN, botStub } from "./helpers/bot.js";
@@ -68,7 +68,9 @@ describe("the Bot API client", () => {
     expect(await refusalOf(answering(403, { ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" }).sendMessage(1, "x"))).toMatchObject({ code: "forbidden", status: 403 });
     expect(await refusalOf(answering(429, { ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: 17 } }).sendMessage(1, "x"))).toMatchObject({ code: "rate_limited", retryAfterSeconds: 17 });
     expect(await refusalOf(answering(400, { ok: false, error_code: 400, description: "Bad Request: file is too big" }).downloadFile("f"))).toMatchObject({ code: "too_large" });
-    expect(await refusalOf(answering(400, { ok: false, error_code: 400, description: "Bad Request: chat not found" }).sendMessage(1, "x"))).toMatchObject({ code: "refused", status: 400 });
+    // Somebody the bot has never met has not opened the chat with it either: Telegram says so with a 400, not a 403.
+    expect(await refusalOf(answering(400, { ok: false, error_code: 400, description: "Bad Request: chat not found" }).sendMessage(1, "x"))).toMatchObject({ code: "forbidden", status: 400 });
+    expect(await refusalOf(answering(400, { ok: false, error_code: 400, description: "Bad Request: IMAGE_PROCESS_FAILED" }).sendMessage(1, "x"))).toMatchObject({ code: "refused", status: 400, description: "Bad Request: IMAGE_PROCESS_FAILED" });
     expect(await refusalOf(answering(502, "<html>Bad Gateway</html>").sendMessage(1, "x"))).toMatchObject({ code: "unreachable", status: 502 });
     // An answer that says "ok" in words but not in its status is no success either.
     expect(await refusalOf(answering(200, { ok: false, error_code: 401, description: "Unauthorized" }).getMe())).toMatchObject({ code: "refused", status: 401 });
@@ -171,17 +173,45 @@ describe("the admin commands of the bot", () => {
   };
   const ENV = { TELEGRAM_BOT_TOKEN: TOKEN, PUBLIC_ORIGIN: "https://safar.example.com" };
 
-  it("set-webhook tells Telegram the address, the secret and the updates, as the server does at its start", async () => {
+  const OURS = "https://safar.example.com/api/telegram/webhook";
+
+  it("set-webhook on a bot with no webhook: says what Telegram has, warns about a program that polls the bot, then tells Telegram the address, the secret and the updates", async () => {
     const stub = botStub();
 
     const lines = await run(["set-webhook"], ENV, stub.fetch);
 
-    expect(stub.webhook).toEqual({ url: "https://safar.example.com/api/telegram/webhook", secret: webhookSecretOf(TOKEN), allowedUpdates: ["message"] });
-    expect(lines).toEqual(["Telegram now delivers the updates of @safar_test_bot to https://safar.example.com/api/telegram/webhook"]);
-    // With a secret of the installation's own, that one is told.
-    await run(["set-webhook"], { ...ENV, TELEGRAM_WEBHOOK_SECRET: "our_own" }, stub.fetch);
+    expect(stub.webhook).toEqual({ url: OURS, secret: webhookSecretOf(TOKEN), allowedUpdates: ["message"] });
+    expect(lines).toEqual(["Bot: @safar_test_bot", "Current webhook: (not set)", POLLING_WARNING, `Telegram now delivers the updates of @safar_test_bot to ${OURS}`]);
+    expect(POLLING_WARNING).toMatch(/polling \(getUpdates\).*stops receiving updates/);
+    // It looked before it changed anything.
+    expect(stub.calls.map((call) => call.method)).toEqual(["getMe", "getWebhookInfo", "setWebhook"]);
+    // Run again, the webhook being this server's already: set again (the secret may have changed), no --force needed.
+    const again = await run(["set-webhook"], { ...ENV, TELEGRAM_WEBHOOK_SECRET: "our_own" }, stub.fetch);
+    expect(again).toEqual(["Bot: @safar_test_bot", `Current webhook: ${OURS}`, POLLING_WARNING, `Telegram now delivers the updates of @safar_test_bot to ${OURS}`]);
     expect(stub.webhook!.secret).toBe("our_own");
-    expect(lines.join("\n")).not.toContain(TOKEN);
+    expect([...lines, ...again].join("\n")).not.toContain(TOKEN);
+  });
+
+  it("set-webhook refuses to replace a webhook that points at another address, and replaces it with --force", async () => {
+    const stub = botStub();
+    // Another program of the same owner has the bot; its address carries the token, as some programs make it.
+    const theirs = { url: `https://kassa.example.com/hook/${TOKEN}`, secret: "theirs", allowedUpdates: ["message", "callback_query"] };
+    stub.webhook = { ...theirs };
+    const lines: string[] = [];
+
+    const refused = await runAdminCommand(null as never, ["set-webhook"], (line) => lines.push(line), ENV, stub.fetch).catch((error: unknown) => error);
+
+    expect(refused).toBeInstanceOf(AdminError);
+    expect((refused as Error).message).toMatch(/another address \(https:\/\/kassa\.example\.com\/hook\/<token>\).*Nothing was changed.*separate bot.*--force/);
+    // Told what is there and warned, and nothing was changed at Telegram.
+    expect(lines).toEqual(["Bot: @safar_test_bot", "Current webhook: https://kassa.example.com/hook/<token>", POLLING_WARNING]);
+    expect(stub.webhook).toEqual(theirs);
+    expect(stub.calls.map((call) => call.method)).not.toContain("setWebhook");
+    expect(`${lines.join("\n")}${(refused as Error).message}`).not.toContain(TOKEN);
+
+    const forced = await run(["set-webhook", "--force"], ENV, stub.fetch);
+    expect(forced).toEqual(["Bot: @safar_test_bot", "Current webhook: https://kassa.example.com/hook/<token>", POLLING_WARNING, `Telegram now delivers the updates of @safar_test_bot to ${OURS}`]);
+    expect(stub.webhook).toEqual({ url: OURS, secret: webhookSecretOf(TOKEN), allowedUpdates: ["message"] });
   });
 
   it("set-webhook says in a line what is missing or wrong, and what Telegram refused, never with the token", async () => {
@@ -194,7 +224,7 @@ describe("the admin commands of the bot", () => {
     stub.failNext(401, 1, "Unauthorized");
     const refused = await run(["set-webhook"], ENV, stub.fetch).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(AdminError);
-    expect((refused as Error).message).toBe("Telegram refused setWebhook (401): Unauthorized");
+    expect((refused as Error).message).toBe("Telegram refused getMe (401): Unauthorized");
     stub.down();
     const unreachable = (await run(["webhook-info"], ENV, stub.fetch).catch((error: unknown) => error)) as Error;
     expect(unreachable).toBeInstanceOf(AdminError);
@@ -202,13 +232,16 @@ describe("the admin commands of the bot", () => {
     expect(`${(refused as Error).message}${unreachable.message}`).not.toContain(TOKEN);
   });
 
-  it("webhook-info prints what Telegram says of the bot: where it delivers, what waits, the last error", async () => {
+  it("webhook-info prints what Telegram says of the bot: where it delivers and whether that is this server, what waits, the last error; and changes nothing", async () => {
     const stub = botStub();
-    expect(await run(["webhook-info"], ENV, stub.fetch)).toEqual(["Bot: @safar_test_bot", "Webhook: (not set: Telegram delivers nothing)", "Updates waiting: 0", "Last error: none"]);
+    expect(await run(["webhook-info"], ENV, stub.fetch)).toEqual(["Bot: @safar_test_bot", "Webhook: (not set: Telegram delivers nothing)", `This server: NO, its address is ${OURS} (run set-webhook to take the bot's updates)`, "Updates waiting: 0", "Last error: none"]);
+    expect(stub.calls.map((call) => call.method)).toEqual(["getMe", "getWebhookInfo"]);
+    expect(stub.webhook).toBeNull();
     await run(["set-webhook"], ENV, stub.fetch);
-    expect(await run(["webhook-info"], ENV, stub.fetch)).toEqual(["Bot: @safar_test_bot", "Webhook: https://safar.example.com/api/telegram/webhook", "Updates waiting: 0", "Last error: none", "Updates asked for: message"]);
+    expect(await run(["webhook-info"], ENV, stub.fetch)).toEqual(["Bot: @safar_test_bot", `Webhook: ${OURS}`, "This server: yes, the bot delivers here", "Updates waiting: 0", "Last error: none", "Updates asked for: message"]);
+    expect((await run(["webhook-info"], { TELEGRAM_BOT_TOKEN: TOKEN }, stub.fetch))[2]).toBe("This server: unknown, PUBLIC_ORIGIN is not set");
     const failing: typeof fetch = async (input) =>
-      new Response(JSON.stringify({ ok: true, result: String(input).endsWith("/getMe") ? { id: 1, username: "b" } : { url: "https://x/api/telegram/webhook", pending_update_count: 3, last_error_message: "Wrong response from the webhook: 502 Bad Gateway", last_error_date: 1_795_000_000 } }));
-    expect(await run(["webhook-info"], ENV, failing)).toEqual(["Bot: @b", "Webhook: https://x/api/telegram/webhook", "Updates waiting: 3", `Last error: Wrong response from the webhook: 502 Bad Gateway (${new Date(1_795_000_000_000).toISOString()})`]);
+      new Response(JSON.stringify({ ok: true, result: String(input).endsWith("/getMe") ? { id: 1, username: "b" } : { url: `https://x/${TOKEN}/webhook`, pending_update_count: 3, last_error_message: "Wrong response from the webhook: 502 Bad Gateway", last_error_date: 1_795_000_000 } }));
+    expect(await run(["webhook-info"], ENV, failing)).toEqual(["Bot: @b", "Webhook: https://x/<token>/webhook", `This server: NO, its address is ${OURS} (run set-webhook to take the bot's updates)`, "Updates waiting: 3", `Last error: Wrong response from the webhook: 502 Bad Gateway (${new Date(1_795_000_000_000).toISOString()})`]);
   });
 });

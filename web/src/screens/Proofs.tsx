@@ -8,6 +8,7 @@ import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
+import { botStateOf } from "@/proofs";
 import { dayText, momentText } from "@/rates";
 import { useSession } from "@/session";
 import { openTelegramLink } from "@/telegram";
@@ -167,7 +168,7 @@ export function BotButton({ link, variant = "default" }: { link: string; variant
  * "Attach a photo": the file picker of the phone, and the photo it gives goes to the server, which passes it to
  * Telegram and records it as the proof. Only a picture: a video is sent to the bot in the chat.
  */
-export function PhotoButton({ expenseId, onDone }: { expenseId: string; onDone: (expense: MyExpense) => void }) {
+export function PhotoButton({ expenseId, onDone, botLink = null }: { expenseId: string; onDone: (expense: MyExpense) => void; /** Where the chat with the bot is, offered when the photo was refused because he never started the bot. */ botLink?: string | null }) {
   const t = useT();
   const { lost } = useSession();
   const input = useRef<HTMLInputElement>(null);
@@ -203,6 +204,8 @@ export function PhotoButton({ expenseId, onDone }: { expenseId: string; onDone: 
           {t(error)}
         </p>
       )}
+      {/* The server passes the photo to his own chat with the bot: a chat he never opened takes nothing. */}
+      {error === "error.bot_not_started" && botLink !== null && <BotButton link={botLink} variant="outline" />}
     </span>
   );
 }
@@ -222,19 +225,32 @@ export function WaitingProofs({ currencies, version, onChanged }: { currencies: 
   }, [refresh, version]);
   if (!isLoaded(proofs.value) || proofs.value.waiting.length === 0) return null;
   const { bot, waiting } = proofs.value;
-  const unreached = waiting.some((expense) => !expense.botPrompted);
+  // Three states: the bot takes files and has written to him; it takes files but could not reach him; it takes none.
+  const state = botStateOf(
+    bot,
+    waiting.every((expense) => expense.botPrompted),
+  );
   return (
-    <section className="glass-card grid gap-3 rounded-[26px] px-4 py-4" aria-label={t("proof.waiting.title")} data-waiting-proofs={waiting.length}>
+    <section className="glass-card grid gap-3 rounded-[26px] px-4 py-4" aria-label={t("proof.waiting.title")} data-waiting-proofs={waiting.length} data-bot-state={state}>
       <h3 className="text-[17px]">
         {t("proof.waiting.title")} · {waiting.length}
       </h3>
-      <p className="text-sm text-muted-foreground">{t("proof.waiting.lead")}</p>
-      {unreached && bot.link !== null && (
-        <p className={alertVariants({ variant: "warning" })} role="status" data-bot-hint>
-          {t("proof.startBot")}
+      {state === "off" ? (
+        // Proofs through the bot are not switched on: nobody is sent to a bot that takes nothing.
+        <p className={alertVariants({ variant: "info" })} role="status" data-bot-off>
+          {t("proof.botOff")}
         </p>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">{t("proof.waiting.lead")}</p>
+          {state === "start" && bot.link !== null && (
+            <p className={alertVariants({ variant: "warning" })} role="status" data-bot-hint>
+              {t("proof.startBot")}
+            </p>
+          )}
+          {bot.link !== null && <BotButton link={bot.link} />}
+        </>
       )}
-      {bot.link !== null && <BotButton link={bot.link} />}
       <ul className="grid gap-3">
         {waiting.map((expense) => (
           <li key={expense.id} className="grid min-w-0 gap-2 border-t border-border pt-3" data-waiting={expense.id}>
@@ -247,6 +263,7 @@ export function WaitingProofs({ currencies, version, onChanged }: { currencies: 
             </span>
             <PhotoButton
               expenseId={expense.id}
+              botLink={bot.link}
               onDone={() => {
                 refresh();
                 onChanged();
@@ -255,7 +272,7 @@ export function WaitingProofs({ currencies, version, onChanged }: { currencies: 
           </li>
         ))}
       </ul>
-      <p className="text-[13px] text-muted-foreground">{t("proof.videoViaBot")}</p>
+      {state !== "off" && <p className="text-[13px] text-muted-foreground">{t("proof.videoViaBot")}</p>}
     </section>
   );
 }

@@ -5,11 +5,15 @@ import { buildApp } from "../../src/app.js";
 import { withTransaction } from "../../src/db.js";
 import { migrate } from "../../src/migrate.js";
 import { bankStub, type BankStub } from "./bank.js";
+import { webhookSecretOf, webhookUrlOf } from "../../src/telegram-bot.js";
 import { TEST_BOT_TOKEN, botStub, type BotStub } from "./bot.js";
 
 const adminUrl = process.env.TEST_DATABASE_URL ?? "postgres://safar_test:safar_test@localhost:5432/postgres";
 
 export { TEST_BOT_TOKEN };
+
+/** The address the app of a test takes for its own webhook when the test names no public origin. */
+export const TEST_WEBHOOK_URL = "https://safar.test/api/telegram/webhook";
 
 /** What the developer does with the admin commands, bound to this app's database. */
 export type TestAdmin = {
@@ -49,8 +53,12 @@ type StartOptions = {
   telegramBotUsername?: string;
   /** The secret of the webhook; derived from the token of the bot unless said. */
   telegramWebhookSecret?: string;
-  /** Tell Telegram (the stub) where the updates go once the app is ready, as a real server does. */
-  registerTelegramWebhook?: boolean;
+  /**
+   * What Telegram (the stub) has as the webhook of the bot when the app starts: "ours" (the address of this app, as
+   * after the admin command set-webhook; the default, so the bot asks drivers for proofs), "none" (nothing was ever
+   * registered: a fresh bot, or one another program reads by polling) or "other" (another address).
+   */
+  telegramWebhook?: "ours" | "none" | "other";
   /** Sign-in by a bare Telegram id: on unless said, it is how most tests sign in. Never on with `production`. */
   devLogin?: boolean;
   /** Gets the server's log lines, for tests that look at what is logged. */
@@ -82,6 +90,9 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
 
   const bank = bankStub();
   const telegram = botStub();
+  const registered = options.telegramWebhook ?? "ours";
+  const ownWebhookUrl = options.publicOrigin ? webhookUrlOf(options.publicOrigin) : TEST_WEBHOOK_URL;
+  if (registered !== "none") telegram.webhook = { url: registered === "ours" ? ownWebhookUrl : "https://kassa.example.com/bot/hook", secret: webhookSecretOf(TEST_BOT_TOKEN), allowedUpdates: ["message"] };
   let baseUrl = "";
   try {
     if (blank) await migrate(pool);
@@ -99,7 +110,8 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       now: () => clock ?? new Date(),
       timeZone: options.timeZone,
       telegramWebhookSecret: options.telegramWebhookSecret,
-      registerTelegramWebhook: options.registerTelegramWebhook,
+      // The server of a test has no public address: this is the one Telegram is expected to deliver to.
+      telegramWebhookUrl: options.publicOrigin ? undefined : TEST_WEBHOOK_URL,
       // One way out of the process, and two stubs behind it: Telegram's addresses go to its stub, anything else to the bank's.
       fetch: (input, init) => {
         const address = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;

@@ -35,6 +35,7 @@ import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { parseOdometer } from "@/trips";
 import { money } from "@/wallet";
+import { botStateOf } from "@/proofs";
 import { HistoryButton, HistoryView } from "./History";
 import { BotButton, PhotoButton, ProofBadge, ProofsButton, ProofViewer } from "./Proofs";
 import { LoadState, useLoaded, useSubmit } from "./reference/parts";
@@ -273,7 +274,10 @@ function ExpenseSaved({ expense: saved, proof, exponent, onClose }: { expense: M
   // A photo attached right here settles the proof: the card then says so.
   const [expense, setExpense] = useState(saved);
   const [proofs] = useLoaded(fetchMyProofs);
-  const botLink = typeof proofs === "object" && proofs !== null ? proofs.bot.link : null;
+  const bot = typeof proofs === "object" && proofs !== null ? proofs.bot : null;
+  const botLink = bot?.link ?? null;
+  // What is said of the bot follows what the bot can do: nothing is promised while it takes no files (or is not known to).
+  const state = botStateOf(bot, expense.botPrompted);
   const waiting = expense.proofStatus === "waiting";
   return (
     <div className="grid gap-4" data-saved={expense.id} data-proof={expense.proofStatus}>
@@ -281,21 +285,36 @@ function ExpenseSaved({ expense: saved, proof, exponent, onClose }: { expense: M
       <DialogDescription className="text-[16px] [overflow-wrap:anywhere]">{categoryText(expense.category, lang)}</DialogDescription>
       <p className="text-[34px] leading-[1.1] font-extrabold tracking-tight tabular-nums [overflow-wrap:anywhere]">{money(expense.amountMinor, exponent, expense.currency)}</p>
       {waiting && (
-        <div className={cn(alertVariants({ variant: "warning" }), "grid gap-2 text-[17px]")} role="status">
+        <div className={cn(alertVariants({ variant: "warning" }), "grid gap-2 text-[17px]")} role="status" data-bot-state={state}>
           <Badge variant="outline" className="w-fit">
             {t("expense.proof.waiting")}
           </Badge>
-          <span className="font-semibold">{t(proof === "photo" ? "expense.proof.sendPhoto" : "expense.proof.sendPhotoOrVideo")}</span>
-          <span className="text-[15px]">{t("expense.proof.hint")}</span>
-          {/* The bot could not write to him: he has to open the chat and press Start first. */}
-          {!expense.botPrompted && botLink !== null && (
-            <span className="text-[15px] font-semibold" data-bot-hint>
-              {t("proof.startBot")}
-            </span>
+          {state === "off" ? (
+            <>
+              <span className="font-semibold">{t(proof === "photo" ? "expense.proof.needPhoto" : "expense.proof.needPhotoOrVideo")}</span>
+              <span className="text-[15px]">{t("expense.proof.hint")}</span>
+              {/* Said once it is known: while the answer about the bot is on its way, nothing is said of the bot. */}
+              {bot !== null && (
+                <span className="text-[15px]" data-bot-off>
+                  {t("proof.botOff")}
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="font-semibold">{t(proof === "photo" ? "expense.proof.sendPhoto" : "expense.proof.sendPhotoOrVideo")}</span>
+              <span className="text-[15px]">{t("expense.proof.hint")}</span>
+              {/* The bot could not write to him: he has to open the chat and press Start first. */}
+              {state === "start" && botLink !== null && (
+                <span className="text-[15px] font-semibold" data-bot-hint>
+                  {t("proof.startBot")}
+                </span>
+              )}
+              {botLink !== null && <BotButton link={botLink} />}
+            </>
           )}
-          {botLink !== null && <BotButton link={botLink} />}
-          <PhotoButton expenseId={expense.id} onDone={setExpense} />
-          {proof === "photo_or_video" && <span className="text-[14px]">{t("proof.videoViaBot")}</span>}
+          <PhotoButton expenseId={expense.id} onDone={setExpense} botLink={botLink} />
+          {state !== "off" && proof === "photo_or_video" && <span className="text-[14px]">{t("proof.videoViaBot")}</span>}
         </div>
       )}
       {!waiting && <ProofBadge status={expense.proofStatus} count={expense.proofCount} />}

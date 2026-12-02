@@ -19,6 +19,11 @@ CREATE TABLE attachments (
   -- How the file came: sent to the bot in the chat, or picked in the form of the expense and forwarded by the server
   -- to the driver's own chat with the bot. A photo from the form may be an old one from the gallery; the owner is told which it is.
   source                  text NOT NULL DEFAULT 'chat' CONSTRAINT attachments_source_check CHECK (source IN ('chat', 'form')),
+  -- The SHA-256 of the bytes of a photo picked in the form, in hex: the form sends the bytes themselves, and Telegram
+  -- names every upload anew, so the same picture sent twice (a double tap, a request sent again after its answer was
+  -- lost) would be two files. With this it is one, and one picture does not prove two expenses. A file of the chat
+  -- has none: its bytes never pass through the server.
+  content_sha256          text CONSTRAINT attachments_content_sha256_check CHECK (content_sha256 IS NULL OR content_sha256 ~ '^[0-9a-f]{64}$'),
   -- What the bot sends and downloads the file by. It is the bot's own name for the file and may differ from message to message.
   telegram_file_id        text NOT NULL CONSTRAINT attachments_file_id_check CHECK (telegram_file_id <> ''),
   -- The same for every copy of one file, whoever asks: one file cannot prove two expenses.
@@ -40,6 +45,9 @@ CREATE TABLE attachments (
   -- What the queue of the mirrors references.
   CONSTRAINT attachments_company_id_key UNIQUE (company_id, id),
   CONSTRAINT attachments_file_key UNIQUE (company_id, telegram_file_unique_id),
+  CONSTRAINT attachments_content_key UNIQUE (company_id, content_sha256),
+  -- The bytes are known exactly when they came through the form.
+  CONSTRAINT attachments_content_source_check CHECK ((source = 'form') = (content_sha256 IS NOT NULL)),
   CONSTRAINT attachments_expense_fkey FOREIGN KEY (company_id, expense_id) REFERENCES expenses (company_id, id),
   CONSTRAINT attachments_sent_by_fkey FOREIGN KEY (company_id, sent_by) REFERENCES memberships (company_id, user_id)
 );
@@ -59,7 +67,7 @@ BEGIN
       USING ERRCODE = 'check_violation', CONSTRAINT = 'attachments_immutable';
   END IF;
   IF NEW.id <> OLD.id OR NEW.company_id <> OLD.company_id OR NEW.expense_id <> OLD.expense_id OR NEW.kind <> OLD.kind
-     OR NEW.source <> OLD.source
+     OR NEW.source <> OLD.source OR NEW.content_sha256 IS DISTINCT FROM OLD.content_sha256
      OR NEW.telegram_file_id <> OLD.telegram_file_id OR NEW.telegram_file_unique_id <> OLD.telegram_file_unique_id
      OR NEW.size_bytes IS DISTINCT FROM OLD.size_bytes OR NEW.duration_seconds IS DISTINCT FROM OLD.duration_seconds
      OR NEW.telegram_chat_id <> OLD.telegram_chat_id OR NEW.telegram_message_id <> OLD.telegram_message_id
@@ -106,3 +114,21 @@ CREATE TABLE telegram_updates (
   update_id   bigint PRIMARY KEY,
   received_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- An update that was handled stays handled: a row is never changed or taken away, or the update it stands for could
+-- be handled a second time.
+CREATE FUNCTION telegram_updates_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'update %: the updates of the bot that were handled are never changed or deleted', OLD.update_id
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'telegram_updates_immutable';
+END;
+$$;
+
+CREATE TRIGGER telegram_updates_guard
+  BEFORE UPDATE OR DELETE ON telegram_updates
+  FOR EACH ROW EXECUTE FUNCTION telegram_updates_guard();
+
+CREATE TRIGGER telegram_updates_no_truncate
+  BEFORE TRUNCATE ON telegram_updates
+  FOR EACH STATEMENT EXECUTE FUNCTION journal_no_truncate();

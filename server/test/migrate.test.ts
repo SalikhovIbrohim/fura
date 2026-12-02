@@ -1004,7 +1004,7 @@ describe("migrations", () => {
     const triggers = (await db.query<{ tgname: string }>("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname")).rows.map((row) => row.tgname);
     // (And the three guards of the pointer at the accrual of a salary, which the migration after this one brings;
     // the guards of the attachments, which the one after that brings, are left to its own test.)
-    expect(triggers.filter((name) => !triggersBefore.includes(name) && !name.startsWith("attachments_"))).toEqual([
+    expect(triggers.filter((name) => !triggersBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name))).toEqual([
       "documents_salary_hidden",
       "exchanges_audit",
       "exchanges_guard",
@@ -1194,7 +1194,7 @@ describe("migrations", () => {
     expect(await snapshot()).toEqual(before);
     // What came: three guards of the pointer at the accrual of a salary, and the index of the trips of a driver. No table.
     const [triggers, indexes] = [await names(TRIGGERS), await names(INDEXES)];
-    expect(triggers.filter((name) => !triggersBefore.includes(name) && !name.startsWith("attachments_"))).toEqual(["documents_salary_hidden", "trips_salary_pointer", "trips_salary_released"]);
+    expect(triggers.filter((name) => !triggersBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name))).toEqual(["documents_salary_hidden", "trips_salary_pointer", "trips_salary_released"]);
     expect(triggersBefore.filter((name) => !triggers.includes(name))).toEqual([]);
     expect(indexes.filter((name) => !indexesBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name))).toEqual(["trips_driver_idx"]);
     expect(indexesBefore.filter((name) => !indexes.includes(name))).toEqual([]);
@@ -1323,9 +1323,9 @@ describe("migrations", () => {
     const [triggers, indexes, tables, constraints] = [await names(TRIGGERS), await names(INDEXES), await names(TABLE_NAMES), await names(CONSTRAINTS)];
     expect(tables.filter((name) => !tablesBefore.includes(name))).toEqual(["attachments", "telegram_updates"]);
     expect(tablesBefore.filter((name) => !tables.includes(name))).toEqual([]);
-    expect(triggers.filter((name) => !triggersBefore.includes(name))).toEqual(["attachments_audit", "attachments_guard", "attachments_no_truncate"]);
+    expect(triggers.filter((name) => !triggersBefore.includes(name))).toEqual(["attachments_audit", "attachments_guard", "attachments_no_truncate", "telegram_updates_guard", "telegram_updates_no_truncate"]);
     expect(triggersBefore.filter((name) => !triggers.includes(name))).toEqual([]);
-    expect(indexes.filter((name) => !indexesBefore.includes(name))).toEqual(["attachments_company_id_key", "attachments_expense_idx", "attachments_file_key", "attachments_media_group_idx", "attachments_pkey", "telegram_updates_pkey"]);
+    expect(indexes.filter((name) => !indexesBefore.includes(name))).toEqual(["attachments_company_id_key", "attachments_content_key", "attachments_expense_idx", "attachments_file_key", "attachments_media_group_idx", "attachments_pkey", "telegram_updates_pkey"]);
     expect(indexesBefore.filter((name) => !indexes.includes(name))).toEqual([]);
     expect(constraints.filter((name) => !constraintsBefore.includes(name))).toEqual(["outbox_messages_attachment_document_check", "outbox_messages_attachment_fkey", "outbox_messages_proof_attachment_check"]);
     expect(constraintsBefore.filter((name) => !constraints.includes(name))).toEqual(["outbox_messages_no_attachments_yet"]);

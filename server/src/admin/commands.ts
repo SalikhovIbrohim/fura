@@ -40,12 +40,15 @@ Commands:
                                       for Telegram (needs TELEGRAM_BOT_USERNAME) and the one for a browser
                                       (needs PUBLIC_ORIGIN); the link is good for 7 days
   list-members   --company <id>
-  set-webhook                         tell Telegram to deliver what people send to the bot to this server
-                                      (<PUBLIC_ORIGIN>/api/telegram/webhook, with the secret). The server does
-                                      this itself at every start; this is the same by hand. Needs
-                                      TELEGRAM_BOT_TOKEN and PUBLIC_ORIGIN
-  webhook-info                        what Telegram says of the bot: where it delivers, how many updates wait,
-                                      the last error of a delivery. Needs TELEGRAM_BOT_TOKEN
+  set-webhook    [--force]            tell Telegram to deliver what people send to the bot to this server
+                                      (<PUBLIC_ORIGIN>/api/telegram/webhook, with the secret). The server never
+                                      does this by itself: a program that reads the same bot by polling
+                                      (getUpdates) stops receiving updates once a webhook is set. Prints what
+                                      Telegram has now, and refuses to replace a webhook that points at another
+                                      address unless --force is given. Needs TELEGRAM_BOT_TOKEN and PUBLIC_ORIGIN
+  webhook-info                        what Telegram says of the bot: where it delivers and whether that is this
+                                      server, how many updates wait, the last error of a delivery. Changes
+                                      nothing. Needs TELEGRAM_BOT_TOKEN
 
 The database is DATABASE_URL (see .env.example).`;
 
@@ -76,6 +79,10 @@ function roleOption(value: string | undefined): Role {
   if (!isRole(role)) throw new AdminError(`--role must be one of ${ROLES.join(", ")}, got "${role}"`);
   return role;
 }
+
+/** Said by `set-webhook` every time, before it changes anything. */
+export const POLLING_WARNING =
+  "Warning: a bot delivers its updates to one place only. If another program reads this bot by polling (getUpdates), it stops receiving updates as soon as the webhook is set. Use a separate bot for Safar in that case.";
 
 /** The settings the invite links are made of, as the server reads them. */
 export type AdminEnv = { TELEGRAM_BOT_USERNAME?: string; PUBLIC_ORIGIN?: string; TELEGRAM_BOT_TOKEN?: string; TELEGRAM_WEBHOOK_SECRET?: string; TELEGRAM_API_BASE?: string };
@@ -121,6 +128,7 @@ export async function runAdminCommand(
       company: { type: "string" },
       "telegram-id": { type: "string" },
       role: { type: "string" },
+      force: { type: "boolean" },
     },
   });
   const command = positionals[0];
@@ -196,7 +204,7 @@ export async function runAdminCommand(
       break;
     }
     case "set-webhook": {
-      const { bot, secret } = botOf(env, fetchImpl);
+      const { bot, secret, token } = botOf(env, fetchImpl);
       let origin: string | undefined;
       try {
         origin = publicOriginOf(env);
@@ -206,18 +214,37 @@ export async function runAdminCommand(
       if (!origin) throw new AdminError("Set PUBLIC_ORIGIN (see .env.example): it is the address Telegram delivers the updates to");
       if (!origin.startsWith("https://")) throw new AdminError(`Telegram delivers only to an https address, and PUBLIC_ORIGIN is ${origin}`);
       const url = webhookUrlOf(origin);
-      const me = await askTelegram(async () => {
-        await bot.setWebhook(url, secret, ["message"]);
-        return bot.getMe();
-      });
+      // What Telegram has now, before anything is changed: the bot may serve another program.
+      const [me, current] = await askTelegram(async () => [await bot.getMe(), await bot.getWebhookInfo()] as const);
+      print(`Bot: @${me.username}`);
+      // Some programs put the token of the bot into the address of their webhook: it is never printed.
+      const shown = current.url.replaceAll(token, "<token>");
+      print(`Current webhook: ${current.url === "" ? "(not set)" : shown}`);
+      print(POLLING_WARNING);
+      if (current.url !== "" && current.url !== url && !values.force) {
+        throw new AdminError(
+          `The bot already delivers to another address (${shown}): another program uses this bot, and it would stop receiving updates. ` +
+            "Nothing was changed. Create a separate bot for Safar in @BotFather, or run set-webhook --force to take this bot over",
+        );
+      }
+      await askTelegram(() => bot.setWebhook(url, secret, ["message"]));
       print(`Telegram now delivers the updates of @${me.username} to ${url}`);
       break;
     }
     case "webhook-info": {
-      const { bot } = botOf(env, fetchImpl);
+      const { bot, token } = botOf(env, fetchImpl);
       const [me, info] = await askTelegram(async () => [await bot.getMe(), await bot.getWebhookInfo()] as const);
       print(`Bot: @${me.username}`);
-      print(`Webhook: ${info.url === "" ? "(not set: Telegram delivers nothing)" : info.url}`);
+      print(`Webhook: ${info.url === "" ? "(not set: Telegram delivers nothing)" : info.url.replaceAll(token, "<token>")}`);
+      // Whether that is this server: the same comparison the server makes for the banner of the admin.
+      let own: string | undefined;
+      try {
+        own = publicOriginOf(env);
+      } catch {
+        own = undefined;
+      }
+      if (own) print(info.url === webhookUrlOf(own) ? "This server: yes, the bot delivers here" : `This server: NO, its address is ${webhookUrlOf(own)} (run set-webhook to take the bot's updates)`);
+      else print("This server: unknown, PUBLIC_ORIGIN is not set");
       print(`Updates waiting: ${info.pendingUpdateCount}`);
       print(`Last error: ${info.lastErrorMessage === null ? "none" : `${info.lastErrorMessage}${info.lastErrorAt ? ` (${info.lastErrorAt.toISOString()})` : ""}`}`);
       if (info.allowedUpdates) print(`Updates asked for: ${info.allowedUpdates.join(", ")}`);
