@@ -220,11 +220,14 @@ async function swapIn(admin, restored, live, now) {
  *   grantAppRole   (ownerUrl, appUrl) => gives the role of appUrl its rights in the database, connected as the
  *                  owner (what the admin command grant-app-role does); called when the installation has two roles
  *   startCommand   the program that starts the application, for the check; undefined: not tried
+ *   knownMigrations  with "replace": the names of the migrations the version of the code has that will run on the
+ *                  copy (restore.ps1 -Commit goes back to an older version). A copy that holds any other is refused:
+ *                  that version would not start on it. undefined: the code that is installed runs on it.
  *
  * Returns what was found: { database, kept, migrations, pendingMigrations, counts, rows, comparison, probes,
  * appRole, startedOnPort, warnings }. Throws a `Problem`, with nothing in use changed, as soon as anything is wrong.
  */
-export async function restore({ installation, from, mode, admin: adminLogin, pgBin, migrationsDir, passphrase, grantAppRole, startCommand, startCwd, log = () => {}, now = new Date() }) {
+export async function restore({ installation, from, mode, admin: adminLogin, pgBin, migrationsDir, passphrase, grantAppRole, startCommand, startCwd, knownMigrations, log = () => {}, now = new Date() }) {
   const { owner, app, split } = installation;
   const prepared = await prepareCopy(from, passphrase);
   const scratch = new Set();
@@ -288,6 +291,13 @@ export async function restore({ installation, from, mode, admin: adminLogin, pgB
       const migrations = (await db.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((row) => row.name);
       found = { migrations, rows: { companies: await count("companies"), users: await count("users"), documents: await count("documents"), entryLines: await count("entry_lines"), attachments: await count("attachments") } };
       files = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
+      const beyond = knownMigrations ? migrations.filter((name) => !knownMigrations.includes(name)) : [];
+      if (beyond.length > 0) {
+        throw new Problem(
+          `This copy was made after a newer version of Safar had changed the database (${beyond.join(", ")}), and the version you are going back to does not have these migrations: it would not start on this copy. ` +
+            "Take the copy made before the update that changed the database (an earlier ...-before-update.dump), or restore without going back to that version.",
+        );
+      }
       const newer = migrations.filter((name) => !files.includes(name));
       if (newer.length > 0) {
         const message = `This copy was made by a newer version of Safar (${newer.join(", ")}) than the one installed here: install the newer version first.`;

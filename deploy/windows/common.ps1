@@ -211,6 +211,70 @@ function Wait-Application {
     return $false
 }
 
+# How Windows starts a service ("Auto", "Manual", "Disabled"), or nothing when it cannot be asked.
+function Get-ServiceStartMode {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    try {
+        $found = @(Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $Name + "'") -ErrorAction Stop)
+        if ($found.Count -gt 0) { return [string]$found[0].StartMode }
+    }
+    catch { }
+    return $null
+}
+
+# Stops a service so that it stays stopped. When the program of a service ends by itself (a new version that fails
+# as soon as it starts), Windows starts the service again a little later ("onfailure restart" of the service), and
+# Stop-Service does not call that off: at that moment there is nothing to stop. It would start whatever is in the
+# checkout just then: a half built version, or the new code on a database that was just put back. A disabled
+# service is started by nobody. Start-SafarService enables it again.
+function Stop-SafarService {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    try { Set-Service -Name $Name -StartupType Disabled }
+    catch { Write-Host (T 'common.disable-failed' $Name $_.Exception.Message) -ForegroundColor Yellow }
+    Stop-Service -Name $Name -Force
+}
+
+# Lets Windows start a service again by itself, after Stop-SafarService.
+function Enable-SafarService {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    Set-Service -Name $Name -StartupType Automatic
+    # The service was installed as "Automatic (Delayed Start)", which Set-Service of PowerShell 5.1 cannot say.
+    # If this does not work the service is automatic without the delay, which is good enough.
+    try {
+        & sc.exe config $Name start= delayed-auto | Out-Null
+        if ($LASTEXITCODE -ne 0) { $global:LASTEXITCODE = 0 }
+    }
+    catch { }
+}
+
+# Starts a service, also one that Stop-SafarService disabled (in this run, or in an update that failed before).
+function Start-SafarService {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    if ((Get-ServiceStartMode -Name $Name) -eq 'Disabled') { Enable-SafarService -Name $Name }
+    try { Start-Service -Name $Name }
+    catch {
+        # Disabled after all (when the start type could not be asked above)? Enabled, and once more.
+        Enable-SafarService -Name $Name
+        Start-Service -Name $Name
+    }
+}
+
+# The last lines of the error log of the service (WinSW writes <logs>\<service>.err.log), for the person who has to
+# tell somebody why a version did not start. Says nothing when there is no such file.
+function Show-ServiceLogTail {
+    param([Parameter(Mandatory = $true)]$Layout, [int]$Lines = 15)
+    try {
+        $file = [IO.Path]::Combine($Layout.Logs, ($Layout.Service + '.err.log'))
+        if (-not (Test-Path -LiteralPath $file)) { return }
+        $tail = @(Get-Content -LiteralPath $file -Tail $Lines -Encoding UTF8)
+        if ($tail.Count -eq 0) { return }
+        Write-Host ''
+        Write-Host (T 'common.log-tail' $file) -ForegroundColor Yellow
+        foreach ($line in $tail) { Write-Host ('  ' + [string]$line) }
+    }
+    catch { }
+}
+
 # The PostgreSQL service of this machine, whatever its version: postgresql-x64-16, postgresql-x64-18...
 # Nothing when there is none; the newest when there are several.
 function Get-PostgresServiceName {
@@ -376,6 +440,27 @@ function Show-SafarChecks {
     }
 }
 
+# The file in which Invoke-Build writes down which package-lock.json the installed packages are of.
+function Get-PackagesMarkPath {
+    param([Parameter(Mandatory = $true)]$Layout)
+    return [IO.Path]::Combine($Layout.App, 'node_modules', '.safar-packages')
+}
+
+# Whether "npm ci" finished for the package-lock.json that is in the checkout now. "npm ci" deletes the packages
+# before it installs them, so one that was cut off (no network, a closed window) leaves half of them; and going to
+# another version changes what must be there. Without the mark (packages installed by hand, before these scripts)
+# the answer is no: installing once more costs minutes, half the packages cost the evening.
+function Test-PackagesInstalled {
+    param([Parameter(Mandatory = $true)]$Layout)
+    try {
+        $mark = Get-PackagesMarkPath -Layout $Layout
+        if (-not (Test-Path -LiteralPath $mark)) { return $false }
+        $lock = [string](Get-FileHash -LiteralPath ([IO.Path]::Combine($Layout.App, 'package-lock.json')) -Algorithm SHA256).Hash
+        return (([IO.File]::ReadAllText($mark)).Trim() -eq $lock)
+    }
+    catch { return $false }
+}
+
 # npm ci (when asked) and the build, in the checkout.
 function Invoke-Build {
     param([Parameter(Mandatory = $true)]$Layout, [bool]$Install)
@@ -383,8 +468,12 @@ function Invoke-Build {
     try {
         if ($Install) {
             Write-Step (T 'build.install')
+            $mark = Get-PackagesMarkPath -Layout $Layout
+            if (Test-Path -LiteralPath $mark) { Remove-Item -LiteralPath $mark -Force }
             # With the packages the build itself needs, whatever NODE_ENV says in this window.
             Invoke-Npm -Arguments @('ci', '--include=dev')
+            $lock = [string](Get-FileHash -LiteralPath ([IO.Path]::Combine($Layout.App, 'package-lock.json')) -Algorithm SHA256).Hash
+            Write-Utf8File -Path $mark -Text $lock
         }
         Write-Step (T 'build.build')
         Invoke-Npm -Arguments @('run', 'build')

@@ -28,7 +28,8 @@ application: reading is all a copy needs.
 Daily copies are kept BACKUP_KEEP_DAYS days (14 unless set); the newest 3 are kept whatever their age. Older ones are
 deleted only after the new copy is made and read back. Nothing else in the folder is touched.
 --label makes a copy for a purpose, named safar-<time>-<label>.dump (update.ps1 uses before-update). Those are kept
-apart from the daily ones, the newest 5 of each label, and are not sent anywhere.
+apart from the daily ones, as long as a daily one and the newest 5 of each label whatever their age, and are not
+sent anywhere.
 After a daily copy, the copy is sent off the machine when the settings name a place (BACKUP_RCLONE_REMOTE,
 BACKUP_TELEGRAM_CHAT_ID; encrypted when BACKUP_PASSPHRASE is set); --no-offsite leaves that out.
 --log adds a line to that file for every run, with the time: OK and the file made, or FAILED and why.

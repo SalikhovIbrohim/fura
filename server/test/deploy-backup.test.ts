@@ -153,13 +153,29 @@ describe("the copies of the database", () => {
       expect((await readdir(folder)).sort()).toEqual([named(100), named(101), named(102)].sort());
     });
 
-    it("of the copies of one label the newest five stay", async () => {
-      const files = [1, 2, 3, 4, 5, 6, 7].map((days) => named(days, "before-update"));
+    it("of the copies of one label the newest five stay whatever their age, and the others as long as a daily copy", async () => {
+      const files = [1, 2, 3, 4, 5, 6, 7, 20, 30].map((days) => named(days, "before-update"));
       const folder = await folderWith("keep-labelled", [...files, named(300)]);
       expect(KEEP_LABELED).toBe(5);
       const lines = await tidy({ folder, database: "safar", keepDays: 14, label: "before-update", now });
-      expect(lines).toEqual(["Deleted 2 old copies labelled before-update (the newest 5 are kept)."]);
-      expect((await readdir(folder)).sort()).toEqual([...files.slice(0, 5), named(300)].sort());
+      expect(lines).toEqual(["Deleted 2 copies labelled before-update older than 14 days (the newest 5 are kept whatever their age)."]);
+      expect((await readdir(folder)).sort()).toEqual([...files.slice(0, 7), named(300)].sort());
+
+      // Five old ones and nothing newer: they all stay.
+      const old = [100, 101, 102, 103, 104].map((days) => named(days, "before-update"));
+      const stopped = await folderWith("keep-labelled-old", old);
+      expect(await tidy({ folder: stopped, database: "safar", keepDays: 14, label: "before-update", now })).toEqual([]);
+      expect((await readdir(stopped)).sort()).toEqual([...old].sort());
+    });
+
+    it("an update tried again and again in one evening does not push out the copy from before the first try", async () => {
+      // The first try changed the database and failed; every further try copies the database as it is by then.
+      const minutes = (count: number) => `safar-${stamp(new Date(now.getTime() - count * 60_000))}-before-update.dump`;
+      const tries = [0, 3, 6, 9, 12, 15, 18, 21, 24, 27].map(minutes);
+      const folder = await folderWith("keep-retries", tries);
+      const lines = await tidy({ folder, database: "safar", keepDays: 14, label: "before-update", justMade: minutes(0), now });
+      expect(lines).toEqual([]);
+      expect((await readdir(folder)).sort()).toEqual([...tries].sort());
     });
 
     it("a copy dated in the future is named and neither counted nor deleted; an unfinished file of an earlier day is removed", async () => {

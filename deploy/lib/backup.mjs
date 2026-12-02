@@ -9,7 +9,7 @@ import { Problem, copyPattern, findTool, listCopies, megabytes, patiently, run, 
 export const DEFAULT_KEEP_DAYS = 14;
 /** The newest daily copies that are kept whatever their age: a task that stopped must not end with no copy at all. */
 export const ALWAYS_KEEP = 3;
-/** How many copies of each label (not the daily ones) are kept. */
+/** How many copies of each label (not the daily ones) are kept whatever their age; the others as long as a daily one. */
 export const KEEP_LABELED = 5;
 // A database this small is copied in seconds. A copy that has not finished by then is stuck (on a lock, say), and a
 // stuck copy would also keep the Task Scheduler from starting tomorrow's.
@@ -88,7 +88,8 @@ export async function makeCopy({ folder, connection, label, pgBin, now = new Dat
  * Deletes what is not kept, and returns what it did as lines for the person.
  *
  *   daily copies       older than `keepDays` days by the time in their names, except the newest ALWAYS_KEEP
- *   copies of a label  beyond the newest KEEP_LABELED of that label
+ *   copies of a label  older than `keepDays` days, except the newest KEEP_LABELED of that label: an update that is
+ *                      tried again and again in one evening must not push out the one copy from before the first try
  *
  * The copy just made is never deleted. A copy dated in the future (the clock was wrong when it was made) is not
  * counted and not deleted: it is named, so that somebody looks. An unfinished file left by a copy that was cut off
@@ -98,7 +99,7 @@ export async function tidy({ folder, database, keepDays, label, justMade, now = 
   const lines = [];
   const { copies, future } = await listCopies(folder, database, { label, now });
   const stale = label
-    ? copies.slice(KEEP_LABELED)
+    ? copies.filter((copy, index) => index >= KEEP_LABELED && now.getTime() - copy.madeAt > keepDays * DAY_MS)
     : copies.filter((copy, index) => index >= ALWAYS_KEEP && now.getTime() - copy.madeAt > keepDays * DAY_MS);
   let removed = 0;
   for (const copy of stale) {
@@ -113,7 +114,7 @@ export async function tidy({ folder, database, keepDays, label, justMade, now = 
   if (removed > 0) {
     lines.push(
       label
-        ? `Deleted ${removed} old ${removed === 1 ? "copy" : "copies"} labelled ${label} (the newest ${KEEP_LABELED} are kept).`
+        ? `Deleted ${removed} ${removed === 1 ? "copy" : "copies"} labelled ${label} older than ${keepDays} days (the newest ${KEEP_LABELED} are kept whatever their age).`
         : `Deleted ${removed} ${removed === 1 ? "copy" : "copies"} older than ${keepDays} days (the newest ${ALWAYS_KEEP} are kept whatever their age).`,
     );
   }

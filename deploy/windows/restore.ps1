@@ -88,6 +88,9 @@ Invoke-Main {
         # Whether the version the code will be at knows the two roles and the command "migrate" (the versions
         # before these scripts do not: they apply the migrations themselves when the server starts, as one role).
         $knowsRoles = $true
+        # The migrations the version to go back to has a file for: a copy that holds any other is refused by
+        # restore.mjs before anything is touched (that version would not start on it).
+        $knownArgument = @()
         if ($Commit) {
             Assert-Tool -Name 'git' -HintKey 'common.no-git'
             Push-Location -LiteralPath $layout.App
@@ -96,6 +99,13 @@ Invoke-Main {
                 if ($LASTEXITCODE -ne 0) { throw (T 'restore.no-commit' $Commit) }
                 $listed = Get-Git -Arguments @('ls-tree', '--name-only', $Commit, '--', 'server/src/admin/app-role.ts')
                 if (-not $listed) { $knowsRoles = $false }
+                $files = @(& git ls-tree --name-only ($Commit + ':server/migrations'))
+                $filesCode = $LASTEXITCODE
+                $names = @()
+                foreach ($line in $files) {
+                    if (([string]$line).Trim() -like '*.sql') { $names += ([string]$line).Trim() }
+                }
+                if (($filesCode -eq 0) -and ($names.Count -gt 0)) { $knownArgument = @('--known-migrations', ($names -join ',')) }
             }
             finally { Pop-Location }
             if (-not $knowsRoles) {
@@ -111,18 +121,30 @@ Invoke-Main {
         }
         $asked = Request-PostgresPassword
 
+        # A service that was left disabled (an update that failed after it changed the database) stays so if the
+        # copy cannot be put back: it could not run anyway.
+        $wasDisabled = $false
         if ($hasService) {
             Write-Step (T 'update.stopping' $layout.Service)
-            Stop-Service -Name $layout.Service -Force
+            $wasDisabled = ((Get-ServiceStartMode -Name $layout.Service) -eq 'Disabled')
+            # So that it stays stopped: a version that fails when it starts is started again by Windows, and here
+            # that would be the newer code on the database that was just put back.
+            Stop-SafarService -Name $layout.Service
         }
         Write-Step (T 'restore.restoring')
-        & node $restoreScript '--settings' $layout.Settings '--from' $copy '--replace' | Out-Host
+        & node $restoreScript '--settings' $layout.Settings '--from' $copy '--replace' @knownArgument | Out-Host
         if ($LASTEXITCODE -ne 0) {
-            # The live database was not touched: the application goes on with it.
-            if ($hasService) {
-                try { Start-Service -Name $layout.Service } catch { }
+            # The live database was not touched: the application goes on with it, if it was running.
+            $again = T 'restore.service-left-stopped' $layout.Service
+            if ($hasService -and (-not $wasDisabled)) {
+                try {
+                    Start-SafarService -Name $layout.Service
+                    $again = T 'restore.service-started-again' $layout.Service
+                }
+                catch { $again = T 'restore.service-not-started' $layout.Service }
             }
-            throw (T 'restore.replace-failed')
+            if (-not $hasService) { $again = '' }
+            throw (T 'restore.replace-failed' $again)
         }
         Add-LogLine -Path $restoreLog -Text ('Restored the database from ' + $copy)
 
@@ -138,6 +160,8 @@ Invoke-Main {
                     if ($changed) { $install = $true }
                     Invoke-Native -File 'git' -Arguments @('reset', '--keep', $wanted)
                 }
+                # Also when an earlier "npm ci" was cut off, or the packages are of another version.
+                if (-not (Test-PackagesInstalled -Layout $layout)) { $install = $true }
             }
             finally { Pop-Location }
             Invoke-Build -Layout $layout -Install $install
@@ -155,8 +179,11 @@ Invoke-Main {
 
         if ($hasService) {
             Write-Step (T 'update.starting' $layout.Service)
-            Start-Service -Name $layout.Service
-            if (-not (Wait-Application -Layout $layout -Address $address)) { throw (T 'restore.silent' $layout.Logs $layout.Service) }
+            Start-SafarService -Name $layout.Service
+            if (-not (Wait-Application -Layout $layout -Address $address)) {
+                Show-ServiceLogTail -Layout $layout
+                throw (T 'restore.silent' $layout.Logs $layout.Service)
+            }
         }
         Write-Host ''
         Write-Host (T 'restore.replace-done') -ForegroundColor Green

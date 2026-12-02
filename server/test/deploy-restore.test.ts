@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +34,19 @@ const problemOf = async (work: Promise<unknown>): Promise<string> =>
     },
   );
 
+const databasesLike = (pattern: string) => asAdmin(async (client) => (await client.query<{ datname: string }>("SELECT datname FROM pg_database WHERE datname LIKE $1 ORDER BY 1", [pattern])).rows.map((row) => row.datname));
+
+/** Runs deploy/restore.mjs as restore.ps1 does and answers its exit code and what it wrote as errors. */
+function program(args: string[], env: Record<string, string>): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [join(serverDir, "..", "deploy", "restore.mjs"), ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stderr }));
+  });
+}
+
 describe("restoring a copy of the database", () => {
   let installation: Installation;
   let company: Company;
@@ -43,7 +57,6 @@ describe("restoring a copy of the database", () => {
   /** A second machine: the same roles, and a database of another name that is not there yet. */
   let elsewhere: { settingsPath: string; database: string; ownerUrl: string; appUrl: string };
 
-  const databasesLike = (pattern: string) => asAdmin(async (client) => (await client.query<{ datname: string }>("SELECT datname FROM pg_database WHERE datname LIKE $1 ORDER BY 1", [pattern])).rows.map((row) => row.datname));
   const countsOf = async (url: string) => {
     const pool = new pg.Pool({ connectionString: url, max: 1 });
     try {
@@ -308,6 +321,31 @@ describe("restoring a copy of another version", () => {
     expect(report.comparison.same).toBe(true);
     // The application role cannot migrate: the server started because the owner's connection was at hand.
     expect(report.startedOnPort).toBeGreaterThan(0);
+  });
+
+  it("going back to an older version of the code: a copy that holds a migration that version has no file for is refused, the live database untouched", async () => {
+    // What restore.ps1 -Commit does after an update that failed: the copy must be one the old version can run on.
+    // A copy made by a second try of the update holds the new migrations already.
+    const installation = await readInstallation(old.settingsPath);
+    const copy = await makeCopy({ folder: join(old.root, "second-try"), connection: installation.owner });
+    const databases = await databasesLike(`${old.database}%`);
+    const refused = restore({ installation, from: copy.path, mode: "replace", admin: ADMIN, migrationsDir, grantAppRole: grantFromSource, knownMigrations: files.slice(0, 5) });
+    await expect(refused).rejects.toThrow(Problem);
+    await expect(refused).rejects.toThrow(`made after a newer version of Safar had changed the database (${files[5]})`);
+    expect(await databasesLike(`${old.database}%`)).toEqual(databases);
+
+    // The program says the same, and ends with an error.
+    const typed = await program(["--settings", old.settingsPath, "--from", copy.path, "--replace", "--known-migrations", files.slice(0, 5).join(",")], { PGUSER: ADMIN.user, PGPASSWORD: ADMIN.password });
+    expect(typed.code).toBe(1);
+    expect(typed.stderr).toContain(`had changed the database (${files[5]})`);
+    expect(await databasesLike(`${old.database}%`)).toEqual(databases);
+    expect((await program(["--settings", old.settingsPath, "--from", copy.path, "--check", "--known-migrations", "a.sql"], { PGUSER: ADMIN.user, PGPASSWORD: ADMIN.password })).code).toBe(2);
+
+    // A copy that version knows every migration of is put in place.
+    const report = await restore({ installation, from: copy.path, mode: "replace", admin: ADMIN, migrationsDir, grantAppRole: grantFromSource, knownMigrations: files.slice(0, 6) });
+    expect(report.migrations).toEqual(files.slice(0, 6));
+    expect(await databasesLike(`${old.database}%`)).toEqual([old.database, report.kept].sort());
+    await asAdmin((client) => client.query(`DROP DATABASE "${report.kept}"`));
   });
 
   it("a copy of a NEWER version is not put in place, and a check says that its schema could not be compared", async () => {

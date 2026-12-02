@@ -8,11 +8,12 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
- * The scripts of deploy/windows cannot run here: there is no Windows and no PowerShell. What can be checked without
- * running them is checked: the rules of Windows PowerShell 5.1 that a script breaks silently on the server (a
- * character outside ASCII, an operator of a newer PowerShell, a program whose failure nobody looks at), that every
- * message a script asks for exists and takes as many values as it is given, that the commands printed to a person
- * name scripts and parameters that exist, and that the Node scripts they call know every option they are passed.
+ * The scripts of deploy/windows are read here, not run (deploy-update-pwsh.test.ts runs the update and the way back
+ * where a PowerShell is installed). What can be checked without running them is checked: the rules of Windows
+ * PowerShell 5.1 that a script breaks silently on the server (a character outside ASCII, an operator of a newer
+ * PowerShell, a program whose failure nobody looks at), that every message a script asks for exists and takes as
+ * many values as it is given, that the commands printed to a person name scripts and parameters that exist, and
+ * that the Node scripts they call know every option they are passed.
  */
 
 const run = promisify(execFile);
@@ -246,10 +247,15 @@ describe("the PowerShell scripts of deploy/windows, read without running them", 
     expect(commands).toBeGreaterThan(30);
 
     // The command update.ps1 puts together for the way back is made of pieces: the pieces name real parameters.
+    // The scripts are named with their full path, in quotes: the command works from any folder, and in a folder
+    // whose name has a space.
     const update = source["update.ps1"]!;
-    expect(update).toContain("$restoreScript = 'deploy\\windows\\restore.ps1'");
-    expect(update.split("$restoreScript + ' -From \"'").length).toBe(4);
-    expect(update.split("'\" -Replace -Commit ' + $before").length).toBe(4);
+    expect(update).toContain("$restoreCommand = 'powershell -ExecutionPolicy Bypass -File \"' + [IO.Path]::Combine($layout.App, 'deploy', 'windows', 'restore.ps1') + '\"'");
+    expect(update).toContain("$updateCommand = 'cd \"' + $layout.App + '\"; git pull; powershell -ExecutionPolicy Bypass -File deploy\\windows\\update.ps1'");
+    expect(update).toContain("$updateCommand + ' -Force'");
+    expect(update.split("$restoreCommand + ' -From \"'").length).toBe(5);
+    expect(update.split("'\" -Replace -Commit ' + $before").length).toBe(5);
+    expect(update.split("$restoreCommand").length).toBe(7);
     expect(parametersOf("restore.ps1")).toEqual(expect.arrayContaining(["From", "Check", "Replace", "Commit", "Root", "Service"]));
     // It starts the newer copy of itself with parameters it has.
     const forward = /\$forward = @\(([^\n]*)\)/.exec(update)![1]!;
@@ -334,15 +340,83 @@ describe("the PowerShell scripts of deploy/windows, read without running them", 
     for (const name of scripts) expect(source[name]!, name).not.toMatch(/PostgreSQL\\\d+|postgresql-x64-\d+'/);
 
     // Only two scripts delete or reset anything in the file system besides their own temporary files.
-    const removing = scripts.filter((name) => /Remove-Item -LiteralPath (?!\$partial|\$unpacked|\$zip|\$facts)/.test(source[name]!));
+    // ($mark is the note in node_modules that "npm ci" finished: it is taken away before the packages are.)
+    const removing = scripts.filter((name) => /Remove-Item -LiteralPath (?!\$partial|\$unpacked|\$zip|\$facts|\$mark)/.test(source[name]!));
     expect(removing).toEqual([]);
-    // The update: the copy is made before anything is built or migrated, and the state is written only at the end.
+    // The update: the database is asked while the service still runs, the version to go back to is written down
+    // before anything is touched (only when no update wrote one), the copy is made before anything is built or
+    // migrated, and the new version is written down only at the end.
     const update = source["update.ps1"]!;
-    const order = ["Stop-Service -Name $layout.Service -Force\n        $stage = 'stopped'", "'--label', 'before-update'", "$stage = 'building'", "-Arguments @('migrate') -AsOwner", "$stage = 'migrated'", "Write-Utf8File -Path $layout.StateFile"].map((piece) => update.indexOf(piece));
+    const order = [
+      "$appliedBefore = Get-State -Layout $layout -Question 'applied'",
+      "throw (T 'update.database-unreadable')",
+      "if (-not (Get-WrittenCommit -Layout $layout)) { Write-Utf8File -Path $layout.StateFile -Text $before }",
+      "$stage = 'stopping'",
+      "$stage = 'stopped'",
+      "'--label', 'before-update'",
+      "$stage = 'building'",
+      "-Arguments @('migrate') -AsOwner",
+      "$stage = 'migrated'",
+      "Write-Utf8File -Path $layout.StateFile -Text $target",
+    ].map((piece) => update.indexOf(piece));
     expect(order.every((at) => at > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(update.split("Write-Utf8File -Path $layout.StateFile").length).toBe(3);
     // Going back uses a reset that refuses to lose local changes, never a hard one.
     for (const name of scripts) expect(source[name]!, name).not.toMatch(/reset',? '?--hard|clean -f|checkout -f/);
+  });
+
+  it("a service whose program fails is not left to Windows to start again while the code or the database is being changed", () => {
+    // Windows starts a service again when its program ended by itself, and Stop-Service does not call that off.
+    // Disabled first, stopped second; enabled again by the one function that starts it.
+    const common = source["common.ps1"]!;
+    const stop = common.slice(common.indexOf("function Stop-SafarService"), common.indexOf("function Enable-SafarService"));
+    expect(stop.indexOf("Set-Service -Name $Name -StartupType Disabled")).toBeGreaterThan(0);
+    expect(stop.indexOf("Set-Service -Name $Name -StartupType Disabled")).toBeLessThan(stop.indexOf("Stop-Service -Name $Name -Force"));
+    const start = common.slice(common.indexOf("function Start-SafarService"), common.indexOf("function Show-ServiceLogTail"));
+    expect(start).toContain("if ((Get-ServiceStartMode -Name $Name) -eq 'Disabled') { Enable-SafarService -Name $Name }");
+    expect(common).toContain("Set-Service -Name $Name -StartupType Automatic");
+
+    // update.ps1 and restore.ps1 start the service only that way, and hold it before they move the checkout.
+    for (const name of ["update.ps1", "restore.ps1"]) {
+      const code = codeOf(source[name]!);
+      expect(code, name).not.toMatch(/(?<!-)\bStart-Service\b/);
+      expect(code, name).toContain("Start-SafarService -Name $layout.Service");
+      const reset = source[name]!.indexOf("'reset', '--keep'");
+      const held = source[name]!.lastIndexOf("Stop-SafarService -Name $layout.Service", reset);
+      expect(held, name).toBeGreaterThan(0);
+    }
+    // Where the database was changed the service is held too, and the last line says so.
+    const update = source["update.ps1"]!;
+    const changed = update.slice(update.indexOf("elseif ($databaseChanged) {"), update.indexOf("$outcome = T 'update.stopped-on-new-schema'"));
+    expect(changed).toContain("Stop-SafarService -Name $layout.Service");
+    expect(messages["update.stopped-on-new-schema"]).toMatch(/отключена/);
+  });
+
+  it("the way back from a changed database names the copy made before the first try, and restore.ps1 refuses any other", () => {
+    const update = source["update.ps1"]!;
+    // What the old version knows is read from git, not guessed from what this run applied.
+    expect(update).toContain("$knownBefore = Get-KnownMigrations -Commit $before");
+    expect(update).toContain("& git ls-tree --name-only ($Commit + ':server/migrations')");
+    // The copy and the version it goes with are written down by the run that changed the database, and a later run
+    // (whose own copy holds the changes already) reads them instead of naming its own copy.
+    expect(update).toContain("if ($aheadAtStart) { $wayBackCopy = Get-WayBackCopy -Layout $layout -Commit $before }");
+    expect(update).toContain("Write-Utf8File -Path ([IO.Path]::Combine($layout.Config, 'way-back.txt')) -Text ($before + [Environment]::NewLine + $copyPath + [Environment]::NewLine)");
+    expect(update).toContain("Write-Host ('  ' + $restoreCommand + ' -From \"' + $wayBackCopy + '\" -Replace -Commit ' + $before)");
+    const restore = source["restore.ps1"]!;
+    expect(restore).toContain("$knownArgument = @('--known-migrations', ($names -join ','))");
+    expect(restore).toContain("'--replace' @knownArgument");
+  });
+
+  it("the packages are installed again whenever npm ci is not known to have finished for this lock file", () => {
+    const common = source["common.ps1"]!;
+    const build = common.slice(common.indexOf("function Invoke-Build"), common.indexOf("function Invoke-AdminCli"));
+    const order = ["Remove-Item -LiteralPath $mark -Force", "Invoke-Npm -Arguments @('ci', '--include=dev')", "Write-Utf8File -Path $mark -Text $lock", "Invoke-Npm -Arguments @('run', 'build')"].map((piece) => build.indexOf(piece));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(source["update.ps1"]!).toContain("$packagesChange = -not (Test-PackagesInstalled -Layout $layout)");
+    expect(source["update.ps1"]!).toContain("Invoke-Build -Layout $layout -Install (-not (Test-PackagesInstalled -Layout $layout))");
+    expect(source["restore.ps1"]!).toContain("if (-not (Test-PackagesInstalled -Layout $layout)) { $install = $true }");
   });
 
   it("going back to a version from before these scripts needs nothing of the newer checkout", () => {

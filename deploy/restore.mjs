@@ -15,7 +15,7 @@ import { restore } from "./lib/restore.mjs";
 
 const USAGE = `Usage:
   node deploy/restore.mjs --settings <settings file> --from <copy> --check [--no-start]
-  node deploy/restore.mjs --settings <settings file> --from <copy> --replace
+  node deploy/restore.mjs --settings <settings file> --from <copy> --replace [--known-migrations <names>]
 
 <copy> is a file made by backup.mjs (safar-<time>.dump), the encrypted form that left the machine (.dump.enc: the
 passphrase is BACKUP_PASSPHRASE of the settings file or of the environment), or any one of the parts a big copy was
@@ -29,6 +29,9 @@ sent in through Telegram (all the parts in one folder).
             Stop the Safar service first. The database that was live is NOT deleted: it is renamed
             (<name>_before_restore_<date>), so that the step can be undone. If anything fails, the live database
             stays as it was. On a machine that has no such database yet, the copy simply becomes it.
+            --known-migrations <a.sql,b.sql,...>: the migrations of the version of the code that will run on the
+            copy, when that is an older one than this checkout (restore.ps1 -Commit). A copy with any other
+            migration is refused, with the live database untouched: that version would not start on it.
 
 Needs the password of the PostgreSQL administrator in the variable PGPASSWORD (the user is PGUSER, "postgres" if not
 set): creating a database is not something the roles of Safar may do. The roles the settings file names must exist
@@ -52,6 +55,7 @@ try {
       check: { type: "boolean" },
       replace: { type: "boolean" },
       "no-start": { type: "boolean" },
+      "known-migrations": { type: "string" },
       "pg-bin": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -66,6 +70,7 @@ if (options.help) {
 if (!options.settings) usageError("--settings is required");
 if (!options.from) usageError("--from <copy> is required");
 if (Boolean(options.check) === Boolean(options.replace)) usageError("Give exactly one of --check and --replace");
+if (options["known-migrations"] !== undefined && !options.replace) usageError("--known-migrations goes with --replace");
 
 const appDir = fileURLToPath(new URL("../", import.meta.url));
 const migrationsDir = fileURLToPath(new URL("../server/migrations/", import.meta.url));
@@ -86,6 +91,7 @@ try {
     migrationsDir,
     passphrase: process.env.BACKUP_PASSPHRASE ?? installation.settings.BACKUP_PASSPHRASE,
     grantAppRole,
+    knownMigrations: options["known-migrations"]?.split(",").map((name) => name.trim()).filter(Boolean),
     startCommand,
     startCwd: appDir,
     log: (line) => console.log(line),

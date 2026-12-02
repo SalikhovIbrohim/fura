@@ -13,16 +13,24 @@
 
   What it does, in this order:
     1. finds out which version is running (the commit the last update wrote down; on the first run, the commit the
-       checkout was at when the application was last built);
-    2. stops the service and makes a copy of the database (deploy\backup.mjs, label "before-update");
-    3. installs the packages if they changed, builds, applies the migrations as the owner of the tables;
+       checkout was at when the application was last built), and on the first run writes it down before anything is
+       touched, so that a run that is cut off does not leave the next one guessing;
+    2. asks the database which migrations it has (if it cannot, the copy could not be made either: it stops here,
+       with the service still running), stops the service and makes a copy of the database (deploy\backup.mjs,
+       label "before-update");
+    3. installs the packages unless "npm ci" is known to have finished for this package-lock.json, builds, applies
+       the migrations as the owner of the tables;
     4. starts the service and waits until the application answers.
 
   If the new version fails or does not answer:
-    - no new migration was applied: the checkout goes back to the version that ran, it is built and started again;
-    - a migration was applied: the old version would refuse to start on the changed database, so nothing is started
-      blindly. The service is stopped, and the script prints the command that puts the copy of the database and the
-      old version back (restore.ps1), and the other way out (update again once a fixed version is published).
+    - the database has no migration the old version does not know: the checkout goes back to the version that ran,
+      it is built and started again;
+    - a migration was applied (by this run, or by an update that failed before it): the old version would refuse to
+      start on the changed database, so nothing is started blindly. The service is stopped and disabled (Windows
+      would otherwise start a service whose program failed again by itself), and the script prints the command that
+      puts the copy of the database and the old version back (restore.ps1), and the other way out (update again
+      once a fixed version is published). Both enable the service again. The copy that goes with the old version is
+      the one made before the first try; it is written down in config\way-back.txt and named again by later tries.
 
   Nothing optional is needed: an installation with one database role, no backup task and the old settings file is
   updated the same way. At the end the script lists the optional hardening steps that are still open.
@@ -64,26 +72,80 @@ param(
 
 . "$PSScriptRoot\common.ps1"
 
+# What the last update wrote down as the version that runs, or nothing when there is no such note that can be used.
+function Get-WrittenCommit {
+    param($Layout)
+    if (-not (Test-Path -LiteralPath $Layout.StateFile)) { return $null }
+    $written = ([IO.File]::ReadAllText($Layout.StateFile)).Trim()
+    if ($written -notmatch '^[0-9a-f]{40}$') { return $null }
+    & git rev-parse --verify --quiet ($written + '^{commit}') | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return $written
+}
+
 # The version that is running: what the last update wrote down; else the commit the checkout was at when the
 # application was last built (the reflog of git knows it, also after a "git pull" made by hand); else what is here.
 function Get-RunningCommit {
     param($Layout)
-    if (Test-Path -LiteralPath $Layout.StateFile) {
-        $written = ([IO.File]::ReadAllText($Layout.StateFile)).Trim()
-        if ($written -match '^[0-9a-f]{40}$') {
-            & git rev-parse --verify --quiet ($written + '^{commit}') | Out-Null
-            if ($LASTEXITCODE -eq 0) { return $written }
-        }
-    }
+    $written = Get-WrittenCommit -Layout $Layout
+    if ($written) { return $written }
     $built = [IO.Path]::Combine($Layout.App, 'server', 'dist', 'main.js')
     if (Test-Path -LiteralPath $built) {
-        $when = (Get-Item -LiteralPath $built).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
+        # The digits and the separators of no particular country: git reads the date, not a person.
+        $when = (Get-Item -LiteralPath $built).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
         $found = @(& git rev-parse --verify --quiet ('HEAD@{' + $when + '}'))
         if (($LASTEXITCODE -eq 0) -and ($found.Count -gt 0) -and (([string]$found[0]).Trim() -match '^[0-9a-f]{40}$')) {
             return ([string]$found[0]).Trim()
         }
     }
     return (Get-Git -Arguments @('rev-parse', 'HEAD'))
+}
+
+# The migrations a version of the code has a file for, or $null when that cannot be found out.
+function Get-KnownMigrations {
+    param([string]$Commit)
+    & git rev-parse --verify --quiet ($Commit + ':server/migrations') | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $listed = @(& git ls-tree --name-only ($Commit + ':server/migrations'))
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $names = @()
+    foreach ($line in $listed) {
+        $name = ([string]$line).Trim()
+        if ($name -like '*.sql') { $names += $name }
+    }
+    return , $names
+}
+
+# The names of $Applied (migrations the database has) that are not among $Known (the ones a version has a file
+# for); $null when either is not known.
+function Get-MigrationsAhead {
+    param($Applied, $Known)
+    if (($null -eq $Applied) -or ($null -eq $Known)) { return $null }
+    $ahead = @()
+    foreach ($name in $Applied) {
+        if ($Known -notcontains $name) { $ahead += $name }
+    }
+    return , $ahead
+}
+
+# The copy an earlier run wrote down as the way back to the version $Commit, when the file is still there.
+function Get-WayBackCopy {
+    param($Layout, [string]$Commit)
+    $note = [IO.Path]::Combine($Layout.Config, 'way-back.txt')
+    if (-not (Test-Path -LiteralPath $note)) { return $null }
+    $lines = @([IO.File]::ReadAllLines($note, [Text.Encoding]::UTF8))
+    if (($lines.Count -lt 2) -or (([string]$lines[0]).Trim() -ne $Commit)) { return $null }
+    $copy = ([string]$lines[1]).Trim()
+    if ((-not $copy) -or (-not (Test-Path -LiteralPath $copy))) { return $null }
+    return $copy
+}
+
+# What is true about the service when the update stopped before it touched anything.
+function Get-UntouchedOutcome {
+    param($Layout, [string]$Version)
+    $current = Get-Service -Name $Layout.Service -ErrorAction SilentlyContinue
+    if ($current -and ([string]$current.Status -eq 'Running')) { return (T 'update.still-running' $Version) }
+    return (T 'update.was-not-running' $Layout.Service)
 }
 
 Invoke-Main {
@@ -98,7 +160,9 @@ Invoke-Main {
     # Asked now: after going back to a version from before these scripts there is nothing in the checkout to ask.
     $address = Get-AppAddress -Layout $layout
     $updateLog = [IO.Path]::Combine($layout.Logs, 'update.log')
-    $restoreScript = 'deploy\windows\restore.ps1'
+    # The commands printed for the person work from any folder: the scripts are named with their full path.
+    $restoreCommand = 'powershell -ExecutionPolicy Bypass -File "' + [IO.Path]::Combine($layout.App, 'deploy', 'windows', 'restore.ps1') + '"'
+    $updateCommand = 'cd "' + $layout.App + '"; git pull; powershell -ExecutionPolicy Bypass -File deploy\windows\update.ps1'
     Set-Location -LiteralPath $layout.App
 
     $before = $From
@@ -114,7 +178,7 @@ Invoke-Main {
         if ($pullCode -ne 0) {
             if ($headAfterPull -eq $before) {
                 Write-Host ''
-                Write-Host (T 'update.final-not-updated' (T 'update.pull-failed') (T 'update.still-running' (Get-ShortCommit $before))) -ForegroundColor Red
+                Write-Host (T 'update.final-not-updated' (T 'update.pull-failed') (Get-UntouchedOutcome -Layout $layout -Version (Get-ShortCommit $before))) -ForegroundColor Red
                 exit 1
             }
             # The code was fetched before (by hand): the update goes on with what is here.
@@ -134,12 +198,12 @@ Invoke-Main {
     $beforeShort = Get-ShortCommit $before
     $targetShort = Get-ShortCommit $target
 
-    if (($before -eq $target) -and (Test-Path -LiteralPath $layout.StateFile) -and (-not $Force)) {
+    if (($before -eq $target) -and (Get-WrittenCommit -Layout $layout) -and (-not $Force)) {
         # Nothing new. The service must run all the same.
         $current = Get-Service -Name $layout.Service
         if ([string]$current.Status -ne 'Running') {
             Write-Step (T 'update.starting' $layout.Service)
-            Start-Service -Name $layout.Service
+            Start-SafarService -Name $layout.Service
         }
         $answers = Wait-Application -Layout $layout -Address $address -Seconds 60
         Write-Host ''
@@ -150,28 +214,42 @@ Invoke-Main {
             Write-Host (T 'update.final-nothing' $targetShort) -ForegroundColor Green
             exit 0
         }
+        Show-ServiceLogTail -Layout $layout
+        Write-Host (T 'update.rebuild-command')
+        Write-Host ('  ' + $updateCommand + ' -Force')
+        Write-Host ''
         Write-Host (T 'update.final-not-updated' (T 'update.nothing-and-silent' $targetShort) (T 'update.see-log' $layout.Logs $layout.Service)) -ForegroundColor Red
         exit 1
     }
 
     Write-Host (T 'update.plan' $beforeShort $targetShort)
-    $packagesChange = $false
-    if (-not (Test-Path -LiteralPath ([IO.Path]::Combine($layout.App, 'node_modules')))) { $packagesChange = $true }
-    elseif ($before -ne $target) {
-        $changed = Get-Git -Arguments @('diff', '--name-only', $before, $target, '--', 'package.json', 'package-lock.json', 'server/package.json', 'web/package.json')
-        if ($changed) { $packagesChange = $true }
-    }
+    # The packages are installed when "npm ci" is not known to have finished for the package-lock.json of this
+    # version: the lock file changed, this script runs for the first time, or an earlier run was cut off.
+    $packagesChange = -not (Test-PackagesInstalled -Layout $layout)
 
     # Where the update has got to: what is safe to do about a failure depends on it.
-    #   checks -> stopped -> copied -> building -> built -> migrating -> migrated -> started -> answering
+    #   checks -> stopping -> stopped -> copied -> building -> built -> migrating -> migrated -> started -> answering
     $stage = 'checks'
     $copyPath = $null
     $appliedBefore = $null
-    $appliedAfter = $null
+    $knownBefore = $null
+    # An update that failed after it changed the database may have been here before: then the database has
+    # migrations already that the version to go back to does not know, and a copy made now is not a way back to it.
+    $aheadAtStart = $false
     try {
-        # The names of the migrations the database has now; $null when they could not be read.
+        # The names of the migrations the database has now. Not being able to ask means that the copy cannot be
+        # made either (the same tools, the same password): better to learn that with the service still running.
         $appliedBefore = Get-State -Layout $layout -Question 'applied'
-        if ($null -eq $appliedBefore) { Write-Host (T 'update.applied-unknown') -ForegroundColor Yellow }
+        if ($null -eq $appliedBefore) {
+            if (-not $SkipBackup) { throw (T 'update.database-unreadable') }
+            Write-Host (T 'update.applied-unknown') -ForegroundColor Yellow
+        }
+        $knownBefore = Get-KnownMigrations -Commit $before
+        $aheadNow = Get-MigrationsAhead -Applied $appliedBefore -Known $knownBefore
+        if (($null -ne $aheadNow) -and ($aheadNow.Count -gt 0)) {
+            $aheadAtStart = $true
+            Write-Host (T 'update.ahead-already' $beforeShort ($aheadNow -join ', ')) -ForegroundColor Yellow
+        }
 
         if ($packagesChange) {
             # npm ci deletes the installed packages before it installs them: better to learn now, with nothing
@@ -181,8 +259,20 @@ Invoke-Main {
             if ($LASTEXITCODE -ne 0) { throw (T 'update.npm-unreachable') }
         }
 
+        # The version to go back to is written down before anything is touched, when no update has written one yet:
+        # if this run is cut off (a closed window, the power), the next one must not take the half built new
+        # version for the one that was running. A good update writes the new version at its end.
+        if (-not (Get-WrittenCommit -Layout $layout)) { Write-Utf8File -Path $layout.StateFile -Text $before }
+
         Write-Step (T 'update.stopping' $layout.Service)
-        Stop-Service -Name $layout.Service -Force
+        $stage = 'stopping'
+        $current = Get-Service -Name $layout.Service
+        if ([string]$current.Status -eq 'Running') { Stop-Service -Name $layout.Service -Force }
+        else {
+            # Not running: stopped by somebody, or its program keeps ending and Windows keeps starting it again.
+            # It must not come up by itself in the middle of the build.
+            Stop-SafarService -Name $layout.Service
+        }
         $stage = 'stopped'
 
         if ($SkipBackup) {
@@ -214,7 +304,7 @@ Invoke-Main {
         $stage = 'migrated'
 
         Write-Step (T 'update.starting' $layout.Service)
-        Start-Service -Name $layout.Service
+        Start-SafarService -Name $layout.Service
         $stage = 'started'
         if (-not (Wait-Application -Layout $layout -Address $address)) { throw (T 'update.silent' $targetShort) }
         $stage = 'answering'
@@ -224,71 +314,91 @@ Invoke-Main {
         Write-Host ''
         Write-Host ((T 'update.failed') + ' ' + $reason) -ForegroundColor Red
         Add-LogLine -Path $updateLog -Text ('FAILED at ' + $stage + ' (' + $beforeShort + ' -> ' + $targetShort + '): ' + $reason)
+        if ($stage -eq 'started') { Show-ServiceLogTail -Layout $layout }
 
-        # Did the new version change the database? Only then is the old version unable to run on it.
-        $newMigrations = @()
+        # Can the version to go back to run on the database as it is now? It refuses a database that has a
+        # migration it has no file for: one this run applied, or one an update that failed before this one applied.
+        $ahead = $null
         $databaseChanged = $false
-        if (@('migrating', 'migrated', 'started') -contains $stage) {
-            $appliedAfter = Get-State -Layout $layout -Question 'applied'
-            if (($null -eq $appliedBefore) -or ($null -eq $appliedAfter)) {
-                # It could not be found out: the careful answer is yes.
-                $databaseChanged = $true
-            }
+        if ($stage -ne 'checks') {
+            $appliedNow = Get-State -Layout $layout -Question 'applied'
+            # Before the step of the migrations this run changed nothing in the database.
+            if (($null -eq $appliedNow) -and (@('migrating', 'migrated', 'started') -notcontains $stage)) { $appliedNow = $appliedBefore }
+            $known = $knownBefore
+            # When the files of that version cannot be listed: at least what this run itself applied.
+            if ($null -eq $known) { $known = $appliedBefore }
+            $ahead = Get-MigrationsAhead -Applied $appliedNow -Known $known
+            if ($null -ne $ahead) { $databaseChanged = ($ahead.Count -gt 0) }
             else {
-                foreach ($name in $appliedAfter) {
-                    if ($appliedBefore -notcontains $name) { $newMigrations += $name }
-                }
-                $databaseChanged = ($newMigrations.Count -gt 0)
+                # It could not be found out: the careful answer is yes, once the step of the migrations began.
+                $databaseChanged = (@('migrating', 'migrated', 'started') -contains $stage)
             }
+        }
+
+        # The copy that goes with the version to go back to: the one made now, unless the database was changed
+        # before this run; then the one the run that changed it made and wrote down.
+        $wayBackCopy = $copyPath
+        if ($aheadAtStart) { $wayBackCopy = Get-WayBackCopy -Layout $layout -Commit $before }
+        elseif ($databaseChanged -and $copyPath) {
+            try { Write-Utf8File -Path ([IO.Path]::Combine($layout.Config, 'way-back.txt')) -Text ($before + [Environment]::NewLine + $copyPath + [Environment]::NewLine) } catch { }
         }
 
         $outcome = ''
         if ($stage -eq 'checks') {
-            # Nothing was touched: the service was never stopped.
-            $outcome = T 'update.still-running' $beforeShort
+            # Nothing was touched.
+            $outcome = Get-UntouchedOutcome -Layout $layout -Version $beforeShort
         }
         elseif ($databaseChanged) {
             # The old code refuses a database that a newer version changed, and the new code does not work: nothing
-            # is started blindly. The copy made a minute ago, with the service stopped, has everything.
-            try { Stop-Service -Name $layout.Service -Force } catch { }
-            $list = $newMigrations -join ', '
-            if (-not $list) { $list = '?' }
+            # is started blindly, and Windows must not start it either. The copy made a minute ago, with the
+            # service stopped, has everything.
+            try { Stop-SafarService -Name $layout.Service } catch { }
+            $list = '?'
+            if (($null -ne $ahead) -and ($ahead.Count -gt 0)) { $list = $ahead -join ', ' }
             Write-Host ''
             Write-Host (T 'update.database-changed' $list) -ForegroundColor Yellow
             Write-Host (T 'update.way-back-restore') -ForegroundColor Yellow
-            if ($copyPath) {
-                Write-Host ('  powershell -ExecutionPolicy Bypass -File ' + $restoreScript + ' -From "' + $copyPath + '" -Replace -Commit ' + $before) -ForegroundColor Yellow
+            if ($wayBackCopy) {
+                Write-Host ('  ' + $restoreCommand + ' -From "' + $wayBackCopy + '" -Replace -Commit ' + $before) -ForegroundColor Yellow
             }
             else {
-                Write-Host ('  powershell -ExecutionPolicy Bypass -File ' + $restoreScript + ' -From "<' + (T 'update.a-copy') + '>" -Replace -Commit ' + $before) -ForegroundColor Yellow
+                Write-Host ('  ' + $restoreCommand + ' -From "<' + (T 'update.a-copy' $layout.Backups) + '>" -Replace -Commit ' + $before) -ForegroundColor Yellow
             }
             Write-Host (T 'update.way-forward') -ForegroundColor Yellow
-            Write-Host ('  cd ' + $layout.App + '; git pull; powershell -ExecutionPolicy Bypass -File deploy\windows\update.ps1') -ForegroundColor Yellow
+            Write-Host ('  ' + $updateCommand) -ForegroundColor Yellow
             $outcome = T 'update.stopped-on-new-schema' $layout.Service
         }
         else {
             try {
                 if (@('building', 'built', 'migrating', 'migrated', 'started') -contains $stage) {
                     Write-Step (T 'update.going-back' $beforeShort)
-                    # A new version that was started and crashes is started again by the service itself.
-                    try { Stop-Service -Name $layout.Service -Force } catch { }
+                    # A new version that was started and fails is started again by Windows: not during the build.
+                    try { Stop-SafarService -Name $layout.Service } catch { }
                     if ($before -ne $target) {
                         # The branch itself goes back, so that the next "git pull" brings the new version again.
                         Invoke-Native -File 'git' -Arguments @('reset', '--keep', $before)
                     }
-                    Invoke-Build -Layout $layout -Install $packagesChange
+                    Invoke-Build -Layout $layout -Install (-not (Test-PackagesInstalled -Layout $layout))
                 }
-                Start-Service -Name $layout.Service
+                Start-SafarService -Name $layout.Service
                 if (-not (Wait-Application -Layout $layout -Address $address)) { throw (T 'update.old-silent') }
                 $outcome = T 'update.went-back' $beforeShort
                 Add-LogLine -Path $updateLog -Text ('Went back to ' + $beforeShort)
             }
             catch {
-                $outcome = T 'update.going-back-failed' $_.Exception.Message $before
+                Show-ServiceLogTail -Layout $layout
+                Write-Host ''
+                Write-Host (T 'update.again-command') -ForegroundColor Yellow
+                Write-Host ('  ' + $updateCommand) -ForegroundColor Yellow
+                $outcome = T 'update.going-back-failed' ([string]$_.Exception.Message).TrimEnd('.') $beforeShort
             }
         }
 
-        if ($copyPath) {
+        if ($copyPath -and $aheadAtStart) {
+            Write-Host ''
+            Write-Host (T 'update.copy-is-changed' $copyPath $beforeShort)
+        }
+        elseif ($copyPath) {
             Write-Host ''
             Write-Host (T 'update.copy-is' $copyPath)
             # The command for the changed database is printed above already. -Commit also where the code is back at
@@ -296,7 +406,7 @@ Invoke-Main {
             # when the checkout went back to a version that has no restore script yet.
             if ((-not $databaseChanged) -and (Test-Path -LiteralPath ([IO.Path]::Combine($layout.App, 'deploy', 'windows', 'restore.ps1')))) {
                 Write-Host (T 'update.copy-restore')
-                Write-Host ('  powershell -ExecutionPolicy Bypass -File ' + $restoreScript + ' -From "' + $copyPath + '" -Replace -Commit ' + $before)
+                Write-Host ('  ' + $restoreCommand + ' -From "' + $copyPath + '" -Replace -Commit ' + $before)
             }
         }
         Write-Host ''
@@ -308,11 +418,22 @@ Invoke-Main {
     Write-Utf8File -Path $layout.StateFile -Text $target
     Add-LogLine -Path $updateLog -Text ('Updated: ' + $beforeShort + ' -> ' + $targetShort + ' (copy of the database: ' + $copyPath + ')')
 
-    if ($copyPath) {
+    if ($copyPath -and $aheadAtStart) {
+        # The copy of this run was made of a database an earlier, failed update had changed already: it does not go
+        # with the version that ran before. The copy that does is the one that run made.
+        Write-Host ''
+        Write-Host (T 'update.copy-is-changed' $copyPath $beforeShort)
+        $wayBackCopy = Get-WayBackCopy -Layout $layout -Commit $before
+        if ($wayBackCopy) {
+            Write-Host (T 'update.copy-restore-earlier' $beforeShort)
+            Write-Host ('  ' + $restoreCommand + ' -From "' + $wayBackCopy + '" -Replace -Commit ' + $before)
+        }
+    }
+    elseif ($copyPath) {
         Write-Host ''
         Write-Host (T 'update.copy-is' $copyPath)
         Write-Host (T 'update.copy-restore')
-        Write-Host ('  powershell -ExecutionPolicy Bypass -File ' + $restoreScript + ' -From "' + $copyPath + '" -Replace -Commit ' + $before)
+        Write-Host ('  ' + $restoreCommand + ' -From "' + $copyPath + '" -Replace -Commit ' + $before)
     }
 
     # What is still open of the optional hardening. It must not turn a good update into a failed one.
