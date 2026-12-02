@@ -18,7 +18,9 @@ import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
 import { registerHistory } from "./history.js";
 import { registerMirrors } from "./mirrors.js";
+import { createMonthEnd, registerMonthEnd, type MonthEnd } from "./month-end.js";
 import { createNotifier, registerNotifications, startDailyCheck } from "./notifications.js";
+import { registerOpening } from "./opening.js";
 import { createOutboxWorker, type OutboxRow, type OutboxWorker } from "./outbox.js";
 import { isApiPath, pathnameOf, withoutInviteCode } from "./paths.js";
 import { registerPayments } from "./payments.js";
@@ -89,6 +91,23 @@ export type AppOptions = {
    * for a test that cannot sit through them.
    */
   ratesAutoRefresh?: boolean | { firstAfterMs: number; everyMs: number };
+  /**
+   * Closes the months by itself (month-end.ts): every month that has ended is revalued and closed, shortly after
+   * the start and then every ten minutes. Off unless asked for (the real server asks, see main.ts and
+   * MONTH_CLOSE_AUTO): a test calls `app.monthEnd.tick()` itself, or gives waits it can sit through.
+   */
+  monthClose?: boolean | { firstAfterMs: number; everyMs: number };
+  /**
+   * How many whole days pass after the last day of a month before the run that goes by itself closes it (the real
+   * server reads MONTH_CLOSE_GRACE_DAYS, 5 unless said: main.ts). None unless said: a month is then closed on the
+   * first turn after its last day is over.
+   */
+  monthCloseGraceDays?: number;
+  /**
+   * `false`: a month-end never asks the bank for a rate of the last day that is missing; the month waits for the
+   * rate the admin types. The real server says so when RATES_AUTO_REFRESH=0 (main.ts). Asked unless said.
+   */
+  monthEndAsksBank?: boolean;
   /** The Google service account that writes the mirror sheets (the key file of GOOGLE_SERVICE_ACCOUNT_FILE, read by main.ts). Unset: no sheet is written. */
   googleServiceAccount?: ServiceAccount;
   /** Where the Sheets API is, and where the tokens are asked for: Google's own unless a test or a local stand-in is named. */
@@ -114,6 +133,8 @@ declare module "fastify" {
     routeList: ReadonlyArray<{ method: string; url: string }>;
     /** The worker of the queue of the mirrors and of the notifications. Its timer runs only when the app was asked for it. */
     outbox: OutboxWorker;
+    /** The closing of the months. Its timer runs only when the app was asked for it. */
+    monthEnd: MonthEnd;
   }
 }
 
@@ -274,10 +295,22 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   }
 
+  // The end of the month (month-end.ts): the run that goes by itself, and what a test or the admin starts by hand.
+  const askBank = options.monthEndAsksBank ?? true;
+  const monthEnd = createMonthEnd({ pool: database.pool, now, timeZone, fetchImpl, log: app.log, askBank, graceDays: options.monthCloseGraceDays ?? 0 });
+  app.decorate("monthEnd", monthEnd);
+  const monthClose = options.monthClose ?? false;
+  if (monthClose !== false) {
+    app.addHook("onReady", async () => {
+      monthEnd.start(monthClose === true ? undefined : monthClose);
+    });
+  }
+
   app.addHook("onClose", async () => {
     await firstWebhookCheck;
     // First what uses the database: a turn that is under way gives up or is waited for.
     await ratesRefresh?.stop();
+    await monthEnd.stop();
     await dailyCheck?.stop();
     await outbox.stop();
     await database.close();
@@ -325,6 +358,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerTrips(app, { pool: database.pool, now, timeZone });
   await registerClosing(app, { pool: database.pool, now, timeZone });
   await registerPayments(app, { pool: database.pool, now, timeZone });
+  await registerOpening(app, { pool: database.pool, now, timeZone });
+  await registerMonthEnd(app, { pool: database.pool, now, timeZone, fetchImpl, monthEnd, askBank });
   await registerAdvances(app, { pool: database.pool, now, timeZone });
   await registerExpenses(app, { pool: database.pool, now, timeZone, proofs });
   await registerExchanges(app, { pool: database.pool, now, timeZone });

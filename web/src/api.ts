@@ -765,6 +765,11 @@ const ERROR_TEXT = {
   payload_too_large: "error.payload_too_large",
   file_used: "error.file_used",
   bad_sheet_id: "error.bad_sheet_id",
+  opening_in_use: "error.opening_in_use",
+  stale: "error.stale",
+  not_due: "error.not_due",
+  month_due: "error.month_due",
+  already_closed: "error.already_closed",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -905,6 +910,112 @@ export const changeCashExpense = (expenseId: string, input: ExpenseCorrection) =
 export const cancelCashDocument = (id: string) => request<{ operation: CashOperation }>("POST", `/api/cash/documents/${id}/cancel`).then((answer) => answer.operation);
 /** The versions of an operation, oldest first. */
 export const fetchCashHistory = (id: string) => request<{ versions: CashOperation[] }>("GET", `/api/cash/documents/${id}/history`).then((answer) => answer.versions);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The closing of the month (the admin's)
+
+type Party = { id: number; name: string };
+
+/**
+ * A balance a month-end run looks at: the cash desk, the wallet of a driver or the debt of a client, in one currency
+ * other than the dollar. `amountMinor` is what it holds, `usdMinor` what the journal carries it at (US cents),
+ * `unitsPerUsd` the rate it is brought to, `targetUsdMinor` what it is then worth and `differenceUsdMinor` the
+ * target minus what is carried (above zero: a gain). The rate and what follows from it are null while the rate of
+ * the day is missing. On a line of a document that was written, the amount and the two values are null: it says the
+ * difference alone.
+ */
+export type MonthEndLine = {
+  kind: "cash" | "wallet" | "debt";
+  driver: Party | null;
+  client: Party | null;
+  currency: string;
+  amountMinor: string | null;
+  usdMinor: string | null;
+  unitsPerUsd: string | null;
+  targetUsdMinor: string | null;
+  differenceUsdMinor: string | null;
+};
+
+/** A revaluation as the screen of the closing shows it. `createdBy` null: the server wrote it by itself. */
+export type MonthEndDocument = { id: string; docDate: string; valueDate: string; createdAt: string; createdBy: string | null; lines: MonthEndLine[]; totalUsdMinor: string };
+
+/**
+ * Where the periods of the company stand. `next` is the month that is closed next (null while the company has no
+ * documents): its last day, the day the server closes it by itself (after the days of grace), whether it has ended
+ * (`due`), whether the admin may close it now (`canRun`), why the server has not closed a month that has ended
+ * (`waitsFor`: "grace" is the days in which what belongs to the month is still entered), the
+ * currencies that lack a rate of the day, and what the run would write. `last` is the last closing.
+ */
+export type MonthEndStatus = {
+  today: string;
+  closedThrough: string | null;
+  auto: boolean;
+  /** How many whole days after the last day of a month the server waits before it closes it by itself. */
+  graceDays: number;
+  next: {
+    day: string;
+    /** The day the server closes it by itself: the day after the days of grace. */
+    autoFrom: string;
+    due: boolean;
+    canRun: boolean;
+    waitsFor: "grace" | "no_rate" | "admin" | "auto_off" | null;
+    missingRates: string[];
+    preview: { asOf: string; provisional: boolean; lines: MonthEndLine[]; totalUsdMinor: string };
+  } | null;
+  last: { day: string; closedAt: string | null; closedBy: string | null; byItself: boolean; document: MonthEndDocument | null; repeats: MonthEndDocument[] } | null;
+  canRepeat: boolean;
+};
+
+/**
+ * Today as the server counts it, the day the periods are closed through (null: nothing is closed yet), and the month
+ * that is closed next (null: the company has no documents): its last day, whether it has ended, and the day the
+ * server closes it by itself (`autoCloseOn`, counted by the server; null when it will not: the admin closes it).
+ */
+export type Period = { today: string; closedThrough: string | null; next: { day: string; due: boolean; autoCloseOn: string | null } | null };
+
+export const fetchMonthEnd = () => request<MonthEndStatus>("GET", "/api/month-end");
+/** Closes the month that ends on `day`: the one the screen showed as next. */
+export const runMonthEnd = (day: string) => request<{ outcome: { status: "closed"; day: string; documentId: string | null }; status: MonthEndStatus }>("POST", "/api/month-end/run", { day });
+/** Revalues the last closed day again, after its rate was corrected. `documentId` null: nothing differed. */
+export const repeatMonthEnd = (id: string, day: string) => request<{ documentId: string | null; status: MonthEndStatus }>("POST", "/api/month-end/repeat", { id, day });
+export const fetchPeriod = () => request<Period>("GET", "/api/period");
+
+// ---------------------------------------------------------------------------------------------------------------
+// The opening balances of the launch day (the admin's)
+
+/**
+ * An opening balance as the launch screen lists it: the document, its day, what it holds and what that was worth
+ * in US cents on that day. `inUse`: an operation was made with the balance since, so it is corrected no more.
+ */
+export type OpeningCash = { documentId: string; docDate: string; currency: string; amountMinor: string; usdMinor: string; inUse: boolean; createdAt: string; createdBy: string | null };
+export type OpeningWallet = OpeningCash & { driver: Party };
+/** `id` is the debt itself (it stays when the debt is corrected); `loadDate` the day it arose; `paidMinor` what the client has paid of it. */
+export type OpeningDebt = OpeningCash & { id: string; client: Party; loadDate: string; paidMinor: string };
+export type OpeningTotal = { usdMinor: string; currencies: Array<{ currency: string; amountMinor: string; usdMinor: string }> };
+export type OpeningOverview = {
+  today: string;
+  closedThrough: string | null;
+  /** The day of the earliest opening balance that stands; null while there is none. */
+  launchDate: string | null;
+  cash: OpeningCash[];
+  wallets: OpeningWallet[];
+  debts: OpeningDebt[];
+  totals: { cash: OpeningTotal; wallets: OpeningTotal; debts: OpeningTotal; usdMinor: string };
+};
+type OpeningMoney = { docDate: string; currency: string; amountMinor: string };
+
+export const fetchOpening = () => request<OpeningOverview>("GET", "/api/opening");
+/** `input.id` is the id of the document, made by the form. The opening balance of the desk is `addCashMoney("opening_balance", ...)`. */
+export const addOpeningWallet = (input: OpeningMoney & { id: string; driverId: number }) => request<{ wallet: OpeningWallet }>("POST", "/api/opening/wallets", input).then((answer) => answer.wallet);
+/** Corrects an opening balance: `id` is its current document, `input.documentId` the document the correction writes. */
+export const changeOpeningWallet = (id: string, input: OpeningMoney & { documentId: string; driverId: number }) => request<{ wallet: OpeningWallet }>("PUT", `/api/opening/wallets/${id}`, input).then((answer) => answer.wallet);
+export const cancelOpeningWallet = (id: string) => request<{ cancelled: true }>("POST", `/api/opening/wallets/${id}/cancel`);
+export const changeOpeningCash = (id: string, input: OpeningMoney & { documentId: string }) => request<{ cash: OpeningCash }>("PUT", `/api/opening/cash/${id}`, input).then((answer) => answer.cash);
+export const cancelOpeningCash = (id: string) => request<{ cancelled: true }>("POST", `/api/opening/cash/${id}/cancel`);
+export const addOpeningDebt = (input: OpeningMoney & { id: string; documentId: string; clientId: number; loadDate: string }) => request<{ debt: OpeningDebt }>("POST", "/api/opening/debts", input).then((answer) => answer.debt);
+/** `id` is the debt; the client of a debt is not changed. */
+export const changeOpeningDebt = (id: string, input: OpeningMoney & { documentId: string; loadDate: string }) => request<{ debt: OpeningDebt }>("PUT", `/api/opening/debts/${id}`, input).then((answer) => answer.debt);
+export const cancelOpeningDebt = (id: string) => request<{ cancelled: true }>("POST", `/api/opening/debts/${id}/cancel`);
 
 /** A page of trips: of one status or several, `before` is `nextBefore` of the page before. */
 export const fetchTrips = (options: { status?: readonly TripStatus[]; before?: string | null; limit?: number } = {}) => {

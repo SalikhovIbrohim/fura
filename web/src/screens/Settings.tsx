@@ -7,6 +7,7 @@ import { SECTIONS } from "@/sections";
 import { useSession } from "@/session";
 import { THEME_CHOICES, useTheme } from "@/theme";
 import { MirrorsBlock, NotificationSwitches } from "./Mirrors";
+import { PeriodLine } from "./MonthEnd";
 
 const row = "flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left";
 const listClass = "glass-card divide-y divide-border overflow-hidden rounded-[26px]";
@@ -15,7 +16,8 @@ const sectionTitle = "mx-1 mt-2 -mb-1 text-[12px] font-semibold tracking-[.06em]
 /**
  * The settings: who is signed in, the sections that are not on the bottom bar (a phone), the language, the theme, the
  * way out. An owner has his notifications here (which of the three the bot sends him); the admin has the mirrors (the
- * Telegram group and the Google sheet of the company: whether they work, and what waits).
+ * Telegram group and the Google sheet of the company: whether they work, and what waits). Both read through which
+ * day the periods are closed.
  */
 export function Settings() {
   const t = useT();
@@ -56,6 +58,8 @@ export function Settings() {
         </div>
       )}
 
+      {/* Through which day the periods are closed: the owner and the admin both see it; the admin closes them in a section of his own. */}
+      {(me.role === "owner" || me.role === "admin") && <PeriodLine />}
       {me.role === "owner" && <NotificationSwitches />}
       {me.role === "admin" && <MirrorsBlock />}
 

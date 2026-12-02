@@ -33,6 +33,9 @@ describe("what a movement of a wallet is called", () => {
   it("is an expense, and an exchange with its side said: what the driver gave, what he got", () => {
     expect(DICTIONARY.ru[movementKey("driver_expense")]).toBe("Расход");
     expect(DICTIONARY.uz[movementKey("driver_expense")]).toBe("Xarajat");
+    // The balance the driver held on the launch day.
+    expect(DICTIONARY.ru[movementKey("opening_balance")]).toBe("Начальный остаток");
+    expect(DICTIONARY.uz[movementKey("opening_balance")]).toBe("Boshlangʻich qoldiq");
     expect(DICTIONARY.ru[movementKey("exchange")]).toBe("Обмен валюты");
     expect(DICTIONARY.ru[movementKey("exchange", "-10000")]).toBe("Обмен: отдал");
     expect(DICTIONARY.ru[movementKey("exchange", "900000")]).toBe("Обмен: получил");

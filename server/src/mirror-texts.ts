@@ -24,6 +24,8 @@ type Words = {
   given: string;
   got: string;
   fxDifference: string;
+  /** A revaluation of the balances of the company at once: its three titles, and the lines of the three kinds of balances. */
+  revalued: { month_end: string; repeat: string; balances: string; asOf: string; cash: string; wallets: string; debts: string };
   category: string;
   driver: string;
   client: string;
@@ -109,6 +111,7 @@ const WORDS: Record<Lang, Words> = {
     given: "Отдал",
     got: "Получил",
     fxDifference: "Курсовая разница",
+    revalued: { month_end: "Месяц закрыт: переоценка остатков", repeat: "Повторная переоценка закрытого месяца", balances: "Переоценка остатков", asOf: "На дату", cash: "Касса", wallets: "Кошельки водителей", debts: "Долги клиентов" },
     category: "Категория",
     driver: "Водитель",
     client: "Клиент",
@@ -192,6 +195,7 @@ const WORDS: Record<Lang, Words> = {
     given: "Berdi",
     got: "Oldi",
     fxDifference: "Kurs farqi",
+    revalued: { month_end: "Oy yopildi: qoldiqlar qayta baholandi", repeat: "Yopilgan oyni takroriy qayta baholash", balances: "Qoldiqlarni qayta baholash", asOf: "Sana holatiga", cash: "Kassa", wallets: "Haydovchilar hamyonlari", debts: "Mijozlar qarzlari" },
     category: "Toifa",
     driver: "Haydovchi",
     client: "Mijoz",
@@ -305,13 +309,21 @@ function factsOf(doc: ReadableDocument, lang: Lang, exponents: Exponents, entere
   if (fields.given) add("given", words.given, valued(fields.given));
   if (fields.got) add("got", words.got, money(fields.got.amountMinor, fields.got.currency, exponents));
   // A gain says so with its sign, as a loss does: "+5.26 USD", "-18.18 USD".
-  if (doc.kind === "revaluation") add("fx", words.fxDifference, `${doc.usdMinor.startsWith("-") || doc.usdMinor === "0" ? "" : "+"}${dollars(doc.usdMinor)}`);
+  const signed = (usdMinor: string): string => `${usdMinor.startsWith("-") || usdMinor === "0" ? "" : "+"}${dollars(usdMinor)}`;
+  // The balances of the company revalued at once (the end of a month): the day they are valued on, and what the
+  // desk, the wallets and the debts gained each, in one message however many balances there were.
+  if (doc.revalued) {
+    add("asOf", words.revalued.asOf, formatDay(doc.revalued.valueDate));
+    for (const group of ["cash", "wallets", "debts"] as const) if (doc.revalued[group].count > 0) add(group, words.revalued[group], signed(doc.revalued[group].usdMinor));
+  }
+  if (doc.kind === "revaluation") add("fx", words.fxDifference, signed(doc.usdMinor));
   if (fields.category) add("category", words.category, categoryText(fields.category, lang));
   add("driver", words.driver, fields.driver);
   add("client", words.client, fields.client);
   if (doc.trip !== null) add("trip", words.trip, words.tripNumber(doc.trip));
   add("truck", words.truck, doc.truck);
-  if (doc.docDate !== enteredOn) add("date", words.date, formatDay(doc.docDate));
+  // (A revaluation of the balances has said its day already.)
+  if (doc.docDate !== enteredOn && doc.docDate !== doc.revalued?.valueDate) add("date", words.date, formatDay(doc.docDate));
   return facts;
 }
 
@@ -320,10 +332,13 @@ const lineOf = (fact: Fact): string => `${fact.label}: ${fact.value}`;
 /** The first line of a message about a document: its kind in words. */
 export const kindText = (kind: DocumentKind, lang: Lang): string => wordsOf(lang).kinds[kind];
 
+/** The same for a document in hand: a revaluation of the balances of the company says which run wrote it. */
+const titleOf = (doc: ReadableDocument, lang: Lang): string => (doc.revalued ? wordsOf(lang).revalued[doc.revalued.scope] : kindText(doc.kind, lang));
+
 /** A new entry: what it is, what it holds, who made it. */
 export function createdText(doc: ReadableDocument, lang: Lang, exponents: Exponents, enteredOn: string): string {
   const words = wordsOf(lang);
-  return [kindText(doc.kind, lang), ...factsOf(doc, lang, exponents, enteredOn).map(lineOf), ...(doc.createdBy ? [`${words.by}: ${doc.createdBy}`] : [])].join("\n");
+  return [titleOf(doc, lang), ...factsOf(doc, lang, exponents, enteredOn).map(lineOf), ...(doc.createdBy ? [`${words.by}: ${doc.createdBy}`] : [])].join("\n");
 }
 
 /**
@@ -355,7 +370,7 @@ export function cancelledText(doc: ReadableDocument, lang: Lang, exponents: Expo
 export function summaryText(doc: ReadableDocument, lang: Lang, exponents: Exponents): string {
   const fields = doc.fields;
   const amount = fields.amount ?? fields.received ?? fields.given;
-  return [kindText(doc.kind, lang), ...(amount ? [money(amount.amountMinor, amount.currency, exponents)] : []), ...(fields.category ? [categoryText(fields.category, lang)] : [])].join(", ");
+  return [titleOf(doc, lang), ...(amount ? [money(amount.amountMinor, amount.currency, exponents)] : []), ...(fields.category ? [categoryText(fields.category, lang)] : [])].join(", ");
 }
 
 /** A trip its driver closed, as the mirrors tell it. `closedBy` is who pressed the button; `byDriver`: the driver himself. */
@@ -433,7 +448,7 @@ export function documentRow(doc: ReadableDocument, lang: Lang, exponents: Expone
   const words = wordsOf(lang);
   const fields = doc.fields;
   const amount = fields.amount ?? fields.received ?? fields.given;
-  let operation = kindText(doc.kind, lang);
+  let operation = titleOf(doc, lang);
   if (fields.settled && (fields.settled.currency !== fields.received?.currency || fields.settled.amountMinor !== fields.received?.amountMinor)) operation += ` (${words.sheet.settledNote(money(fields.settled.amountMinor, fields.settled.currency, exponents))})`;
   if (fields.got) operation += ` (${words.sheet.gotNote(money(fields.got.amountMinor, fields.got.currency, exponents))})`;
   return [

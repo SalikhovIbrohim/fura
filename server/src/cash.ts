@@ -7,6 +7,7 @@ import { businessDay, isDay } from "./days.js";
 import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, PROMPT_AFTER_MOVE, categoryRule, fuelOfBody, proofAfterMove, requireWalletEditor, requireWalletTrip, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
+import { requireOpeningCashFree } from "./opening.js";
 import { cancelPayment } from "./payments.js";
 import type { Proofs } from "./proofs.js";
 import { ID, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
@@ -693,7 +694,11 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
       // The issue of an advance is cancelled as its own route cancels it: only while the driver has not confirmed
       // it (409 `confirmed` otherwise), and only if the advance still points at this very document.
       else if (found.advanceId !== null) await cancelAdvance(client, acting(request), request.auth!.role, found.advanceId, id);
-      else await reverseDocument(client, { ...acting(request), documentId: id });
+      else {
+        // An opening balance is cancelled only until the first operation with the desk in its currency (opening.ts).
+        if (found.kind === "opening_balance" && found.hiddenAt === null) await requireOpeningCashFree(client, companyId, found.currency);
+        await reverseDocument(client, { ...acting(request), documentId: id });
+      }
       return operationOf(client, companyId, id);
     });
     if (reply.sent) return reply;

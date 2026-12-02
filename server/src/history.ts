@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { documentVersions, isUuid, type DocumentKind } from "./journal.js";
+import { monthEndDocumentId } from "./month-end.js";
 import { Refusal } from "./reference.js";
 import { requireDriver, sessionDriver } from "./wallet.js";
 
@@ -195,6 +196,10 @@ function fieldsOfDocument(row: DocumentRow): HistoryFields {
         put("client", debt.client);
         put("trip", row.trip_number);
         put("truck", row.plate);
+      } else if (wallet) {
+        // The money a driver held on the day the books began.
+        fields.amount = moneyOf(wallet);
+        put("driver", wallet.driver);
       } else if (cash) fields.amount = moneyOf(cash);
       break;
     case "client_payment":
@@ -285,7 +290,16 @@ export type ReadableDocument = {
   fields: HistoryFields;
   usdMinor: string;
   rate: string | null;
+  /**
+   * Of a revaluation of more than the wallet of one driver or the debt of one client (the end of a month, a repeat of
+   * it): what each kind of balance gained in US cents, below zero when it lost, and how many balances of the kind it
+   * touched. `scope` says which run wrote it: the one that closes a month ("month_end"), a revaluation of a closed
+   * day once more ("repeat": valued on `valueDate`, dated later), or any other ("balances").
+   */
+  revalued?: { scope: "month_end" | "repeat" | "balances"; valueDate: string; cash: BalanceGain; wallets: BalanceGain; debts: BalanceGain };
 };
+
+export type BalanceGain = { usdMinor: string; count: number };
 
 /** The line that carries the amount of a document, by its kind: the one `fieldsOfDocument` reads the amount from. */
 function amountLine(row: DocumentRow): LineJson | undefined {
@@ -297,7 +311,7 @@ function amountLine(row: DocumentRow): LineJson | undefined {
       return line("expense");
     case "load_accrual":
     case "opening_balance":
-      return line("client_receivable") ?? line("cash");
+      return line("client_receivable") ?? line("driver_wallet") ?? line("cash");
     case "advance_issue":
       return line("advance_pending");
     case "exchange":
@@ -324,11 +338,22 @@ export async function readableDocuments(db: Queryable, companyId: string, ids: r
     const debits = (row.lines ?? []).reduce((sum, line) => (line.usd.startsWith("-") ? sum : sum + BigInt(line.usd)), 0n);
     const fields = fieldsOfDocument(row);
     // A revaluation has no amount: the driver whose wallet it revalued is all there is to name.
+    let revalued: ReadableDocument["revalued"];
     if (row.kind === "revaluation") {
-      const wallet = (row.lines ?? []).find((line) => line.account === "driver_wallet" && line.driver !== null);
-      const debt = (row.lines ?? []).find((line) => line.account === "client_receivable" && line.client !== null);
-      if (wallet?.driver) fields.driver = wallet.driver;
-      if (debt?.client) fields.client = debt.client;
+      const lines = row.lines ?? [];
+      const of = (account: string) => lines.filter((line) => line.account === account);
+      const [cash, wallets, debts] = [of("cash"), of("driver_wallet"), of("client_receivable")];
+      const parties = new Set([...wallets.map((line) => `d:${line.driver}`), ...debts.map((line) => `c:${line.client}`)]);
+      if (cash.length === 0 && parties.size <= 1) {
+        // The wallet of one driver (a trip was confirmed) or the debt of one client (he paid): he is all there is to name.
+        if (wallets[0]?.driver) fields.driver = wallets[0].driver;
+        if (debts[0]?.client) fields.client = debts[0].client;
+      } else {
+        // The balances of the company at once: nobody is named, the three kinds are summed.
+        const gain = (revaluedLines: LineJson[]): BalanceGain => ({ usdMinor: revaluedLines.reduce((sum, line) => sum + BigInt(line.usd), 0n).toString(), count: revaluedLines.length });
+        const scope = row.id === monthEndDocumentId(companyId, row.doc_date) ? "month_end" : row.value_date < row.doc_date ? "repeat" : "balances";
+        revalued = { scope, valueDate: row.value_date, cash: gain(cash), wallets: gain(wallets), debts: gain(debts) };
+      }
     }
     // Of a revaluation the figure is what the revalued balances gained, with its sign (below zero: they lost): the
     // exchange difference of the company turned round. The sum of its debits would add a gain in one currency to a
@@ -355,6 +380,7 @@ export async function readableDocuments(db: Queryable, companyId: string, ids: r
       fields,
       usdMinor: moved.toString(),
       rate: carrying?.rate ?? null,
+      ...(revalued ? { revalued } : {}),
     };
   });
 }

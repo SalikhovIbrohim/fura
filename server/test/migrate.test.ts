@@ -8,16 +8,18 @@ import { deliver, update, videoNote } from "./helpers/bot.js";
 import { get, patchJson, postJson, putJson, signInAs } from "./helpers/http.js";
 import { createBlankDatabase, startTestApp } from "./helpers/test-app.js";
 
-const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql", "0011_trip_closing.sql", "0012_attachments.sql", "0013_mirrors.sql"];
+const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql", "0011_trip_closing.sql", "0012_attachments.sql", "0013_mirrors.sql", "0014_opening_balances.sql"];
 
 /**
  * What migration 0013 (the mirrors and the notifications) brought, for the tests of the migrations before it: each of
  * them migrates to today and then looks at what its own migration added and at the rows that were there. The names of
  * the new tables, triggers, indexes and constraints are left out of what those tests count, and the columns 0013 added
- * to tables that were there already are left out of their snapshots (a row of before does not have them).
+ * to tables that were there already are left out of their snapshots (a row of before does not have them). So is the
+ * one column 0014 added to the settings (`auto_close_since`: the moment of that migration for a company that was
+ * there, which the test of 0014 looks at).
  */
 const OF_0013 = /^(notifications|notification_settings)(_|$)|^company_settings_telegram_group_key$|^outbox_messages_(lane|open|sent)_idx$|^outbox_messages_(reason|sent)_check$/;
-const COLUMNS_OF_0013: Record<string, string[]> = { company_settings: ["lang", "telegram_group_is_forum", "telegram_cash_thread_id"], outbox_messages: ["last_error", "sent_at"] };
+const COLUMNS_OF_0013: Record<string, string[]> = { company_settings: ["lang", "telegram_group_is_forum", "telegram_cash_thread_id", "auto_close_since"], outbox_messages: ["last_error", "sent_at"] };
 
 /** The rows of a table in the order of its first two columns, as a snapshot keeps them: see `COLUMNS_OF_0013`. */
 async function rowsOf(db: pg.Pool, table: string): Promise<Array<Record<string, unknown>>> {
@@ -1469,7 +1471,7 @@ describe("migrations", () => {
     const COLUMNS = "SELECT table_name || '.' || column_name AS name FROM information_schema.columns WHERE table_schema = 'public' ORDER BY 1";
     const [triggersBefore, indexesBefore, tablesBefore, constraintsBefore, columnsBefore] = [await names(TRIGGERS), await names(INDEXES), await names(TABLE_NAMES), await names(CONSTRAINTS), await names(COLUMNS)];
 
-    expect(await migrate(db)).toEqual(["0013_mirrors.sql"]);
+    expect(await migrate(db)).toEqual(ALL.slice(12));
 
     // Nothing that was there has changed: not a document, not a line, and not one row of the queue.
     expect(await snapshot()).toEqual(before);
@@ -1502,7 +1504,8 @@ describe("migrations", () => {
     ]);
     // The check of the statuses was replaced by one of the same name that knows "skipped".
     expect(constraintsBefore.filter((name) => !constraints.includes(name))).toEqual([]);
-    expect(columns.filter((name) => !columnsBefore.includes(name) && !/^(notifications|notification_settings)\./.test(name))).toEqual([
+    // (The migrations run to today: the one column of 0014, `company_settings.auto_close_since`, is the business of its own test.)
+    expect(columns.filter((name) => !columnsBefore.includes(name) && !/^(notifications|notification_settings)\./.test(name) && name !== "company_settings.auto_close_since")).toEqual([
       "company_settings.lang",
       "company_settings.telegram_cash_thread_id",
       "company_settings.telegram_group_is_forum",
@@ -1696,7 +1699,7 @@ describe("migrations", () => {
       one("UPDATE outbox_messages SET status = $3, external_ref = $4 WHERE id = (SELECT min(id) FROM outbox_messages WHERE company_id = $1 AND channel = $2) RETURNING id", [companyId, channel, status, ref]);
     const [sentRow, failedRow] = [await marked(untouched, "telegram", "sent", "17"), await marked(untouched, "sheets", "failed", null)];
 
-    expect(await migrate(db)).toEqual(["0013_mirrors.sql"]);
+    expect(await migrate(db)).toEqual(ALL.slice(12));
 
     const settings = (await db.query<{ company_id: string; telegram_group_id: string | null; google_sheet_id: string | null; forum: boolean }>("SELECT company_id, telegram_group_id::text AS telegram_group_id, google_sheet_id, telegram_group_is_forum AS forum FROM company_settings ORDER BY company_id")).rows;
     expect(settings).toEqual([
@@ -1749,6 +1752,191 @@ describe("migrations", () => {
       expect(await app.outbox.tick()).toMatchObject({ sent: 2, failed: 0 });
       expect(app.telegram.sent).toHaveLength(1);
       expect(app.google.rows(SHEET)).toHaveLength(2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("add the rule of the opening balances to a database that holds documents of every kind, keep every row, and from then on refuse an opening balance with a line of income, of an expense or of an exchange difference; the months that ended before the update are closed by the admin and by nobody else", async () => {
+    const db = await open();
+    // The production server as it stands before this migration: the first thirteen, a company that has worked.
+    await applyOnly(db, ALL.slice(0, 13));
+    const one = async (sql: string, params: unknown[] = []): Promise<string> => (await db.query<{ id: string }>(sql, params)).rows[0]!.id;
+    const companyId = await one("INSERT INTO companies (name) VALUES ('Deployed') RETURNING id");
+    await db.query("INSERT INTO company_settings (company_id, app_name, closed_through, payment_due_days) VALUES ($1, 'Logistics', '2026-09-30', 30)", [companyId]);
+    await db.query("INSERT INTO company_currencies (company_id, currency_code) SELECT $1, code FROM currencies", [companyId]);
+    await db.query("SELECT seed_company_defaults($1)", [companyId]);
+    const [adminId, ownerId, driverUserId] = [await one("INSERT INTO users (telegram_id) VALUES (7001) RETURNING id"), await one("INSERT INTO users (telegram_id) VALUES (7002) RETURNING id"), await one("INSERT INTO users (telegram_id) VALUES (7003) RETURNING id")];
+    await db.query("INSERT INTO memberships (company_id, user_id, name, role) VALUES ($1, $2, 'Admin', 'admin'), ($1, $3, 'Owner', 'owner'), ($1, $4, 'Sardor', 'driver')", [companyId, adminId, ownerId, driverUserId]);
+    const truckId = await one("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '01 A 123 BC', 'tent') RETURNING id", [companyId]);
+    const driverId = await one("INSERT INTO drivers (company_id, name, default_salary_minor, user_id) VALUES ($1, 'Sardor', 30000, $2) RETURNING id", [companyId, driverUserId]);
+    await db.query("INSERT INTO rates (company_id, currency_code, day, units_per_usd, source) VALUES ($1, 'UZS', '2026-10-01', 12500, 'manual'), ($1, 'UZS', '2026-11-24', 12800, 'manual'), ($1, 'RUB', '2026-10-01', 95, 'manual')", [companyId]);
+    const food = Number(await one("SELECT id FROM expense_categories WHERE company_id = $1 AND name_ru = 'Питание'", [companyId]));
+    const clientId = await one("INSERT INTO clients (company_id, name) VALUES ($1, 'Старый клиент') RETURNING id", [companyId]);
+    const [fromCity, toCity] = [await one("INSERT INTO cities (company_id, name_ru, name_uz) VALUES ($1, 'Ташкент', 'Toshkent') RETURNING id", [companyId]), await one("INSERT INTO cities (company_id, name_ru, name_uz) VALUES ($1, 'Москва', 'Moskva') RETURNING id", [companyId])];
+    const incomeType = Number(await one("SELECT id FROM income_types WHERE company_id = $1 ORDER BY id LIMIT 1", [companyId]));
+    const sent = async (response: Response, status: number) => {
+      expect(response.status, JSON.stringify(await response.clone().json())).toBe(status);
+      return response.json();
+    };
+
+    // What the deployed server wrote before the update, through its own forms: an opening balance of the desk (the
+    // one kind of opening balance it knew) and its cancellation, money of the owner, a trip with a load and a payment
+    // of it in another currency (an exchange difference and a revaluation of the debt), an advance confirmed, an
+    // expense and an exchange of the driver, the trip closed and confirmed (a salary, a revaluation of the wallet).
+    const openingId = randomUUID();
+    const deployed = await startTestApp({ databaseUrl: database!.url });
+    try {
+      deployed.setNow(new Date("2026-11-24T07:00:00Z"));
+      const [admin, owner, driver] = [await signInAs(deployed, 7001), await signInAs(deployed, 7002), await signInAs(deployed, 7003)];
+      await sent(await postJson(deployed, "/api/cash/opening", { id: openingId, docDate: "2026-10-01", currency: "UZS", amountMinor: "2500000000" }, owner), 201);
+      const wrong = randomUUID();
+      await sent(await postJson(deployed, "/api/cash/opening", { id: wrong, docDate: "2026-10-01", currency: "RUB", amountMinor: "950000" }, owner), 201);
+      await sent(await postJson(deployed, `/api/cash/documents/${wrong}/cancel`, undefined, owner), 200);
+      await sent(await postJson(deployed, "/api/cash/contributions", { id: randomUUID(), docDate: "2026-10-05", currency: "USD", amountMinor: "500000" }, owner), 201);
+      const tripId = (await sent(await postJson(deployed, "/api/trips", { truckId: Number(truckId), driverId: Number(driverId), number: 61 }, owner), 201)).trip.id;
+      await sent(await postJson(deployed, `/api/trips/${tripId}/start`, { startedOn: "2026-10-10", odometerStartKm: 412000 }, owner), 200);
+      await sent(await postJson(deployed, `/api/trips/${tripId}/loads`, { id: randomUUID(), documentId: randomUUID(), clientId: Number(clientId), fromCityId: Number(fromCity), toCityId: Number(toCity), loadDate: "2026-10-12", currency: "UZS", amountMinor: "2500000000" }, owner), 201);
+      await sent(await postJson(deployed, "/api/payments", { id: randomUUID(), documentId: randomUUID(), clientId: Number(clientId), incomeTypeId: incomeType, docDate: "2026-11-24", receivedCurrency: "USD", receivedAmountMinor: "100000", settledCurrency: "UZS", settledAmountMinor: "1280000000" }, owner), 201);
+      const advance = { id: randomUUID(), documentId: randomUUID(), driverId: Number(driverId), tripId, docDate: "2026-10-15", currency: "UZS", amountMinor: "1250000000" };
+      await sent(await postJson(deployed, "/api/advances", advance, owner), 201);
+      await sent(await postJson(deployed, `/api/me/advances/${advance.id}/confirm`, { documentId: randomUUID(), issueDocumentId: advance.documentId }, driver), 201);
+      await sent(await postJson(deployed, "/api/me/expenses", { id: randomUUID(), documentId: randomUUID(), categoryId: food, docDate: "2026-11-20", currency: "UZS", amountMinor: "25000000" }, driver), 201);
+      await sent(await postJson(deployed, "/api/me/exchanges", { id: randomUUID(), documentId: randomUUID(), docDate: "2026-11-20", fromCurrency: "UZS", fromAmountMinor: "125000000", toCurrency: "RUB", toAmountMinor: "9000" }, driver), 201);
+      await sent(await postJson(deployed, "/api/me/trip/close", { odometerEndKm: 413500 }, driver), 200);
+      await sent(await postJson(deployed, `/api/trips/${tripId}/confirm`, { salaryDocumentId: randomUUID(), revaluationDocumentId: randomUUID() }, owner), 200);
+      void admin;
+    } finally {
+      await deployed.close();
+    }
+    // And a debt of the day the books began, as the tables have taken it since the trips came: a load with no trip
+    // and its document against the capital of the owner.
+    const [debtId, debtDocumentId] = [randomUUID(), randomUUID()];
+    const old = await db.connect();
+    try {
+      await old.query("BEGIN");
+      await old.query("INSERT INTO loads (id, company_id, kind, client_id, load_date, amount_minor, currency_code, accrual_document_id, accrual_kind) VALUES ($1, $2, 'opening', $3, '2026-10-01', 50000, 'USD', $4, 'opening_balance')", [debtId, companyId, clientId, debtDocumentId]);
+      await old.query("INSERT INTO documents (id, company_id, kind, doc_date) VALUES ($1, $2, 'opening_balance', '2026-10-01')", [debtDocumentId, companyId]);
+      await old.query("INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor, client_id, load_id) VALUES ($1, $2, 'client_receivable', 'USD', 50000, 1, 50000, $3, $4)", [companyId, debtDocumentId, clientId, debtId]);
+      await old.query("INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor) VALUES ($1, $2, 'owner_equity', 'USD', -50000, 1, -50000)", [companyId, debtDocumentId]);
+      await old.query("COMMIT");
+    } catch (error) {
+      await old.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      old.release();
+    }
+
+    const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "rates", "audit_log", "documents", "entry_lines", "expenses", "exchanges", "payments", "payment_allocations", "outbox_messages", "trips", "loads", "advances", "notifications"];
+    const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const before = await snapshot();
+    const kinds = (await db.query<{ kind: string }>("SELECT DISTINCT kind FROM documents ORDER BY 1")).rows.map((row) => row.kind);
+    expect(kinds).toEqual(["advance_confirm", "advance_issue", "client_payment", "driver_expense", "exchange", "load_accrual", "opening_balance", "owner_contribution", "revaluation", "reversal", "salary_accrual"]);
+    const names = async (sql: string): Promise<string[]> => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name);
+    const SCHEMA = [
+      "SELECT tgname AS name FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname",
+      "SELECT indexname AS name FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname",
+      "SELECT conrelid::regclass::text || '.' || conname AS name FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1",
+      "SELECT table_name || '.' || column_name AS name FROM information_schema.columns WHERE table_schema = 'public' ORDER BY 1",
+    ];
+    const schemaBefore = await Promise.all(SCHEMA.map(names));
+
+    const startedAt = Date.now();
+    expect(await migrate(db)).toEqual(["0014_opening_balances.sql"]);
+
+    // Not a row has changed but for the one new column of the settings (the moment of this update, for the company
+    // that was there), and not a table, an index, a constraint or a trigger was added or taken away.
+    const after = await snapshot();
+    const since: Date = after.company_settings![0]!.auto_close_since;
+    expect(since.getTime()).toBeGreaterThanOrEqual(startedAt - 60_000);
+    expect(since.getTime()).toBeLessThanOrEqual(Date.now() + 60_000);
+    for (const row of after.company_settings!) delete row.auto_close_since;
+    expect(after).toEqual(before);
+    const schemaAfter = await Promise.all(SCHEMA.map(names));
+    expect(schemaAfter.slice(0, 3)).toEqual(schemaBefore.slice(0, 3));
+    expect(schemaAfter[3]!.filter((name) => !schemaBefore[3]!.includes(name))).toEqual(["company_settings.auto_close_since"]);
+    expect(schemaBefore[3]!.filter((name) => !schemaAfter[3]!.includes(name))).toEqual([]);
+    expect(await migrate(db)).toEqual([]);
+    expect((await db.query("SELECT auto_close_since FROM company_settings WHERE company_id = $1", [companyId])).rows).toEqual([{ auto_close_since: since }]);
+    // A company made after the update has never lived without the closing: no such moment.
+    const later = await createCompany(db, { name: "Made after the update" });
+    expect((await db.query("SELECT auto_close_since FROM company_settings WHERE company_id = $1", [later.id])).rows).toEqual([{ auto_close_since: null }]);
+
+    // The rule, tried from underneath the server. An opening balance takes the desk, a wallet and a debt against the
+    // capital of the owner...
+    const attempt = async (account: string, extra: Record<string, unknown> = {}, kind = "opening_balance"): Promise<string> => {
+      const client = await db.connect();
+      const id = randomUUID();
+      try {
+        await client.query("BEGIN");
+        await client.query("INSERT INTO documents (id, company_id, kind, doc_date) VALUES ($1, $2, $3, '2026-11-24')", [id, companyId, kind]);
+        const columns = Object.keys(extra);
+        await client.query(
+          `INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor${columns.map((name) => `, ${name}`).join("")}) VALUES ($1, $2, $3, 'USD', 1000, 1, 1000${columns.map((_name, index) => `, $${index + 4}`).join("")})`,
+          [companyId, id, account, ...Object.values(extra)],
+        );
+        await client.query("INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor) VALUES ($1, $2, 'owner_equity', 'USD', -1000, 1, -1000)", [companyId, id]);
+        await client.query("COMMIT");
+        return "accepted";
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        return (error as { constraint?: string }).constraint ?? String(error);
+      } finally {
+        client.release();
+      }
+    };
+    expect(await attempt("cash")).toBe("accepted");
+    expect(await attempt("driver_wallet", { driver_id: driverId })).toBe("accepted");
+    // ...and nothing that would reach a profit: no income, no expense, no exchange difference, no salary, no advance.
+    const tripId = await one("SELECT id FROM trips WHERE company_id = $1", [companyId]);
+    expect(await attempt("income", { trip_id: tripId, truck_id: truckId })).toBe("entry_lines_opening_account_check");
+    expect(await attempt("expense", { category_id: food })).toBe("entry_lines_opening_account_check");
+    expect(await attempt("fx_difference")).toBe("entry_lines_opening_account_check");
+    expect(await attempt("driver_payable", { driver_id: driverId })).toBe("entry_lines_opening_account_check");
+    expect(await attempt("advance_pending", { driver_id: driverId })).toBe("entry_lines_opening_account_check");
+    // The rule is about opening balances alone: a contribution of the owner with a line of an expense is not its business.
+    expect(await attempt("fx_difference", {}, "owner_contribution")).toBe("accepted");
+
+    // The server of today on top of it: the opening balance of before is still corrected and cancelled through the
+    // journal (its reversal copies its lines), and the launch screen reads what stood before the update.
+    const app = await startTestApp({ databaseUrl: database!.url });
+    try {
+      app.setNow(new Date("2026-11-26T07:00:00Z"));
+      const admin = await signInAs(app, 7001);
+      const overview = await sent(await get(app, "/api/opening", admin), 200);
+      expect(overview.cash.filter((row: { documentId: string }) => row.documentId === openingId)).toMatchObject([{ currency: "UZS", amountMinor: "2500000000", usdMinor: "200000", docDate: "2026-10-01" }]);
+      expect(overview.debts.filter((row: { id: string }) => row.id === debtId)).toMatchObject([{ currency: "USD", amountMinor: "50000", loadDate: "2026-10-01", inUse: false }]);
+      await sent(await postJson(app, `/api/opening/debts/${debtId}/cancel`, undefined, admin), 200);
+      expect((await db.query("SELECT d.hidden_at IS NOT NULL AS hidden FROM documents d WHERE d.id = $1", [debtDocumentId])).rows).toEqual([{ hidden: true }]);
+      expect((await db.query("SELECT sum(usd_minor)::text AS total FROM entry_lines WHERE company_id = $1", [companyId])).rows).toEqual([{ total: "0" }]);
+
+      // THE MONTHS THAT ENDED BEFORE THE UPDATE. The company has lived through October and November (September was
+      // closed by hand in the settings). The clock of this test is not the clock of the wall, so the moment of the
+      // update is put where the test is: the 2nd of December.
+      await db.query("UPDATE company_settings SET auto_close_since = '2026-12-02T05:00:00Z' WHERE company_id = $1", [companyId]);
+      await db.query("INSERT INTO rates (company_id, currency_code, day, units_per_usd, source) SELECT $1, code, day::date, rate, 'manual' FROM (VALUES ('UZS', 12900), ('RUB', 97)) AS r (code, rate), (VALUES ('2026-10-31'), ('2026-11-30'), ('2026-12-31')) AS d (day)", [companyId]);
+      const closedThrough = async () => (await db.query<{ day: string }>("SELECT to_char(closed_through, 'YYYY-MM-DD') AS day FROM company_settings WHERE company_id = $1", [companyId])).rows[0]!.day;
+      const turn = async () => (await app.monthEnd.tick()).find((result) => result.companyId === String(companyId))!.outcomes;
+      app.setNow(new Date("2026-12-02T05:00:20Z"));
+      // The first turn of the timer after the update, and every one after it: nothing is closed. Without the column
+      // both months were closed here, twenty seconds after the start, for good.
+      expect(await turn()).toEqual([{ status: "waits_for_admin", day: "2026-10-31" }]);
+      expect(await turn()).toEqual([{ status: "waits_for_admin", day: "2026-10-31" }]);
+      expect(await closedThrough()).toBe("2026-09-30");
+      expect((await sent(await get(app, "/api/month-end", admin), 200)).next).toMatchObject({ day: "2026-10-31", due: true, canRun: true, waitsFor: "admin" });
+      // So what came with the update can still be dated where it belongs: the wallet a driver held on the launch day.
+      await sent(await postJson(app, "/api/opening/wallets", { id: randomUUID(), docDate: "2026-10-01", driverId: Number(driverId), currency: "RUB", amountMinor: "950000" }, admin), 201);
+      // The admin closes October; November had ended before the update as well and is his too.
+      expect((await sent(await postJson(app, "/api/month-end/run", { day: "2026-10-31" }, admin), 200)).outcome).toMatchObject({ status: "closed", day: "2026-10-31" });
+      expect(await turn()).toEqual([{ status: "waits_for_admin", day: "2026-11-30" }]);
+      expect((await sent(await postJson(app, "/api/month-end/run", { day: "2026-11-30" }, admin), 200)).outcome).toMatchObject({ status: "closed", day: "2026-11-30" });
+      // December ends after the update: the server closes it by itself, once its last day is over in Tashkent.
+      expect(await turn()).toEqual([{ status: "not_due", day: "2026-12-31" }]);
+      app.setNow(new Date("2026-12-31T18:59:59Z"));
+      expect(await turn()).toEqual([{ status: "not_due", day: "2026-12-31" }]);
+      app.setNow(new Date("2026-12-31T19:00:00Z"));
+      expect(await turn()).toMatchObject([{ status: "closed", day: "2026-12-31" }, { status: "not_due", day: "2027-01-31" }]);
+      expect(await closedThrough()).toBe("2026-12-31");
     } finally {
       await app.close();
     }

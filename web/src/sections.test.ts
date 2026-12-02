@@ -4,8 +4,8 @@ import { DICTIONARY } from "./i18n";
 import { SECTIONS, sectionsOf, TAB_SLOTS, tabsOf, type SectionKey } from "./sections";
 
 describe("the sections of a role", () => {
-  it("gives the admin the home, the cash desk, the trips, the debts, the people, the reference lists and the settings", () => {
-    expect(sectionsOf("admin")).toEqual(["home", "cash", "trips", "debts", "people", "reference", "settings"]);
+  it("gives the admin the home, the cash desk, the trips, the debts, the people, the reference lists, the closing of the month, the launch day and the settings", () => {
+    expect(sectionsOf("admin")).toEqual(["home", "cash", "trips", "debts", "people", "reference", "closing", "launch", "settings"]);
   });
 
   it("gives the owner the home, the cash desk, the trips, the debts and the settings", () => {
@@ -66,6 +66,19 @@ describe("the sections of a role", () => {
     }
   });
 
+  it("keeps the closing of the month and the launch day for the admin alone: an owner reads the closed period in his settings", () => {
+    expect(SECTIONS.closing.roles).toEqual(["admin"]);
+    expect(SECTIONS.launch.roles).toEqual(["admin"]);
+    for (const role of ROLES.filter((item) => item !== "admin")) {
+      expect(sectionsOf(role), role).not.toContain("closing");
+      expect(sectionsOf(role), role).not.toContain("launch");
+    }
+    expect(DICTIONARY.ru[SECTIONS.closing.label]).toBe("Закрытие");
+    expect(DICTIONARY.uz[SECTIONS.closing.label]).toBe("Oyni yopish");
+    expect(DICTIONARY.ru[SECTIONS.launch.label]).toBe("Запуск");
+    expect(DICTIONARY.uz[SECTIONS.launch.label]).toBe("Boshlanish");
+  });
+
   it("names every section with a text both languages have", () => {
     for (const key of Object.keys(SECTIONS) as SectionKey[]) {
       expect(DICTIONARY.ru[SECTIONS[key].label], key).toBeTruthy();
@@ -111,12 +124,12 @@ describe("the bottom bar of a phone", () => {
     expect(DICTIONARY.uz[SECTIONS.reference.label]).toBe("Roʻyxatlar");
   });
 
-  it("holds the admin's first four sections and the settings; the people and the reference lists open from the settings", () => {
+  it("holds the admin's first four sections and the settings; the people, the reference lists, the closing and the launch day open from the settings", () => {
     const sections = sectionsOf("admin");
     const tabs = tabsOf(sections);
 
     expect(tabs).toEqual(["home", "cash", "trips", "debts", "settings"]);
-    expect(sections.filter((key) => !tabs.includes(key))).toEqual(["people", "reference"]);
+    expect(sections.filter((key) => !tabs.includes(key))).toEqual(["people", "reference", "closing", "launch"]);
   });
 
   it("holds the first sections and the settings when there are more than fit", () => {

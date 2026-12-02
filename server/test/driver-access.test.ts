@@ -127,6 +127,20 @@ describe("what a driver is let into", () => {
         "GET /api/notifications/settings",
         "PUT /api/notifications/settings",
         "POST /api/notifications/overdue-check",
+        // The closing of the month and the opening balances of the launch day are the admin's.
+        "GET /api/month-end",
+        "POST /api/month-end/run",
+        "POST /api/month-end/repeat",
+        "GET /api/period",
+        "GET /api/opening",
+        "POST /api/opening/wallets",
+        "PUT /api/opening/wallets/:id",
+        "POST /api/opening/wallets/:id/cancel",
+        "PUT /api/opening/cash/:id",
+        "POST /api/opening/cash/:id/cancel",
+        "POST /api/opening/debts",
+        "PUT /api/opening/debts/:id",
+        "POST /api/opening/debts/:id/cancel",
       ]) {
         expect(routes.map(nameOf), closed).toContain(closed);
       }
