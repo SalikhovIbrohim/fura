@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { ADVANCE_CONSTRAINTS, advanceOf, confirmAdvance, pendingAdvances, type Advance } from "./advances.js";
+import { CLOSE_BODY, CLOSING_CONSTRAINTS, MY_TRIPS_PAGE_MAX, SALARY_PAGE_MAX, SALARY_QUERY, closeOwnTrip, driverTrip, driverTrips, salaryEntries, salaryOf } from "./closing.js";
 import { businessDay, daysBefore, isDay } from "./days.js";
 import { EXCHANGE_CONSTRAINTS, EXCHANGE_CREATE_BODY, EXCHANGE_EDIT_BODY, EXCHANGES_PAGE_MAX, cancelExchange, correctExchange, driverExchanges, recordExchange, toMyExchange, type ExchangeCreateBody, type ExchangeEditBody } from "./exchanges.js";
 import {
@@ -24,7 +25,7 @@ import {
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal } from "./forms.js";
 import type { Acting } from "./journal.js";
 import { effectiveRates } from "./rates.js";
-import { ID, Refusal, badRequest, change, notFound } from "./reference.js";
+import { ID, ID_PARAMS, Refusal, badRequest, change, notFound } from "./reference.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDriver, walletMovements, walletOf, type SessionDriver } from "./wallet.js";
 
 /**
@@ -46,6 +47,11 @@ import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDri
  * rules are in expenses.ts and exchanges.ts; this file only finds the driver and answers). Another driver's expense
  * or exchange, one of another company and one that does not exist are one and the same 404, as an advance is. Of his
  * trip he sees the number, the truck and its loads by their route and client: no income, no profit, no debts.
+ *
+ * He closes his trip himself, with the odometer at its end (closing.ts has the rule); from then on his forms of that
+ * trip are locked, and the owner confirms it. Of his trips he reads a list of his own (where each stands, the salary
+ * accrued for it once it is confirmed, what he himself spent on it), and of his salary what was accrued, what was
+ * paid and what is left.
  */
 
 // `documentId` is the id of the confirmation the request writes; `issueDocumentId` the document of issue the driver was shown.
@@ -66,6 +72,7 @@ const FORMS_QUERY = {
 } as const;
 const OPTIONS_QUERY = { type: "object", additionalProperties: false, properties: { day: DAY } } as const;
 const TRIP_BODY = { type: "object", required: ["odometerStartKm"], additionalProperties: false, properties: { odometerStartKm: ODOMETER } } as const;
+const TRIPS_QUERY = { type: "object", additionalProperties: false, properties: { limit: { type: "string", pattern: "^[1-9][0-9]{0,2}$" } } } as const;
 type FormsQuery = { tripId?: string; limit?: string; before?: string };
 
 /** The driver's trip on the road as his screens show it: no money, no client, only where he is going and on what. */
@@ -118,6 +125,8 @@ const CONSTRAINTS: Record<string, Refusal> = {
   // An odometer at the start above the one the trip was closed with: not a reading of this trip.
   trips_odometer_check: badRequest(),
 };
+/** The same for the closing of his trip, where the reading that does not fit is the one at the end. */
+const CLOSE_CONSTRAINTS: Record<string, Refusal> = { ...CONSTRAINTS, ...CLOSING_CONSTRAINTS };
 
 export type DriverRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string };
 
@@ -199,7 +208,7 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
     return reply.code(result.confirmed ? 201 : 200).send({ advance: result.advance });
   });
   /** A change as the driver of the session, in one transaction whose history names him; a refusal becomes `{"error": code}`. */
-  const act = <Result>(request: FastifyRequest, reply: FastifyReply, work: (client: pg.PoolClient, driver: SessionDriver) => Promise<Result>) =>
+  const act = <Result>(request: FastifyRequest, reply: FastifyReply, work: (client: pg.PoolClient, driver: SessionDriver) => Promise<Result>, constraints: Record<string, Refusal> = CONSTRAINTS) =>
     change(
       pool,
       request,
@@ -213,7 +222,7 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
           throw journalRefusal(error);
         }
       },
-      CONSTRAINTS,
+      constraints,
     );
 
   /** The page of a list a query asks for; null when the reply (400) was sent. */
@@ -346,5 +355,55 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
     });
     if (reply.sent) return reply;
     return { trip };
+  });
+
+  // "Close the trip": the trip he is on the road with, with the odometer at its end (not below the one at its
+  // start, which must be there: 409 `odometer_start_missing`, and he enters it first). From here on his forms of the
+  // trip are locked and the owner confirms it; he can be sent on a new trip at once. Asked a second time there is no
+  // trip on the road to close: 409 `no_trip`, and the app reads his trips again.
+  app.post<{ Body: { odometerEndKm: number } }>("/api/me/trip/close", { ...drivers, schema: { body: CLOSE_BODY } }, async (request, reply) => {
+    const companyId = request.auth!.company.id;
+    const trip = await act(
+      request,
+      reply,
+      async (client, driver) => {
+        const tripId = await closeOwnTrip(client, acting(request), driver.id, request.body.odometerEndKm);
+        return (await driverTrip(client, companyId, driver.id, tripId))!;
+      },
+      CLOSE_CONSTRAINTS,
+    );
+    if (reply.sent) return reply;
+    return { trip };
+  });
+
+  // His own trips, newest first: where each stands, the salary accrued for it once it is confirmed, what he himself
+  // spent on it. Never what a trip earned.
+  app.get<{ Querystring: { limit?: string } }>("/api/me/trips", { ...drivers, schema: { querystring: TRIPS_QUERY } }, async (request, reply) => {
+    const limit = request.query.limit === undefined ? undefined : Number(request.query.limit);
+    if (limit !== undefined && limit > MY_TRIPS_PAGE_MAX) return reply.code(400).send({ error: "bad_request" });
+    const driver = await driverOf(request, reply);
+    if (!driver) return reply;
+    return { today: businessDay(now(), timeZone), trips: await driverTrips(pool, request.auth!.company.id, driver.id, limit) };
+  });
+
+  // One trip of his own, by its id. Another driver's trip, one of another company and one that does not exist are
+  // one and the same 404: a driver learns nothing about what is not his.
+  app.get<{ Params: { id: string } }>("/api/me/trips/:id", { ...drivers, schema: { params: ID_PARAMS } }, async (request, reply) => {
+    const driver = await driverOf(request, reply);
+    if (!driver) return reply;
+    const trip = await driverTrip(pool, request.auth!.company.id, driver.id, request.params.id);
+    if (!trip) return reply.code(404).send({ error: "not_found" });
+    return { today: businessDay(now(), timeZone), trip };
+  });
+
+  // His salary: what was accrued (by trip, once each is confirmed), what was paid from the cash desk or offset with
+  // his wallet, and what is left to pay (below zero: what he owes). The entries newest first; `before` asks for the page after.
+  app.get<{ Querystring: { limit?: string; before?: string } }>("/api/me/salary", { ...drivers, schema: { querystring: SALARY_QUERY } }, async (request, reply) => {
+    const companyId = request.auth!.company.id;
+    const limit = request.query.limit === undefined ? undefined : Number(request.query.limit);
+    if ((limit !== undefined && limit > SALARY_PAGE_MAX) || (request.query.before !== undefined && !isDay(request.query.before.slice(0, 10)))) return reply.code(400).send({ error: "bad_request" });
+    const driver = await driverOf(request, reply);
+    if (!driver) return reply;
+    return { today: businessDay(now(), timeZone), salary: await salaryOf(pool, companyId, driver.id), ...(await salaryEntries(pool, companyId, driver.id, { limit, before: request.query.before })) };
   });
 }

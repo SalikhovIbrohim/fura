@@ -116,6 +116,8 @@ type ExpenseListProps = {
   /** The loads of the trip, on its page: a commission says which one it is of. */
   loads?: readonly Load[];
   showPlace?: boolean;
+  /** The one who reads the list may correct and cancel the expenses of the cash desk in it (the page of a trip he may still write into). */
+  cashMenu?: boolean;
   /** What the list is called, for a screen reader. */
   label: string;
   /** An expense was corrected or cancelled: the page says so and reads itself again. */
@@ -127,9 +129,10 @@ type ExpenseListProps = {
 /**
  * A list of expenses. One a driver paid has a menu for the admin: it is corrected (the form of the cash desk, which
  * keeps it paid from his wallet) and cancelled from here. The owner reads it and has no menu. One of the cash desk has
- * none either: it is corrected at the cash desk.
+ * a menu where the page says so (`cashMenu`: the page of a trip, for whoever may still write into the trip);
+ * elsewhere it is corrected at the cash desk.
  */
-export function ExpenseList({ expenses, settings, currencies, loads = [], showPlace = false, label, onChanged, onStale }: ExpenseListProps) {
+export function ExpenseList({ expenses, settings, currencies, loads = [], showPlace = false, cashMenu = false, label, onChanged, onStale }: ExpenseListProps) {
   const t = useT();
   const { me } = useSession();
   const mayChange = mayChangeDriverEntry(me.role);
@@ -144,7 +147,7 @@ export function ExpenseList({ expenses, settings, currencies, loads = [], showPl
             exponent={exponentOf(currencies, expense.currency)}
             load={loads.find((load) => load.id === expense.loadId)}
             showPlace={showPlace}
-            onMenu={expense.paidFrom === "wallet" && mayChange ? () => setOpen({ kind: "menu", expense }) : undefined}
+            onMenu={(expense.paidFrom === "wallet" ? mayChange : cashMenu) ? () => setOpen({ kind: "menu", expense }) : undefined}
           />
         ))}
       </ul>
@@ -184,7 +187,7 @@ export function ExpenseList({ expenses, settings, currencies, loads = [], showPl
 type ExpenseMenuProps = { expense: Expense; exponent: number; onEdit: () => void; onCancelled: () => void; onStale: () => void };
 
 /**
- * The menu of an expense a driver paid: what it says, and what can be done with it. It is corrected (an expense in
+ * The menu of an expense (one a driver paid, or one of the cash desk on the page of its trip): what it says, and what can be done with it. It is corrected (an expense in
  * "other" is moved to where it belongs this way) and cancelled, after a second step that asks, on the page itself.
  */
 function ExpenseMenu({ expense, exponent, onEdit, onCancelled, onStale }: ExpenseMenuProps) {
@@ -208,8 +211,8 @@ function ExpenseMenu({ expense, exponent, onEdit, onCancelled, onStale }: Expens
       if (lost(caught)) return;
       await refused(caught);
       setError(errorTextKey(caught));
-      // Somebody was quicker: the page behind this window is read again.
-      if (["error.already_hidden", "error.not_found"].includes(errorTextKey(caught))) onStale();
+      // Somebody was quicker, or the trip has moved on: the page behind this window is read again.
+      if (["error.already_hidden", "error.not_found", "error.wrong_status"].includes(errorTextKey(caught))) onStale();
     } finally {
       setBusy(false);
     }

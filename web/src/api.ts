@@ -104,9 +104,10 @@ export const CASH_KINDS = ["opening_balance", "owner_contribution", "owner_withd
 export type CashKind = (typeof CASH_KINDS)[number];
 /**
  * What the list of the desk shows: its own operations, the payments of clients, which bring money into it, and what
- * moves between the desk and the drivers: the issue of an advance and the return of money from a wallet.
+ * moves between the desk and the drivers: the issue of an advance, the return of money from a wallet, and a salary
+ * paid from the desk.
  */
-export type CashListedKind = CashKind | "client_payment" | "advance_issue" | "wallet_return";
+export type CashListedKind = CashKind | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout";
 /**
  * What the routes of one document answer with (a correction, a cancellation, the history): what the desk lists, and
  * an expense a driver paid from his wallet, which is corrected through the same routes and is never in the list.
@@ -310,10 +311,65 @@ export type Exchanges = { today: string; closedThrough: string | null; exchanges
 /** What a form of an exchange sends. `documentId` is the id of the document the request writes: a new one for every correction. */
 export type ExchangeInput = { documentId: string; docDate: string; fromCurrency: string; fromAmountMinor: string; toCurrency: string; toAmountMinor: string };
 
-/** The page of a trip, with the server's "today" and the day the periods are closed through, for its forms. */
-export type TripDetail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; exchanges: Exchange[]; totals: TripTotals; today: string; closedThrough: string | null };
+/** An advance tied to a trip that its driver has not confirmed: money that left the cash desk and is not in his wallet yet. */
+export type TripAdvance = { id: string; documentId: string; docDate: string; currency: string; amountMinor: string; usdMinor: string; issuedBy: string | null };
 
-export type TripInput = { truckId: number; driverId: number; number?: number; salaryMinor?: string; odometerStartKm?: number | null };
+/**
+ * What the owner looks at before he confirms a trip, and what the page says of its closing afterwards. `closedBy` and
+ * `confirmedBy` are names (null: nobody yet, or the system). `waitingProof` are the expenses of the trip that still
+ * wait for their proof, `pendingAdvances` the advances tied to it that the driver has not confirmed: neither stops
+ * the confirmation. `wallet` is the wallet of the driver as it is now. `salaryMinor` is what the confirmation will
+ * accrue (what it accrued, afterwards), in US cents; `salaryDocumentId` the accrual, null before and for no salary.
+ */
+export type TripClosing = {
+  closedBy: string | null;
+  confirmedBy: string | null;
+  waitingProof: { count: number; expenses: Expense[] };
+  pendingAdvances: TripAdvance[];
+  wallet: Wallet;
+  salaryMinor: string;
+  salaryDocumentId: string | null;
+};
+
+/** The page of a trip, with the server's "today" and the day the periods are closed through, for its forms. */
+export type TripDetail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; exchanges: Exchange[]; totals: TripTotals; closing: TripClosing; today: string; closedThrough: string | null };
+
+/** `odometerEndKm` is corrected by the admin alone, on a trip its driver has closed and the owner has not confirmed yet. */
+export type TripInput = { truckId: number; driverId: number; number?: number; salaryMinor?: string; odometerStartKm?: number | null; odometerEndKm?: number };
+
+/**
+ * The salary of a driver, US cents out of the journal: what was accrued, what was paid from the cash desk or offset
+ * with his wallet, and what is left to pay. Below zero it is what the driver owes the company.
+ */
+export type Salary = { accruedUsdMinor: string; paidUsdMinor: string; payableUsdMinor: string };
+
+export type SalaryKind = "salary_accrual" | "salary_payout" | "salary_offset";
+
+/**
+ * An entry of a salary: an accrual for a trip, a payout from the cash desk, an offset with the wallet. `usdMinor` is
+ * what it did to the salary to pay, signed (plus for an accrual, minus for a payment); `currency` and `amountMinor`
+ * are the money that left the desk or the wallet (null on an accrual).
+ */
+export type SalaryEntry = {
+  documentId: string;
+  kind: SalaryKind;
+  docDate: string;
+  usdMinor: string;
+  currency: string | null;
+  amountMinor: string | null;
+  trip: { id: number; number: number; truckPlate: string } | null;
+  createdAt: string;
+  createdBy: string | null;
+};
+
+/** Every driver with his salary; the total is what is left to pay to all of them together. */
+export type DriverSalaries = { today: string; closedThrough: string | null; drivers: Array<{ driver: { id: number; name: string; isActive: boolean }; salary: Salary }>; totals: { payableUsdMinor: string } };
+
+/** The salary of a driver with its entries, newest first. */
+export type DriverSalaryPage = { today: string; closedThrough: string | null; driver: { id: number; name: string; isActive: boolean }; salary: Salary; entries: SalaryEntry[]; nextBefore: string | null };
+
+/** What the forms of a payout and of an offset send. `documentId` is made by the form: sent twice, recorded once. */
+export type SalaryPaymentInput = { documentId: string; docDate: string; currency: string; amountMinor: string };
 /** What the form of a load sends. `documentId` is the id of the accrual the request writes: a new one for every correction. */
 export type LoadInput = { documentId: string; clientId: number; fromCityId: number; toCityId: number; loadDate: string; currency: string; amountMinor: string };
 
@@ -519,6 +575,29 @@ export type MyTrip = { id: number; number: number; truckPlate: string; startedOn
 export type MyDriver = { today: string; driver: { id: number; name: string }; trip: MyTrip | null };
 
 /**
+ * A trip in the driver's own list: where it stands, the odometer, the salary accrued for it once it is confirmed
+ * (US cents; null before), and what he himself recorded on it. Nothing of what the trip earned.
+ */
+export type MyTripSummary = {
+  id: number;
+  number: number;
+  truckPlate: string;
+  status: TripStatus;
+  startedOn: string | null;
+  closedAt: string | null;
+  confirmedAt: string | null;
+  odometerStartKm: number | null;
+  odometerEndKm: number | null;
+  salaryMinor: string | null;
+  expensesCount: number;
+  expensesUsdMinor: string;
+  exchangesCount: number;
+};
+
+/** The driver's own salary: the figures, and the entries behind them, newest first. */
+export type MySalary = { today: string; salary: Salary; entries: SalaryEntry[]; nextBefore: string | null };
+
+/**
  * A category the driver may pick now. `scope` is where the server will put an expense of it (his trip, the truck of
  * his trip, or the company): the form only says it. `proof` is what it will ask for afterwards.
  */
@@ -666,6 +745,9 @@ const ERROR_TEXT = {
   date_too_early: "error.date_too_early",
   already_set: "error.already_set",
   fuel_required: "error.fuel_required",
+  already_confirmed: "error.already_confirmed",
+  odometer_start_missing: "error.odometer_start_missing",
+  odometer_below_start: "error.odometer_below_start",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -821,6 +903,16 @@ export const createTrip = (input: TripInput) => request<{ trip: Trip }>("POST", 
 export const changeTrip = (id: number, change: Partial<TripInput>) => request<{ trip: Trip }>("PATCH", `/api/trips/${id}`, change).then((answer) => answer.trip);
 /** Sends a created trip on its way, on the day given. */
 export const startTrip = (id: number, input: { startedOn?: string; odometerStartKm?: number }) => request<{ trip: Trip }>("POST", `/api/trips/${id}/start`, input).then((answer) => answer.trip);
+/** The owner or the admin closes a trip for its driver, with the odometer at its end. */
+export const closeTrip = (id: number, odometerEndKm: number) => request<{ trip: Trip }>("POST", `/api/trips/${id}/close`, { odometerEndKm }).then((answer) => answer.trip);
+/**
+ * Confirms a trip its driver has closed: the salary is accrued and the wallet of the driver revalued. The two ids are
+ * made once for the page: pressed twice, confirmed once. `salaryMinor`, when given, replaces the salary of the trip.
+ */
+export const confirmTrip = (id: number, input: { salaryDocumentId: string; revaluationDocumentId: string; salaryMinor?: string }) =>
+  request<{ trip: Trip; salaryDocumentId: string | null; revaluationDocumentId: string | null }>("POST", `/api/trips/${id}/confirm`, input).then((answer) => answer.trip);
+/** The admin corrects the salary of a confirmed trip; `documentId` is the id of the accrual the correction writes. */
+export const correctTripSalary = (id: number, input: { salaryMinor: string; documentId: string }) => request<{ trip: Trip }>("PUT", `/api/trips/${id}/salary`, input).then((answer) => answer.trip);
 /** A new load of a trip; `id` is the id of the load itself, which stays when the load is corrected. */
 export const addLoad = (tripId: number, input: LoadInput & { id: string }) => request<{ load: Load }>("POST", `/api/trips/${tripId}/loads`, input).then((answer) => answer.load);
 export const changeLoad = (id: string, input: LoadInput) => request<{ load: Load }>("PUT", `/api/loads/${id}`, input).then((answer) => answer.load);
@@ -862,6 +954,17 @@ export const unconfirmAdvance = (id: string) => request<{ advance: Advance }>("P
 export const recordWalletReturn = (driverId: number, input: { documentId: string; docDate: string; currency: string; amountMinor: string }) =>
   request<{ movement: WalletMovement }>("POST", `/api/drivers/${driverId}/returns`, input).then((answer) => answer.movement);
 
+/** Every driver with what is accrued, paid and left of his salary. */
+export const fetchDriverSalaries = () => request<DriverSalaries>("GET", "/api/drivers/salaries");
+/** The salary of a driver; `before` is `nextBefore` of the page of entries before. */
+export const fetchDriverSalary = (driverId: number, options: { before?: string | null } = {}) =>
+  request<DriverSalaryPage>("GET", options.before ? `/api/drivers/${driverId}/salary?before=${encodeURIComponent(options.before)}` : `/api/drivers/${driverId}/salary`);
+/** A salary paid from the cash desk. */
+export const paySalary = (driverId: number, input: SalaryPaymentInput) => request<{ entry: SalaryEntry; salary: Salary }>("POST", `/api/drivers/${driverId}/salary/payouts`, input);
+/** A salary offset with what the driver holds in his wallet. */
+export const offsetSalary = (driverId: number, input: SalaryPaymentInput) => request<{ entry: SalaryEntry; salary: Salary }>("POST", `/api/drivers/${driverId}/salary/offsets`, input);
+export const cancelSalaryOffset = (driverId: number, documentId: string) => request<{ salary: Salary }>("POST", `/api/drivers/${driverId}/salary/offsets/${documentId}/cancel`);
+
 /** The driver's own: who he is, his wallet, and the confirmation that he received an advance. */
 export const fetchMyDriver = () => request<MyDriver>("GET", "/api/me/driver");
 export const fetchMyWallet = (options: { before?: string | null } = {}) => request<MyWallet>("GET", options.before ? `/api/me/wallet?before=${encodeURIComponent(options.before)}` : "/api/me/wallet");
@@ -886,6 +989,12 @@ export const fetchMyExchanges = () => request<{ today: string; exchanges: MyExch
 export const addMyExchange = (input: ExchangeInput & { id: string }) => request<{ exchange: MyExchange }>("POST", "/api/me/exchanges", input).then((answer) => answer.exchange);
 export const changeMyExchange = (id: string, input: ExchangeInput & { currentDocumentId: string }) => request<{ exchange: MyExchange }>("PUT", `/api/me/exchanges/${id}`, input).then((answer) => answer.exchange);
 export const cancelMyExchange = (id: string, currentDocumentId: string) => request<{ exchange: MyExchange }>("POST", `/api/me/exchanges/${id}/cancel`, { currentDocumentId }).then((answer) => answer.exchange);
+/** The driver closes the trip he is on the road with, with the odometer at its end. */
+export const closeMyTrip = (odometerEndKm: number) => request<{ trip: MyTripSummary }>("POST", "/api/me/trip/close", { odometerEndKm }).then((answer) => answer.trip);
+/** The driver's own trips, newest first. */
+export const fetchMyTrips = () => request<{ today: string; trips: MyTripSummary[] }>("GET", "/api/me/trips?limit=10").then((answer) => answer.trips);
+/** The driver's own salary. */
+export const fetchMySalary = () => request<MySalary>("GET", "/api/me/salary?limit=10");
 /** The odometer at the start of the trip the driver is on the road with, while nobody has entered it. */
 export const setMyOdometer = (odometerStartKm: number) => request<{ trip: MyTrip }>("PATCH", "/api/me/trip", { odometerStartKm }).then((answer) => answer.trip);
 

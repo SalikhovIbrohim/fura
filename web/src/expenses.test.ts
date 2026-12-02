@@ -328,9 +328,13 @@ describe("who corrects and cancels what a driver entered, on the screens of the 
   it("the line under the expenses of a trip tells the owner who does, and the admin where", () => {
     expect(tripExpensesHint("admin")).toBe("trips.expenses.hint");
     expect(tripExpensesHint("owner")).toBe("trips.expenses.hint.owner");
-    expect(translate("ru", tripExpensesHint("owner"))).toBe("Расход из кошелька водителя исправляет сам водитель, пока рейс в пути, после этого только админ. Расход из кассы: в разделе «Касса».");
+    expect(translate("ru", tripExpensesHint("owner"))).toBe("Расход из кассы исправляют здесь, через его меню. Расход из кошелька водителя исправляет сам водитель, пока рейс в пути, после этого только админ.");
     expect(translate("uz", tripExpensesHint("owner"))).toContain("faqat admin");
     expect(DICTIONARY.uz["trips.expenses.hint.owner"]).not.toBe(DICTIONARY.ru["trips.expenses.hint.owner"]);
+    // Once the driver has closed the trip the owner corrects none of them; the admin still does, all of them.
+    expect(tripExpensesHint("owner", false)).toBe("trips.expenses.hint.closed");
+    expect(tripExpensesHint("admin", false)).toBe("trips.expenses.hint");
+    expect(translate("ru", tripExpensesHint("owner", false))).toBe("Рейс закрыт водителем: его расходы теперь исправляет только администратор.");
   });
 });
 

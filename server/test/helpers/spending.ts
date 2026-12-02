@@ -173,7 +173,7 @@ export function spendingKit(app: TestApp) {
   const tripDetail = async (company: Company, tripId: number, cookie = company.owner): Promise<TripDetail> => ok(await get(app, `/api/trips/${tripId}`, cookie));
   const tripTotals = async (company: Company, tripId: number): Promise<Totals> => (await tripDetail(company, tripId)).totals;
 
-  /** The trip as its driver closed it, and as the owner confirmed it: ticket 11 brings the routes, the rows are written here. */
+  /** The trip as its driver closed it, and as the owner confirmed it, written straight into the row: the bare state, with no salary accrued and no wallet revalued (the routes are in closing.ts, and helpers/closing.ts calls them). */
   const closeTrip = (tripId: number) => app.query("UPDATE trips SET status = 'closed_by_driver', closed_at = now() WHERE id = $1", [tripId]);
   const confirmTrip = (tripId: number) => app.query("UPDATE trips SET status = 'confirmed', confirmed_at = now() WHERE id = $1", [tripId]);
 

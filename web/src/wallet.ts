@@ -16,6 +16,7 @@ const MOVEMENT_TEXT = {
   wallet_return: "wallet.movement.wallet_return",
   driver_expense: "wallet.movement.driver_expense",
   exchange: "wallet.movement.exchange",
+  salary_offset: "wallet.movement.salary_offset",
 } as const satisfies Record<string, TextKey>;
 
 /**

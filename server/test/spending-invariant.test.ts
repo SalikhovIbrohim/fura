@@ -135,11 +135,12 @@ describe("the invariant of wallets, expenses and exchanges", () => {
       const key = (driverId: number, currency: string) => `${driverId} ${currency}`;
       const bump = (map: Map<number, bigint>, id: number, usd: bigint) => map.set(id, (map.get(id) ?? 0n) + usd);
 
-      type Issued = AdvanceBody & { state: "pending" | "confirmed" | "cancelled"; usd: bigint };
+      type Issued = AdvanceBody & { state: "pending" | "confirmed" | "cancelled"; usd: bigint; onTrip: number | null };
       type Returned = ReturnBody & { driverId: number; usd: bigint; cancelled: boolean };
       type Spent = { id: string; documentId: string; driverId: number; category: Category; currency: string; amountMinor: string; docDate: string; valueDate: string; usd: bigint; scope: Scope; tripId: number | null; truckId: number | null; cancelled: boolean };
       type Exchanged = { id: string; documentId: string; driverId: number; tripId: number | null; from: string; fromAmount: string; to: string; toAmount: string; docDate: string; valueDate: string; fromUsd: bigint; toUsd: bigint; cancelled: boolean };
       const advances: Issued[] = [];
+      let closedTurns = 0;
       const returns: Returned[] = [];
       const expenses: Spent[] = [];
       const exchanges: Exchanged[] = [];
@@ -199,7 +200,8 @@ describe("the invariant of wallets, expenses and exchanges", () => {
           const docDate = someDay();
           const body = kit.advanceBody(driver.id, { docDate, currency, amountMinor: amountOf(currency) });
           if (!(await settle("issue", await kit.postAdvance(company.owner, body), isClosed(docDate) ? "period_closed" : null))) return;
-          const advance: Issued = { ...body, state: "pending", usd: worth(currency, BigInt(body.amountMinor), docDate) };
+          // The request names no trip: the server ties the advance to the trip the driver is on the road with, when there is one.
+          const advance: Issued = { ...body, state: "pending", usd: worth(currency, BigInt(body.amountMinor), docDate), onTrip: onRoad(driver.id)?.id ?? null };
           advances.push(advance);
           add(cash, currency, -BigInt(body.amountMinor), -advance.usd);
           add(pending, key(driver.id, currency), BigInt(body.amountMinor), advance.usd);
@@ -218,8 +220,12 @@ describe("the invariant of wallets, expenses and exchanges", () => {
           const waiting = advances.filter((item) => item.state === "pending");
           const advance = chance(0.7) && waiting.length > 0 ? pick(waiting) : pick(advances);
           if (!advance) return;
-          const expected = advance.state === "cancelled" ? "already_hidden" : advance.state === "confirmed" ? "confirmed" : null;
-          if (!(await settle("cancelAdvance", await kit.cancelAdvance(company.owner, advance.id), expected))) return;
+          // An advance of a trip its driver has closed is the admin's to cancel: the owner is told where the trip stands.
+          const closed = advance.state === "pending" && tripOf(advance.onTrip)?.status === "closed_by_driver";
+          // By turns the owner (refused) and the admin (not), without a draw of the generator: the run stays the one its seed gives.
+          const byAdmin = closed && closedTurns++ % 2 === 1;
+          const expected = advance.state === "cancelled" ? "already_hidden" : advance.state === "confirmed" ? "confirmed" : closed && !byAdmin ? "wrong_status" : null;
+          if (!(await settle("cancelAdvance", await kit.cancelAdvance(byAdmin ? company.admin : company.owner, advance.id), expected))) return;
           add(cash, advance.currency, BigInt(advance.amountMinor), advance.usd);
           add(pending, key(advance.driverId, advance.currency), -BigInt(advance.amountMinor), -advance.usd);
           advance.state = "cancelled";

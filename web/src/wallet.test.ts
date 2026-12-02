@@ -44,8 +44,14 @@ describe("what a movement of a wallet is called", () => {
     expect(movementKey("advance_confirm", "500")).toBe("wallet.movement.advance_confirm");
   });
 
+  it("is an offset of the salary when the wallet paid one", () => {
+    expect(movementKey("salary_offset", "-900000")).toBe("wallet.movement.salary_offset");
+    expect(DICTIONARY.ru[movementKey("salary_offset")]).toBe("Зачёт в зарплату");
+    expect(DICTIONARY.uz[movementKey("salary_offset")]).toBe("Ish haqi hisobiga");
+  });
+
   it("is 'an operation' for a kind the app has no name for yet: it is shown, not dropped", () => {
-    for (const kind of ["salary_offset", "salary_payout", "", "toString", "__proto__"]) {
+    for (const kind of ["month_end", "salary_payout", "", "toString", "__proto__"]) {
       expect(movementKey(kind), kind).toBe("wallet.movement.other");
     }
     expect(DICTIONARY.ru["wallet.movement.other"]).toBe("Операция");

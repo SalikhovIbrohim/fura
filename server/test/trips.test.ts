@@ -180,7 +180,7 @@ describe("trips and loads", () => {
     const { expenseId: _expense, ...rest } = { ...body, id: uuid(), ...changes };
     return rest;
   };
-  /** Moves a trip on by SQL, as ticket 11 will: the routes of this ticket stop at "in_transit". */
+  /** Moves a trip on by SQL: the bare state. The routes that close and confirm a trip have their own tests (closing.test.ts). */
   const closeByDriver = (tripId: number) => app.query("UPDATE trips SET status = 'closed_by_driver', closed_at = now() WHERE id = $1", [tripId]);
   const confirm = (tripId: number) => app.query("UPDATE trips SET status = 'confirmed', confirmed_at = now() WHERE id = $1", [tripId]);
 
@@ -214,13 +214,15 @@ describe("trips and loads", () => {
   });
 
   describe("who may use them", () => {
-    /** What the routes that aim at something need to be there: a trip that waits, a trip on its way with a load. */
-    type Prepared = { waiting: Trip; moving: Trip; load: LoadBody };
+    /** What the routes that aim at something need to be there: a trip that waits, a trip on its way with a load, one with its odometer read, and one its driver has closed. */
+    type Prepared = { waiting: Trip; moving: Trip; load: LoadBody; measured: Trip; closed: Trip };
     const prepare = async (): Promise<Prepared> => {
-      const [waiting, moving] = [await newTrip(), await started()];
+      const [waiting, moving, measured, closed] = [await newTrip(), await started(), await started(), await started()];
       const load = loadBody(fleet);
       await loaded(fleet.owner, moving.id, load);
-      return { waiting, moving, load };
+      await ok(await patchTrip(fleet.owner, measured.id, { odometerStartKm: 1000 }));
+      await closeByDriver(closed.id);
+      return { waiting, moving, load, measured, closed };
     };
     const routes: Array<{ name: string; ok: number; call: (cookie: string | undefined, prepared: Prepared) => Promise<Response> }> = [
       { name: "GET /api/trips", ok: 200, call: (cookie) => get(app, "/api/trips", cookie) },
@@ -231,6 +233,9 @@ describe("trips and loads", () => {
       { name: "POST /api/trips/:id/loads", ok: 201, call: (cookie, { moving }) => addLoad(cookie, moving.id, loadBody(fleet)) },
       { name: "PUT /api/loads/:id", ok: 200, call: (cookie, { load }) => editLoad(cookie, load.id, editBody(load, { amountMinor: "260000" })) },
       { name: "POST /api/loads/:id/cancel", ok: 200, call: (cookie, { load }) => cancelLoad(cookie, load.id) },
+      // The end of a trip (closing.test.ts has the rules): closed for its driver, and confirmed.
+      { name: "POST /api/trips/:id/close", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/close`, { odometerEndKm: 2000 }, cookie) },
+      { name: "POST /api/trips/:id/confirm", ok: 200, call: (cookie, { closed }) => postJson(app, `/api/trips/${closed.id}/confirm`, { salaryDocumentId: uuid(), revaluationDocumentId: uuid() }, cookie) },
     ];
 
     it("the list above is every route the server has under /api/trips and /api/loads", async () => {
@@ -248,7 +253,8 @@ describe("trips and loads", () => {
           return lines.flatMap((line) => (/\(([A-Z, ]+)\)/.exec(line)?.[1] ?? "").split(", ").filter((method) => method !== "" && method !== "HEAD"));
         };
 
-        expect([...methodsUnder("/api/trips"), ...methodsUnder("/api/loads")].sort()).toEqual(routes.map((route) => route.name.split(" ")[0]).sort());
+        // And one more, which is the admin's alone: PUT /api/trips/:id/salary, the correction of the salary of a confirmed trip (closing.test.ts).
+        expect([...methodsUnder("/api/trips"), ...methodsUnder("/api/loads")].sort()).toEqual([...routes.map((route) => route.name.split(" ")[0]), "PUT"].sort());
       } finally {
         await direct.close();
       }
@@ -855,23 +861,36 @@ describe("trips and loads", () => {
       expect(await everything(fleet.id)).toEqual(before);
     });
 
-    it("409 wrong_status: a trip its driver has closed takes no more loads", async () => {
+    it("409 wrong_status: a trip its driver has closed takes no more loads from the owner; the admin corrects it, closed and confirmed", async () => {
       const trip = await started();
       const kept = loadBody(fleet);
       await loaded(fleet.owner, trip.id, kept);
       await closeByDriver(trip.id);
       const before = await everything(fleet.id);
 
-      for (const cookie of [fleet.owner, fleet.admin]) {
-        await refused(await addLoad(cookie, trip.id, loadBody(fleet)), 409, "wrong_status");
-        await refused(await editLoad(cookie, kept.id, editBody(kept, { amountMinor: "1" })), 409, "wrong_status");
-        await refused(await editLoad(cookie, kept.id, editBody(kept, { toCityId: fleet.cities[2] })), 409, "wrong_status");
-        await refused(await cancelLoad(cookie, kept.id), 409, "wrong_status");
-      }
-      await confirm(trip.id);
-      await refused(await addLoad(fleet.admin, trip.id, loadBody(fleet)), 409, "wrong_status");
+      const ownerTries = async () => {
+        await refused(await addLoad(fleet.owner, trip.id, loadBody(fleet)), 409, "wrong_status");
+        await refused(await editLoad(fleet.owner, kept.id, editBody(kept, { amountMinor: "1" })), 409, "wrong_status");
+        await refused(await editLoad(fleet.owner, kept.id, editBody(kept, { toCityId: fleet.cities[2] })), 409, "wrong_status");
+        await refused(await cancelLoad(fleet.owner, kept.id), 409, "wrong_status");
+      };
+      await ownerTries();
+      expect(await everything(fleet.id)).toEqual(before);
 
-      expect(await everything(fleet.id)).toEqual({ ...before, trips: expect.anything() });
+      // After the closing only the admin corrects: a second load, the amount and the route of the first.
+      const added = loadBody(fleet, { amountMinor: "40000" });
+      await loaded(fleet.admin, trip.id, added);
+      expect((await ok<{ load: Load }>(await editLoad(fleet.admin, kept.id, editBody(kept, { amountMinor: "260000", toCityId: fleet.cities[2] })))).load).toMatchObject({ amountMinor: "260000", toCity: { id: fleet.cities[2] } });
+      expect((await detailOf(fleet.owner, trip.id)).totals).toMatchObject({ incomeUsdMinor: "300000", profitUsdMinor: "300000" });
+
+      // And after the confirmation: the figures of the trip come from the journal, so its profit follows.
+      await confirm(trip.id);
+      await ownerTries();
+      await ok(await cancelLoad(fleet.admin, added.id));
+      const late = loadBody(fleet, { amountMinor: "1500" });
+      await loaded(fleet.admin, trip.id, late);
+      expect((await detailOf(fleet.owner, trip.id)).totals).toMatchObject({ incomeUsdMinor: "261500", profitUsdMinor: "261500" });
+      expect((await detailOf(fleet.owner, trip.id)).loads.map((load) => load.id).sort()).toEqual([kept.id, late.id].sort());
     });
 
     it("needs a client and cities of the company that are in use, and a currency it works with", async () => {
@@ -1284,7 +1303,7 @@ describe("trips and loads", () => {
       expect(await everything(fleet.id)).toEqual(before);
     });
 
-    it("409 wrong_status: once the driver has closed the trip, its expenses are not added, corrected or cancelled", async () => {
+    it("409 wrong_status: once the driver has closed the trip, the owner does not add, correct or cancel its expenses; the admin does, closed and confirmed", async () => {
       const [trip, open] = [await started(), await started()];
       const [body, elsewhere] = [expenseBody(fleet, trip.id), expenseBody(fleet, open.id)];
       await spent(await spend(fleet.owner, body));
@@ -1292,19 +1311,36 @@ describe("trips and loads", () => {
       await closeByDriver(trip.id);
       const before = await everything(fleet.id);
 
-      for (const cookie of [fleet.owner, fleet.admin]) {
-        await refused(await spend(cookie, expenseBody(fleet, trip.id)), 409, "wrong_status");
-        await refused(await editExpense(cookie, body.expenseId, expenseEdit(body, { amountMinor: "6000" })), 409, "wrong_status");
+      const ownerTries = async (current: ExpenseBody) => {
+        await refused(await spend(fleet.owner, expenseBody(fleet, trip.id)), 409, "wrong_status");
+        await refused(await editExpense(fleet.owner, body.expenseId, expenseEdit(current, { amountMinor: "6000" })), 409, "wrong_status");
         // Off the closed trip, and onto it: both change its figures.
-        await refused(await editExpense(cookie, body.expenseId, expenseEdit(body, { tripId: open.id })), 409, "wrong_status");
-        await refused(await editExpense(cookie, body.expenseId, expenseEdit(body, { scope: "company", tripId: null, categoryId: fleet.category["Другое"]! })), 409, "wrong_status");
-        await refused(await editExpense(cookie, elsewhere.expenseId, expenseEdit(elsewhere, { tripId: trip.id })), 409, "wrong_status");
-        await refused(await cancelDocument(cookie, body.id), 409, "wrong_status");
-      }
-
+        await refused(await editExpense(fleet.owner, body.expenseId, expenseEdit(current, { tripId: open.id })), 409, "wrong_status");
+        await refused(await editExpense(fleet.owner, body.expenseId, expenseEdit(current, { scope: "company", tripId: null, categoryId: fleet.category["Другое"]! })), 409, "wrong_status");
+        await refused(await editExpense(fleet.owner, elsewhere.expenseId, expenseEdit(elsewhere, { tripId: trip.id })), 409, "wrong_status");
+        await refused(await cancelDocument(fleet.owner, current.id), 409, "wrong_status");
+      };
+      await ownerTries(body);
       expect(await everything(fleet.id)).toEqual(before);
       // The same request again is still answered with what it wrote.
       expect((await spent(await spend(fleet.owner, body), 200)).id).toBe(body.id);
+
+      // The admin: a new expense of the closed trip, and a correction of the one that was there.
+      const added = expenseBody(fleet, trip.id, { amountMinor: "700" });
+      await spent(await spend(fleet.admin, added));
+      const corrected = { ...body, ...expenseEdit(body, { amountMinor: "6000" }) };
+      await ok(await editExpense(fleet.admin, body.expenseId, expenseEdit(corrected, { id: corrected.id })));
+      expect((await detailOf(fleet.owner, trip.id)).totals).toMatchObject({ expensesUsdMinor: "6700", profitUsdMinor: "-6700" });
+
+      // After the confirmation the same: the owner is told where the trip stands, the admin corrects, and the profit follows.
+      await confirm(trip.id);
+      await ownerTries(corrected);
+      await ok(await cancelDocument(fleet.admin, added.id));
+      // Off the confirmed trip and onto an open one: the admin may, both trips take it from him.
+      const moved = { ...corrected, ...expenseEdit(corrected, { tripId: open.id }) };
+      await ok(await editExpense(fleet.admin, body.expenseId, expenseEdit(moved, { id: moved.id })));
+      expect((await detailOf(fleet.owner, trip.id)).totals).toMatchObject({ expensesUsdMinor: "0", profitUsdMinor: "0" });
+      expect((await detailOf(fleet.owner, open.id)).totals).toMatchObject({ expensesUsdMinor: "11000" });
     });
 
     it("is corrected: its amount, its trip, and from a trip to a truck and back", async () => {

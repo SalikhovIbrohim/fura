@@ -368,16 +368,21 @@ describe("the database of trips and loads", () => {
       await pool.query("UPDATE trips SET status = 'confirmed', confirmed_at = now() WHERE id = $1", [id]);
       return id;
     };
-    const document = async (companyId = first, kind = "salary_accrual"): Promise<string> => {
+    /** What a document about a trip carries: the trip and its truck. */
+    const about = async (tripId: number): Promise<Record<string, unknown>> => ({ trip_id: tripId, truck_id: (await one<{ truck_id: string }>("SELECT truck_id FROM trips WHERE id = $1", [tripId])).truck_id });
+    /** A document the journal accepts, of a kind, about a trip when one is named. */
+    const document = async (companyId = first, kind = "salary_accrual", tripId?: number): Promise<string> => {
       const id = uuid();
-      expect(await attempt(pool, (connection) => insertPair(connection, companyId, id, kind))).toEqual(ACCEPTED);
+      const extra = tripId === undefined ? {} : await about(tripId);
+      expect(await attempt(pool, (connection) => insertPair(connection, companyId, id, kind, "2026-11-20", extra))).toEqual(ACCEPTED);
       return id;
     };
     const point = (id: number, documentId: string | null, kind: string | null) => update(id, "salary_document_id = $2, salary_kind = $3", [documentId, kind]);
+    const pointerOf = async (id: number) => (await one<{ salary_document_id: string | null }>("SELECT salary_document_id FROM trips WHERE id = $1", [id])).salary_document_id;
 
     it("is a document of that kind and of the company, pointed at by one trip, and only once the trip is confirmed", async () => {
       const id = await confirmed();
-      const salary = await document();
+      const salary = await document(first, "salary_accrual", id);
 
       expect(await point(id, salary, null)).toEqual({ code: CHECK, constraint: "trips_salary_document_check" });
       expect(await point(id, null, "salary_accrual")).toEqual({ code: CHECK, constraint: "trips_salary_document_check" });
@@ -390,9 +395,10 @@ describe("the database of trips and loads", () => {
       expect(await point(await confirmed(), salary, "salary_accrual")).toEqual({ code: UNIQUE, constraint: "trips_salary_document_key" });
       // A trip that is not confirmed has no accrual of its salary.
       const [truckId, driverId] = await crew();
-      expect(await point(await insertTripInTransit(pool, first, truckId, driverId), await document(), "salary_accrual")).toEqual({ code: CHECK, constraint: "trips_salary_confirmed_check" });
+      const onTheRoad = await insertTripInTransit(pool, first, truckId, driverId);
+      expect(await point(onTheRoad, await document(first, "salary_accrual", onTheRoad), "salary_accrual")).toEqual({ code: CHECK, constraint: "trips_salary_confirmed_check" });
       // A salary of zero: confirmed, and the pointer stays empty.
-      expect(await point(id, null, null)).toEqual(ACCEPTED);
+      expect(await pointerOf(await confirmed())).toBeNull();
     });
 
     it("may be written after the trip points at it, in the same transaction: the pointer is checked at commit", async () => {
@@ -401,10 +407,93 @@ describe("the database of trips and loads", () => {
 
       const answer = await attempt(pool, async (connection) => {
         await connection.query("UPDATE trips SET salary_document_id = $2, salary_kind = 'salary_accrual' WHERE id = $1", [id, salary]);
-        await insertPair(connection, first, salary, "salary_accrual");
+        await insertPair(connection, first, salary, "salary_accrual", "2026-11-20", await about(id));
       });
 
       expect(answer).toEqual(ACCEPTED);
+      expect(await pointerOf(id)).toBe(salary);
+    });
+
+    it("is the accrual of that very trip: one about another trip, or about no trip at all, is refused at commit", async () => {
+      const id = await confirmed();
+      const other = await confirmed();
+      const theirs = await document(first, "salary_accrual", other);
+      const nobodys = await document();
+
+      expect(await point(id, theirs, "salary_accrual")).toEqual({ code: CHECK, constraint: "trips_salary_trip" });
+      expect(await point(id, nobodys, "salary_accrual")).toEqual({ code: CHECK, constraint: "trips_salary_trip" });
+      // In whatever order the two are written inside one transaction.
+      const late = uuid();
+      const third = await confirmed();
+      expect(
+        await attempt(pool, async (connection) => {
+          await connection.query("UPDATE trips SET salary_document_id = $2, salary_kind = 'salary_accrual' WHERE id = $1", [id, late]);
+          await insertPair(connection, first, late, "salary_accrual", "2026-11-20", await about(third));
+        }),
+      ).toEqual({ code: CHECK, constraint: "trips_salary_trip" });
+      expect(await pointerOf(id)).toBeNull();
+      // Its own is taken, and the other trip takes the one that is about it.
+      expect(await point(id, await document(first, "salary_accrual", id), "salary_accrual")).toEqual(ACCEPTED);
+      expect(await point(other, theirs, "salary_accrual")).toEqual(ACCEPTED);
+    });
+
+    it("stands: a trip does not take a reversed accrual, and an accrual a trip points at is not reversed under it", async () => {
+      const id = await confirmed();
+      const reversedAlready = await document(first, "salary_accrual", id);
+      expect(await attempt(pool, async (connection) => insertReversal(connection, first, reversedAlready, uuid(), "2026-11-20", await about(id)))).toEqual(ACCEPTED);
+      expect(await point(id, reversedAlready, "salary_accrual")).toEqual({ code: CHECK, constraint: "trips_salary_hidden" });
+
+      const salary = await document(first, "salary_accrual", id);
+      expect(await point(id, salary, "salary_accrual")).toEqual(ACCEPTED);
+      // The reversal alone, the trip left pointing at what it hides: refused at commit, and nothing of it stays.
+      expect(await attempt(pool, async (connection) => insertReversal(connection, first, salary, uuid(), "2026-11-20", await about(id)))).toEqual({ code: CHECK, constraint: "trips_salary_hidden" });
+      expect(await one<{ hidden: boolean }>("SELECT hidden_at IS NOT NULL AS hidden FROM documents WHERE id = $1", [salary])).toEqual({ hidden: false });
+      expect(await pointerOf(id)).toBe(salary);
+    });
+
+    it("is let go of only when it is reversed: the pointer is not emptied, or moved, over an accrual that stands", async () => {
+      const id = await confirmed();
+      const salary = await document(first, "salary_accrual", id);
+      expect(await point(id, salary, "salary_accrual")).toEqual(ACCEPTED);
+
+      expect(await point(id, null, null)).toEqual({ code: CHECK, constraint: "trips_salary_left" });
+      expect(await pointerOf(id)).toBe(salary);
+      // A salary corrected to nothing: the reversal and the empty pointer in one transaction.
+      expect(
+        await attempt(pool, async (connection) => {
+          await insertReversal(connection, first, salary, uuid(), "2026-11-20", await about(id));
+          await connection.query("UPDATE trips SET salary_document_id = NULL, salary_kind = NULL WHERE id = $1", [id]);
+        }),
+      ).toEqual(ACCEPTED);
+      expect(await pointerOf(id)).toBeNull();
+
+      // A salary corrected to another amount: the old accrual reversed, the new one written, the pointer moved.
+      const old = await document(first, "salary_accrual", id);
+      expect(await point(id, old, "salary_accrual")).toEqual(ACCEPTED);
+      const next = uuid();
+      expect(
+        await attempt(pool, async (connection) => {
+          await insertReversal(connection, first, old, uuid(), "2026-11-20", await about(id));
+          await insertPair(connection, first, next, "salary_accrual", "2026-11-20", await about(id));
+          await connection.query("UPDATE trips SET salary_document_id = $2 WHERE id = $1", [id, next]);
+        }),
+      ).toEqual(ACCEPTED);
+      expect(await pointerOf(id)).toBe(next);
+      // Moved without the reversal: the old one would stay accrued beside the new one. (The journal refuses the second
+      // accrual that stands on its own; with the first one reversed in another transaction the pointer still may not skip.)
+      const skipped = uuid();
+      expect(
+        await attempt(pool, async (connection) => {
+          await insertPair(connection, first, skipped, "owner_contribution");
+          await connection.query("UPDATE trips SET salary_document_id = NULL, salary_kind = NULL WHERE id = $1", [id]);
+        }),
+      ).toEqual({ code: CHECK, constraint: "trips_salary_left" });
+      expect(await pointerOf(id)).toBe(next);
+    });
+
+    it("has an index for the trips of a driver", async () => {
+      const index = await one<{ indexdef: string }>("SELECT indexdef FROM pg_indexes WHERE indexname = 'trips_driver_idx'");
+      expect(index.indexdef).toMatch(/ON public\.trips USING btree \(company_id, driver_id\)/);
     });
   });
 

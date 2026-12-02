@@ -974,8 +974,11 @@ describe("driver expenses", () => {
       await kit.ok(await cancelDocument(company.admin, third.documentId));
       expect(await kit.tripTotals(company, closing.id)).toMatchObject({ expensesUsdMinor: "1300" });
       expect(await kit.totals(company.id, "driver_wallet", closer.id)).toEqual({ USD: ["-1300", "-1300"] });
-      // An expense of the cash desk on a confirmed trip keeps its own rule: the trip must be open, for the admin too.
-      await kit.refused(await postJson(app, "/api/cash/expenses", { ...deskBody(closing.id, tolls), expenseId: uuid() }, company.admin), 409, "wrong_status");
+      // An expense of the cash desk on a confirmed trip: the owner is told where the trip stands, the admin records it.
+      await kit.refused(await postJson(app, "/api/cash/expenses", { ...deskBody(closing.id, tolls), expenseId: uuid() }, company.owner), 409, "wrong_status");
+      const late = { ...deskBody(closing.id, tolls), expenseId: uuid() };
+      await kit.ok(await postJson(app, "/api/cash/expenses", late, company.admin), 201);
+      await kit.ok(await cancelDocument(company.admin, late.id));
       // The office and a driver are not let into the routes of the cash desk at all.
       await kit.refused(await correct(company.office, first.id, deskBody(closing.id, food)), 403, "forbidden");
       await kit.refused(await cancelDocument(closer.cookie, byAdmin.id), 403, "forbidden");

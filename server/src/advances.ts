@@ -5,7 +5,7 @@ import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { correctionDays, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { ID, ID_PARAMS, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
-import { findTrip, requireOpenTrip } from "./trips.js";
+import { findTrip, requireOpenTrip, requireWritableTrip } from "./trips.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, emptyWallet, movementOf, walletMovements, walletsOf, type Wallet } from "./wallet.js";
 
 /**
@@ -26,6 +26,12 @@ import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, emptyWallet, movementOf, 
  * the confirmation back (its document is reversed, the advance waits for the driver again), and then it can be. No
  * balance stops any of this: a wallet may go below zero.
  *
+ * An advance tied to a trip is one of the entries of that trip (docs/spec.md, section 10): once the driver has closed
+ * the trip, correcting and cancelling it is the admin's alone, and the owner gets 409 `wrong_status`, as he does for a
+ * load or an expense of that trip (trips.ts, `requireWritableTrip`). A new advance names an open trip only, whoever
+ * issues it: money for a trip that is over is money for no trip. The driver's own confirmation is held by none of
+ * this: what he was handed he says so, whatever has become of the trip.
+ *
  * A return has no form of its own. It is a document whose wallet line names the driver; it is cancelled from the list
  * of the cash desk like any operation there, and a wrong one is cancelled and recorded anew.
  *
@@ -37,8 +43,9 @@ import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, emptyWallet, movementOf, 
  *
  *   confirmAdvance(client, acting, driverId, advanceId, documentId, issueDocumentId) -> whether this call wrote the confirmation
  *     The driver's confirmation (driver.ts calls it with the driver of the session, and with the issue the driver was shown).
- *   cancelAdvance(client, acting, advanceId, documentId?): cancels an advance that is not confirmed. The cash desk
- *     cancels the issue of an advance through it, and names the document its list showed.
+ *   cancelAdvance(client, acting, role, advanceId, documentId?): cancels an advance that is not confirmed, as the
+ *     member with that role. The cash desk cancels the issue of an advance through it, and names the document its
+ *     list showed.
  *   pendingAdvances(db, companyId, driverId): what waits for a driver's confirmation, oldest first.
  *   ADVANCE_CONSTRAINTS: what the database refuses about an advance on its own, as answers.
  */
@@ -227,13 +234,16 @@ async function lockAdvance(client: pg.PoolClient, companyId: string, id: string,
  * See the top of this file. `not_found` for an advance that is not the company's, `already_hidden` for a cancelled one
  * and for one that no longer points at `documentId` (a correction got in first while this request waited: the
  * document the caller named is hidden already, and the one that replaced it was not what the person asked to cancel),
- * `confirmed` for one whose money is in the wallet.
+ * `confirmed` for one whose money is in the wallet, `wrong_status` for one of a trip that is closed when `role` is not
+ * the admin's.
  */
-export async function cancelAdvance(client: pg.PoolClient, acting: Acting, advanceId: string, documentId?: string): Promise<void> {
+export async function cancelAdvance(client: pg.PoolClient, acting: Acting, role: Role, advanceId: string, documentId?: string): Promise<void> {
   const stored = await lockAdvance(client, String(acting.companyId), advanceId);
   if (!stored) throw notFound();
   if (stored.hidden_at !== null || (documentId !== undefined && stored.issue_document_id !== documentId)) throw conflict("already_hidden");
   if (stored.confirm_document_id !== null) throw conflict("confirmed");
+  // An advance of a trip its driver has closed is the admin's to cancel.
+  if (stored.trip_id !== null) await requireWritableTrip(client, String(acting.companyId), stored.trip_id, role);
   await reverseDocument(client, { ...acting, documentId: stored.issue_document_id });
 }
 
@@ -470,6 +480,8 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
       if (stored.hidden_at !== null) throw conflict("already_hidden");
       // The money is in the wallet: the admin takes the confirmation back first.
       if (stored.confirm_document_id !== null) throw conflict("confirmed");
+      // An advance of a trip its driver has closed is the admin's to correct (held FOR SHARE, like the trip it goes to).
+      if (stored.trip_id !== null) await requireWritableTrip(client, companyId, stored.trip_id, request.auth!.role);
 
       const sameDriver = String(body.driverId) === stored.driver_id;
       const sameTrip = sameDriver && (tripId === null ? null : String(tripId)) === stored.trip_id;
@@ -517,7 +529,7 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
     const companyId = request.auth!.company.id;
     const { id } = request.params;
     const advance = await act(request, reply, async (client) => {
-      await cancelAdvance(client, acting(request), id);
+      await cancelAdvance(client, acting(request), request.auth!.role, id);
       return shown(client, companyId, id);
     });
     if (reply.sent) return reply;

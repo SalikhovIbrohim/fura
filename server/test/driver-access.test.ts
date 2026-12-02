@@ -40,6 +40,9 @@ describe("what a driver is let into", () => {
     "GET /api/me/exchanges",
     "GET /api/me/expense-options",
     "GET /api/me/expenses",
+    "GET /api/me/salary",
+    "GET /api/me/trips",
+    "GET /api/me/trips/:id",
     "GET /api/me/wallet",
     "PATCH /api/me",
     "PATCH /api/me/trip",
@@ -52,6 +55,7 @@ describe("what a driver is let into", () => {
     "POST /api/me/exchanges/:id/cancel",
     "POST /api/me/expenses",
     "POST /api/me/expenses/:id/cancel",
+    "POST /api/me/trip/close",
     "PUT /api/me/exchanges/:id",
     "PUT /api/me/expenses/:id",
   ];
@@ -93,6 +97,15 @@ describe("what a driver is let into", () => {
         "POST /api/exchanges/:id/cancel",
         "PUT /api/cash/expenses/:expenseId",
         "POST /api/cash/documents/:id/cancel",
+        // The end of a trip as the owner and the admin see it, and the salaries: the driver has his own under /api/me.
+        "POST /api/trips/:id/close",
+        "POST /api/trips/:id/confirm",
+        "PUT /api/trips/:id/salary",
+        "GET /api/drivers/salaries",
+        "GET /api/drivers/:id/salary",
+        "POST /api/drivers/:id/salary/payouts",
+        "POST /api/drivers/:id/salary/offsets",
+        "POST /api/drivers/:id/salary/offsets/:documentId/cancel",
       ]) {
         expect(routes.map(nameOf), closed).toContain(closed);
       }

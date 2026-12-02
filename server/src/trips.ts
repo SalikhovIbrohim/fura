@@ -8,6 +8,7 @@ import { toExpense, tripExpenses, type Expense } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { documentVersions, lockPeriod, postDocument, replaceDocument, reverseDocument, tripTotals, type Acting, type LineInput, type TripTotals } from "./journal.js";
 import { ID, ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
+import { walletOf, type Wallet } from "./wallet.js";
 
 /**
  * Trips and loads. A trip is a round: a truck leaves the base with a driver and comes back; inside it there are loads
@@ -21,17 +22,28 @@ import { ID, ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound }
  * allocated to it for the next unpaid one. Every route that may do so locks the client of the load first (the order
  * of the locks: the client, the load, the trip).
  *
- * The owner and the admin read and write; a driver and the office get 403 (the driver's own screens come with later
- * tickets). Closing a trip and its salary are ticket 11: here a trip goes from "created" to "in_transit" and no
- * further, and everything that changes the money of a trip (a load, an expense) is taken only while the trip is in
- * one of those two states.
+ * The owner and the admin read and write; a driver and the office get 403 (the driver has his own routes, in
+ * driver.ts). Here a trip goes from "created" to "in_transit"; its closing, its confirmation and the salary are in
+ * closing.ts.
+ *
+ * WHO WRITES WHAT A TRIP HOLDS, AND UNTIL WHEN (docs/spec.md, sections 6 and 10)
+ *
+ *   While the trip is "created" or "in_transit": the owner and the admin add, correct and cancel its loads and its
+ *   expenses of the cash desk. Once its driver has closed it ("closed_by_driver"), and after it is confirmed: the
+ *   admin alone. The owner gets 409 `wrong_status`: nothing is wrong with who he is, the trip has moved on. The
+ *   figures of a trip always come from the journal, so a correction after the confirmation changes its profit, and
+ *   that is meant. (What a driver paid from his wallet and what he exchanged follow their own rule, in expenses.ts
+ *   and exchanges.ts: the driver while the trip is on the road, the admin always, the owner never.)
  *
  * WHAT THE OTHER FORMS USE
  *
- *   requireOpenTrip(client, companyId, tripId) -> { id, truckId, driverId, status }
- *     The trip a form may post against, with its row locked FOR SHARE until the transaction ends (a change of the
- *     status takes the row FOR UPDATE, so the status read here is the status at commit). 404 `not_found` when the
- *     company has no such trip, 409 `wrong_status` when it is not "created" or "in_transit".
+ *   requireWritableTrip(client, companyId, tripId, role) -> { id, truckId, driverId, status }
+ *     The trip a form of that member may post against, by the rule above, with its row locked FOR SHARE until the
+ *     transaction ends (a change of the status takes the row FOR UPDATE, so the status read here is the status at
+ *     commit). 404 `not_found` when the company has no such trip, 409 `wrong_status` when the trip is closed and the
+ *     member is not the admin.
+ *   requireOpenTrip(client, companyId, tripId): the same for whoever asks: the trip must be "created" or
+ *     "in_transit" (a new advance names such a trip only).
  *   findTrip(client, companyId, tripId): the same row without the lock and without the rule, or null.
  *   requireLiveLoad(client, companyId, tripId, loadId): a load of that trip whose accrual stands, locked FOR SHARE (a
  *     cancellation takes it FOR UPDATE). 404 `not_found` when it is not a load of that trip, 409 `load_cancelled`.
@@ -51,14 +63,15 @@ export const TRIPS_PAGE_MAX = 200;
 export const TRIP_NUMBER_MAX = 999_999;
 
 /** US cents as a decimal string, zero allowed: the salary of a trip. Not above `MAX_MINOR` (checked in the code). */
-const SALARY = { type: "string", pattern: "^(0|[1-9][0-9]{0,10})$" } as const;
-const ODOMETER = { type: "integer", minimum: 0, maximum: 9_999_999 } as const;
+export const SALARY = { type: "string", pattern: "^(0|[1-9][0-9]{0,10})$" } as const;
+export const ODOMETER = { type: "integer", minimum: 0, maximum: 9_999_999 } as const;
 const NUMBER = { type: "integer", minimum: 1, maximum: TRIP_NUMBER_MAX } as const;
 const NULLABLE_ODOMETER = { anyOf: [ODOMETER, { type: "null" }] } as const;
 
 const TRIP_PROPERTIES = { truckId: ID, driverId: ID, number: NUMBER, salaryMinor: SALARY, odometerStartKm: NULLABLE_ODOMETER } as const;
 const TRIP_CREATE_BODY = { type: "object", required: ["truckId", "driverId"], additionalProperties: false, properties: TRIP_PROPERTIES } as const;
-const TRIP_PATCH_BODY = { type: "object", minProperties: 1, additionalProperties: false, properties: TRIP_PROPERTIES } as const;
+// The odometer at the end is entered when the trip is closed; a correction of it is the admin's, while the trip waits to be confirmed.
+const TRIP_PATCH_BODY = { type: "object", minProperties: 1, additionalProperties: false, properties: { ...TRIP_PROPERTIES, odometerEndKm: ODOMETER } } as const;
 const START_BODY = { type: "object", additionalProperties: false, properties: { startedOn: DAY, odometerStartKm: ODOMETER } } as const;
 
 const STATUS_LIST = `(${TRIP_STATUSES.join("|")})`;
@@ -80,7 +93,7 @@ const LOAD_CREATE_BODY = { type: "object", required: ["id", ...LOAD_REQUIRED], a
 const LOAD_EDIT_BODY = { type: "object", required: LOAD_REQUIRED, additionalProperties: false, properties: LOAD_PROPERTIES } as const;
 const LOAD_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
 
-type TripBody = { truckId?: number; driverId?: number; number?: number; salaryMinor?: string; odometerStartKm?: number | null };
+type TripBody = { truckId?: number; driverId?: number; number?: number; salaryMinor?: string; odometerStartKm?: number | null; odometerEndKm?: number };
 type StartBody = { startedOn?: string; odometerStartKm?: number };
 type TripsQuery = { status?: string; limit?: string; before?: string };
 type LoadBody = { documentId: string; clientId: number; fromCityId: number; toCityId: number; loadDate: string; currency: string; amountMinor: string };
@@ -145,6 +158,28 @@ export function paymentStatusOf(amountMinor: bigint, paidMinor: bigint): Payment
 /** An expense of a trip that stands: the form (`id`) and its current document, from the cash desk or from a driver's wallet (expense-view.ts). */
 export type TripExpense = Expense;
 
+/** An advance tied to a trip that its driver has not confirmed: money that left the cash desk and is not in his wallet yet. */
+export type TripAdvance = { id: string; documentId: string; docDate: string; currency: string; amountMinor: string; usdMinor: string; issuedBy: string | null };
+
+/**
+ * What the owner looks at before he confirms a trip, and what the page says of its closing afterwards. `closedBy` and
+ * `confirmedBy` are names (null: nobody yet, or the system). `waitingProof` are the expenses of the trip that stand
+ * and still wait for their proof, `pendingAdvances` the advances tied to it that the driver has not confirmed;
+ * neither stops the confirmation, both are shown. `wallet` is the wallet of the driver of the trip as it is now, by
+ * currency, with what it is worth at today's reference rates: the confirmation revalues it to that. `salaryMinor` is
+ * what the confirmation will accrue, in US cents (the owner may change it as he confirms), and after it what the trip
+ * accrued; `salaryDocumentId` is that accrual, null before the confirmation and for a salary of nothing.
+ */
+export type TripClosing = {
+  closedBy: string | null;
+  confirmedBy: string | null;
+  waitingProof: { count: number; expenses: Expense[] };
+  pendingAdvances: TripAdvance[];
+  wallet: Wallet;
+  salaryMinor: string;
+  salaryDocumentId: string | null;
+};
+
 type Queryable = pg.Pool | pg.PoolClient;
 
 type TripRow = {
@@ -208,7 +243,7 @@ async function toTrips(db: Queryable, companyId: string, rows: readonly TripRow[
 }
 
 /** A trip of the company; null when it has none by this id (another company's is none). */
-async function tripOf(db: Queryable, companyId: string, id: string | number): Promise<Trip | null> {
+export async function tripOf(db: Queryable, companyId: string, id: string | number): Promise<Trip | null> {
   const found = await db.query<TripRow>(`${TRIPS_SQL} AND t.id = $2`, [companyId, id]);
   return found.rows[0] ? (await toTrips(db, companyId, found.rows))[0]! : null;
 }
@@ -298,6 +333,18 @@ export async function requireOpenTrip(client: pg.PoolClient, companyId: string, 
   // A trip of another company is, from here, no trip at all.
   if (!trip) throw notFound();
   if (!isOpenTrip(trip.status)) throw conflict("wrong_status");
+  return trip;
+}
+
+/** Whether a member with this role adds to, corrects and cancels what a trip in this state holds: see the top of this file. */
+export const mayWriteTrip = (status: TripStatus, role: Role): boolean => isOpenTrip(status) || role === "admin";
+
+/** See the top of this file. */
+export async function requireWritableTrip(client: pg.PoolClient, companyId: string, tripId: number | string, role: Role): Promise<TripRef> {
+  const trip = await findTrip(client, companyId, tripId, "FOR SHARE");
+  if (!trip) throw notFound();
+  // After its driver has closed the trip only the admin corrects it. The owner is told where the trip stands.
+  if (!mayWriteTrip(trip.status, role)) throw conflict("wrong_status");
   return trip;
 }
 
@@ -449,21 +496,67 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
     const expenses = await tripExpenses(pool, companyId, request.params.id);
     const exchanges = await tripExchanges(pool, companyId, request.params.id);
     const settings = await pool.query<{ closed_through: string | null }>("SELECT to_char(closed_through, 'YYYY-MM-DD') AS closed_through FROM company_settings WHERE company_id = $1", [companyId]);
+    const today = businessDay(now(), timeZone);
+    const shown = expenses.map(toExpense);
     return {
       trip,
       loads: loads.rows.map(toLoad),
       // From the cash desk and from the driver's wallet: who paid, the fuel fields and the proof are on each.
-      expenses: expenses.map(toExpense),
+      expenses: shown,
       // What the driver exchanged on this trip, with the rate he got beside the reference one.
       exchanges: exchanges.map(toExchange),
       totals: trip.totals,
+      // What the owner looks at before he confirms the trip.
+      closing: await closingOf(companyId, trip, shown, today),
       // What the forms of the page need: the last day a document may carry, and the day through which the periods are closed.
-      today: businessDay(now(), timeZone),
+      today,
       closedThrough: settings.rows[0]?.closed_through ?? null,
     };
   });
 
+  /** See `TripClosing`. The advances are read here and not through advances.ts, which itself reads trips through this file. */
+  const closingOf = async (companyId: string, trip: Trip, expenses: Expense[], today: string): Promise<TripClosing> => {
+    const row = await pool.query<{ closed_by_name: string | null; confirmed_by_name: string | null; salary_document_id: string | null }>(
+      `SELECT closer.name AS closed_by_name, confirmer.name AS confirmed_by_name, t.salary_document_id
+         FROM trips t
+         LEFT JOIN memberships closer ON closer.company_id = t.company_id AND closer.user_id = t.closed_by
+         LEFT JOIN memberships confirmer ON confirmer.company_id = t.company_id AND confirmer.user_id = t.confirmed_by
+        WHERE t.company_id = $1 AND t.id = $2`,
+      [companyId, trip.id],
+    );
+    const pending = await pool.query<{ id: string; issue_document_id: string; doc_date: string; currency_code: string; amount_minor: string; usd_minor: string; issued_by: string | null }>(
+      `SELECT a.id, a.issue_document_id, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date, a.currency_code, a.amount_minor::text AS amount_minor,
+              (SELECT COALESCE(sum(e.usd_minor), 0)::text FROM entry_lines e WHERE e.document_id = a.issue_document_id AND e.account = 'advance_pending') AS usd_minor,
+              author.name AS issued_by
+         FROM advances a
+         JOIN documents d ON d.company_id = a.company_id AND d.id = a.issue_document_id
+         LEFT JOIN memberships author ON author.company_id = a.company_id AND author.user_id = a.created_by
+        WHERE a.company_id = $1 AND a.trip_id = $2 AND d.hidden_at IS NULL AND a.confirm_document_id IS NULL
+        ORDER BY d.doc_date, d.seq`,
+      [companyId, trip.id],
+    );
+    const waiting = expenses.filter((expense) => expense.proofStatus === "waiting");
+    return {
+      closedBy: row.rows[0]?.closed_by_name ?? null,
+      confirmedBy: row.rows[0]?.confirmed_by_name ?? null,
+      waitingProof: { count: waiting.length, expenses: waiting },
+      pendingAdvances: pending.rows.map((advance) => ({
+        id: advance.id,
+        documentId: advance.issue_document_id,
+        docDate: advance.doc_date,
+        currency: advance.currency_code,
+        amountMinor: advance.amount_minor,
+        usdMinor: advance.usd_minor,
+        issuedBy: advance.issued_by,
+      })),
+      wallet: await walletOf(pool, companyId, today, trip.driver.id),
+      salaryMinor: trip.salaryMinor,
+      salaryDocumentId: row.rows[0]?.salary_document_id ?? null,
+    };
+  };
+
   // The truck and the driver only while the trip is "created" and nothing names it; the rest until it is confirmed.
+  // (The salary of a confirmed trip is corrected by its own route, in closing.ts: it is accrued in the journal by then.)
   app.patch<{ Params: { id: string }; Body: TripBody }>("/api/trips/:id", { ...dispatchers, schema: { params: ID_PARAMS, body: TRIP_PATCH_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;
     const body = request.body;
@@ -485,6 +578,12 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
       }
       if (body.salaryMinor !== undefined) columns.salary_minor = salaryOf(body.salaryMinor);
       if (body.odometerStartKm !== undefined) columns.odometer_start_km = body.odometerStartKm;
+      if (body.odometerEndKm !== undefined) {
+        // The reading the trip was closed with, corrected: there is one only once the trip is closed, and after
+        // that only the admin corrects (the same rule as for what the trip holds).
+        if (current.status !== "closed_by_driver" || request.auth!.role !== "admin") throw conflict("wrong_status");
+        columns.odometer_end_km = body.odometerEndKm;
+      }
       // The crew that is there already is no change, whatever the state of the trip.
       const truck = body.truckId !== undefined && String(body.truckId) !== current.truckId;
       const driver = body.driverId !== undefined && String(body.driverId) !== current.driverId;
@@ -584,7 +683,7 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
         trip = await findTrip(client, companyId, tripId);
         if (!trip) throw notFound();
       } else {
-        trip = await requireOpenTrip(client, companyId, tripId);
+        trip = await requireWritableTrip(client, companyId, tripId, request.auth!.role);
         await requireCurrency(client, companyId, body.currency);
         await requireActive(client, "clients", companyId, body.clientId);
         await requireActive(client, "cities", companyId, body.fromCityId);
@@ -664,7 +763,7 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
     const load = await act(request, reply, async (client) => {
       if (!isDay(body.loadDate) || body.fromCityId === body.toCityId) throw badRequest();
       const stored = await lockLoad(client, companyId, id);
-      const trip = await requireOpenTrip(client, companyId, stored.trip_id);
+      const trip = await requireWritableTrip(client, companyId, stored.trip_id, request.auth!.role);
       // The lines of the journal name the load together with its client, and they never change: another client is
       // another load (cancel this one and add it anew).
       if (String(body.clientId) !== stored.client_id) throw conflict("client_fixed");
@@ -742,7 +841,7 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
     const { id } = request.params;
     const load = await act(request, reply, async (client) => {
       const stored = await lockLoad(client, companyId, id);
-      await requireOpenTrip(client, companyId, stored.trip_id);
+      await requireWritableTrip(client, companyId, stored.trip_id, request.auth!.role);
       if (stored.hidden_at !== null) throw conflict("already_hidden");
       // An expense that stands names this load (a dispatcher's commission): it is cancelled or moved first, or it
       // would be left on a load that is not there.

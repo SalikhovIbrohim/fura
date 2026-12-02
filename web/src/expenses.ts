@@ -167,8 +167,12 @@ export function exchangeHint(given: Side, got: Side, unitsPerUsd: (currency: str
  */
 export const mayChangeDriverEntry = (role: Role): boolean => role === "admin";
 
-/** The line under the expenses of a trip: where an expense a driver paid is corrected, for the one who reads the page. */
-export const tripExpensesHint = (role: Role): TextKey => (mayChangeDriverEntry(role) ? "trips.expenses.hint" : "trips.expenses.hint.owner");
+/**
+ * The line under the expenses of a trip: who corrects them, for the one who reads the page. The admin corrects every
+ * one of them from the page; the owner those of the cash desk, while the trip is open (`open`; true unless said), and
+ * nothing once its driver has closed it.
+ */
+export const tripExpensesHint = (role: Role, open = true): TextKey => (mayChangeDriverEntry(role) ? "trips.expenses.hint" : open ? "trips.expenses.hint.owner" : "trips.expenses.hint.closed");
 
 /** What an exchange lost against the reference rate, in a word: a loss (above zero), a gain (below), or nothing. */
 export function fxTone(fxUsdMinor: string): "loss" | "gain" | "none" {

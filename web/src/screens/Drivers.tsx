@@ -1,24 +1,34 @@
 import { useCallback, useState, type FormEvent, type ReactNode } from "react";
 import {
   cancelAdvance,
+  cancelCashDocument,
+  cancelSalaryOffset,
   changeAdvance,
   errorTextKey,
   fetchConfirmedAdvances,
   fetchCurrencies,
+  fetchDriverSalaries,
+  fetchDriverSalary,
   fetchDriverWallet,
   fetchDriverWallets,
   fetchTrips,
   issueAdvance,
+  offsetSalary,
+  paySalary,
   recordWalletReturn,
   unconfirmAdvance,
   type Advance,
   type AdvanceInput,
   type Currency,
+  type DriverSalaryPage,
+  type Salary,
+  type SalaryEntry,
   type Trip,
   type Wallet,
   type WalletDriver,
 } from "@/api";
 import { amountToInput, dayAfter, dayProblem, formatAmount, newId, parseAmount } from "@/cash";
+import { magnitude, salaryLabel, salaryState } from "@/closing";
 import { Icon } from "@/components/icons";
 import { alertVariants } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -37,7 +47,7 @@ import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { useTelegramBackButton } from "@/telegram";
 import { OPEN_TRIP_STATUSES } from "@/trips";
-import { advanceChanged, defaultTripId, isEmptyWallet, money, returnCurrency, tripChoices } from "@/wallet";
+import { advanceChanged, defaultTripId, isEmptyWallet, money, returnCurrency, signedMoney, tripChoices } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 import { DriverSpending } from "./Spending";
@@ -46,8 +56,10 @@ import { MovementRow } from "./Wallet";
 /**
  * The money on the drivers' hands, for the owner and the admin: the list of the drivers with what each holds and
  * what waits for his confirmation, and the page of the driver that is open. An advance is issued here, corrected and
- * cancelled while the driver has not confirmed it, and money a driver hands back is recorded. Nothing is typed as
- * free text: a driver, a trip, a date, a currency and an amount.
+ * cancelled while the driver has not confirmed it, and money a driver hands back is recorded. The salary is here
+ * too: what was accrued to the driver for his confirmed trips, what was paid, what is left, the payout from the cash
+ * desk and the offset with what he holds. Nothing is typed as free text: a driver, a trip, a date, a currency and an
+ * amount.
  */
 export function Drivers() {
   const [openId, setOpenId] = useState<number | null>(null);
@@ -70,6 +82,10 @@ function DriverList({ onOpen }: { onOpen: (driverId: number) => void }) {
   const t = useT();
   const list = useFresh(fetchDriverWallets);
   const page = isLoaded(list.value) ? list.value : null;
+  // The salaries beside the wallets: what is left to pay to each. The list is worth reading without them, too.
+  const [salaries] = useLoaded(fetchDriverSalaries);
+  const paid = salaries !== null && typeof salaries === "object" ? salaries : null;
+  const salaryOf = (driverId: number): Salary | undefined => paid?.drivers.find((item) => item.driver.id === driverId)?.salary;
 
   return (
     <section className="grid w-full grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("cash.tab.drivers")}>
@@ -88,6 +104,14 @@ function DriverList({ onOpen }: { onOpen: (driverId: number) => void }) {
               <dd className="text-right whitespace-nowrap tabular-nums" data-total="pending">
                 {dollars(t, page.totals.pendingUsdMinor)}
               </dd>
+              {paid !== null && (
+                <>
+                  <dt className="text-muted-foreground">{t("drivers.totals.payable")}</dt>
+                  <dd className="text-right whitespace-nowrap tabular-nums" data-total="payable">
+                    {dollars(t, paid.totals.payableUsdMinor)}
+                  </dd>
+                </>
+              )}
             </dl>
             <p className="text-[13px] text-muted-foreground">{t("drivers.totals.hint")}</p>
           </div>
@@ -105,6 +129,7 @@ function DriverList({ onOpen }: { onOpen: (driverId: number) => void }) {
                     </span>
                     <span className="text-[13px] text-muted-foreground [overflow-wrap:anywhere]">{driver.trip === null ? t("drivers.noTrip") : t("drivers.trip", { number: driver.trip.number })}</span>
                     {!isZero(wallet.pendingUsdMinor) && <span className="text-[13px] text-muted-foreground tabular-nums [overflow-wrap:anywhere]">{t("drivers.pending", { amount: dollars(t, wallet.pendingUsdMinor) })}</span>}
+                    <SalaryLine salary={salaryOf(driver.id)} />
                     <DriverBadges driver={driver} wallet={wallet} />
                   </button>
                 </li>
@@ -114,6 +139,18 @@ function DriverList({ onOpen }: { onOpen: (driverId: number) => void }) {
         </>
       )}
     </section>
+  );
+}
+
+/** A line of the list about the salary of a driver, when something is left of it either way: owed to him, or owed by him. */
+function SalaryLine({ salary }: { salary: Salary | undefined }) {
+  const t = useT();
+  if (salary === undefined || salaryState(salary) === "settled") return null;
+  const debt = salaryState(salary) === "debt";
+  return (
+    <span className={cn("text-[13px] tabular-nums [overflow-wrap:anywhere]", debt ? "text-destructive" : "text-muted-foreground")} data-salary={salary.payableUsdMinor}>
+      {t(debt ? "salary.list.debt" : "salary.list.payable", { amount: dollars(t, magnitude(salary.payableUsdMinor)) })}
+    </span>
   );
 }
 
@@ -131,7 +168,7 @@ function DriverBadges({ driver, wallet }: { driver: WalletDriver; wallet: Wallet
 }
 
 /** The window that is open on the page of a driver. */
-type Open = null | { kind: "issue" } | { kind: "return" } | { kind: "edit"; advance: Advance } | { kind: "menu"; advance: Advance };
+type Open = null | { kind: "issue" } | { kind: "return" } | { kind: "edit"; advance: Advance } | { kind: "menu"; advance: Advance } | { kind: "pay"; how: "payout" | "offset" } | { kind: "entry"; entry: SalaryEntry };
 
 /**
  * The page of a driver: what he holds, the advances that wait for his confirmation, what moved in his wallet, and the
@@ -148,6 +185,8 @@ function DriverPage({ id, onBack }: { id: number; onBack: () => void }) {
   const admin = me.role === "admin";
   const confirmedOf = useCallback((): Promise<Advance[]> => (admin ? fetchConfirmedAdvances(id) : Promise.resolve([])), [admin, id]);
   const [confirmed, , reloadConfirmed] = useLoaded(confirmedOf);
+  const salaryFetcher = useCallback(() => fetchDriverSalary(id), [id]);
+  const salary = useFresh(salaryFetcher);
   const [open, setOpen] = useState<Open>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   // Inside Telegram its own back button leads to the list.
@@ -160,6 +199,7 @@ function DriverPage({ id, onBack }: { id: number; onBack: () => void }) {
   /** What is on the page is out of date: it is read again, quietly. */
   function stale() {
     page.refresh();
+    salary.refresh();
     reloadConfirmed();
   }
 
@@ -224,6 +264,11 @@ function DriverPage({ id, onBack }: { id: number; onBack: () => void }) {
 
           <WalletCard wallet={detail.wallet} currencies={known} />
 
+          {/* The salary: what was accrued for his confirmed trips, what was paid, what is left, and the two ways to pay it. */}
+          {isLoaded(salary.value) && (
+            <SalaryCard page={salary.value} currencies={known} ready={ready} onPay={(how) => setOpen({ kind: "pay", how })} onEntry={(entry) => setOpen({ kind: "entry", entry })} />
+          )}
+
           <h3 className="mt-1 text-[17px]">{t("drivers.advances.pending")}</h3>
           {detail.advances.length === 0 ? (
             <p className="text-muted-foreground">{t("drivers.advances.pending.empty")}</p>
@@ -281,6 +326,18 @@ function DriverPage({ id, onBack }: { id: number; onBack: () => void }) {
               {open?.kind === "issue" && ready && <AdvanceForm settings={detail} currencies={known} driver={detail.driver} wallet={detail.wallet} onDone={() => done(t("drivers.advance.saved"))} />}
               {open?.kind === "edit" && ready && <AdvanceForm settings={detail} currencies={known} driver={detail.driver} wallet={detail.wallet} editing={open.advance} onDone={() => done(t("drivers.advance.changed"))} />}
               {open?.kind === "return" && ready && <ReturnForm settings={detail} currencies={known} driver={detail.driver} wallet={detail.wallet} onDone={() => done(t("drivers.return.saved"))} />}
+              {open?.kind === "pay" && ready && isLoaded(salary.value) && (
+                <SalaryPayForm
+                  how={open.how}
+                  settings={detail}
+                  currencies={known}
+                  driver={detail.driver}
+                  wallet={detail.wallet}
+                  salary={salary.value.salary}
+                  onDone={() => done(t(open.how === "payout" ? "salary.pay.saved" : "salary.offset.saved"))}
+                />
+              )}
+              {open?.kind === "entry" && <SalaryEntryMenu entry={open.entry} driverId={id} exponent={exponentOf(known, open.entry.currency ?? "USD")} onCancelled={() => done(t("salary.cancelled"))} onStale={stale} />}
               {open?.kind === "menu" && (
                 <AdvanceMenu
                   advance={open.advance}
@@ -297,6 +354,244 @@ function DriverPage({ id, onBack }: { id: number; onBack: () => void }) {
         </>
       )}
     </section>
+  );
+}
+
+/** What an entry of a salary is called: an accrual by its trip, a payment by where the money came from. */
+function entryTitle(entry: SalaryEntry, t: ReturnType<typeof useT>): string {
+  if (entry.kind !== "salary_accrual") return t(`salary.kind.${entry.kind}`);
+  return entry.trip === null ? t("salary.kind.salary_accrual.plain") : t("salary.kind.salary_accrual", { number: entry.trip.number });
+}
+
+type SalaryCardProps = {
+  page: DriverSalaryPage;
+  currencies: readonly Currency[];
+  ready: boolean;
+  onPay: (how: "payout" | "offset") => void;
+  onEntry: (entry: SalaryEntry) => void;
+};
+
+/**
+ * The salary of a driver: what is left to pay in large print (or what he owes, when he was paid above what was
+ * accrued), what was accrued and paid, the two actions, and the entries behind the figures, newest first. A payout
+ * and an offset have a menu that cancels them; an accrual is corrected on the page of its trip.
+ */
+function SalaryCard({ page, currencies, ready, onPay, onEntry }: SalaryCardProps) {
+  const t = useT();
+  const { salary, entries } = page;
+  const debt = salaryState(salary) === "debt";
+  return (
+    <div className="glass-card grid gap-3 rounded-[26px] px-4 py-4" role="group" aria-label={t("salary.title")} data-salary={salary.payableUsdMinor}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h3 className="text-[17px]">{t("salary.title")}</h3>
+        <span className="ml-auto grid justify-items-end text-right">
+          <span className="text-[13px] text-muted-foreground">{t(salaryLabel(salary, false))}</span>
+          <span className={cn("text-[22px] leading-tight font-bold whitespace-nowrap tabular-nums", debt && "text-destructive")} data-payable>
+            {dollars(t, magnitude(salary.payableUsdMinor))}
+          </span>
+        </span>
+      </div>
+      <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 text-[15px]">
+        <dt className="text-muted-foreground">{t("salary.accrued")}</dt>
+        <dd className="text-right whitespace-nowrap tabular-nums" data-accrued={salary.accruedUsdMinor}>
+          {dollars(t, salary.accruedUsdMinor)}
+        </dd>
+        <dt className="text-muted-foreground">{t("salary.paid")}</dt>
+        <dd className="text-right whitespace-nowrap tabular-nums" data-paid={salary.paidUsdMinor}>
+          {dollars(t, salary.paidUsdMinor)}
+        </dd>
+      </dl>
+      {debt && (
+        <p className={alertVariants({ variant: "warning" })} role="status">
+          {t("salary.debtHint")}
+        </p>
+      )}
+      <div className="grid gap-2 min-[400px]:grid-cols-2">
+        <Button type="button" disabled={!ready} onClick={() => onPay("payout")} data-action="payout">
+          {t("salary.pay")}
+        </Button>
+        <Button type="button" variant="outline" disabled={!ready} onClick={() => onPay("offset")} data-action="offset">
+          {t("salary.offset")}
+        </Button>
+      </div>
+      <h4 className="mt-1 text-[15px] font-semibold">{t("salary.history")}</h4>
+      {entries.length === 0 ? (
+        <p className="text-[15px] text-muted-foreground">{t("salary.history.empty")}</p>
+      ) : (
+        <ul className="divide-y divide-border border-t" aria-label={t("salary.history")}>
+          {entries.map((entry) => {
+            const title = entryTitle(entry, t);
+            return (
+              <li key={entry.documentId} className="flex items-center gap-2 py-2.5" data-entry={entry.documentId} data-kind={entry.kind}>
+                <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0.5">
+                  <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+                    <span className="min-w-0 font-semibold [overflow-wrap:break-word]">{title}</span>
+                    <span className={cn("ml-auto text-right font-semibold whitespace-nowrap tabular-nums", entry.kind === "salary_accrual" && "text-success")}>{signedMoney(entry.usdMinor, 2, "$")}</span>
+                  </span>
+                  <span className="text-[13px] text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
+                    {dayText(entry.docDate)}
+                    {entry.currency !== null && entry.amountMinor !== null && entry.currency !== "USD" && ` · ${money(entry.amountMinor, exponentOf(currencies, entry.currency), entry.currency)}`}
+                    {entry.createdBy !== null && ` · ${entry.createdBy}`}
+                  </span>
+                </span>
+                {entry.kind === "salary_accrual" ? (
+                  <span aria-hidden="true" className="size-11 flex-none" />
+                ) : (
+                  <Button type="button" variant="ghost" size="icon" className="flex-none" aria-label={t("salary.entry.actionsOf", { name: `${title}, ${dayText(entry.docDate)}` })} onClick={() => onEntry(entry)}>
+                    <Icon name="more" size={20} stroke={2.8} />
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+type SalaryPayProps = {
+  how: "payout" | "offset";
+  settings: { today: string; closedThrough: string | null };
+  currencies: readonly Currency[];
+  driver: { id: number; name: string };
+  wallet: Wallet;
+  salary: Salary;
+  onDone: () => void;
+};
+
+/**
+ * The form of a payment of a salary: from the cash desk (a payout), or with what the driver holds (an offset). The
+ * day, the currency and the amount, with what is left to pay in sight, and for an offset what he holds. The amount is
+ * not held to what is owed: paid above it, the driver owes the difference. The id of the document is made once, when
+ * the form opens: sent twice, the payment is recorded once.
+ */
+function SalaryPayForm({ how, settings, currencies, driver, wallet, salary, onDone }: SalaryPayProps) {
+  const t = useT();
+  const lang = useLang();
+  const state = useSubmit();
+  const [documentId] = useState(newId);
+  const [docDate, setDocDate] = useState(settings.today);
+  // An offset starts with the first currency he holds; a payout with the first one in use.
+  const [currency, setCurrency] = useState(() => (how === "offset" ? returnCurrency(wallet, currencies) : (currencies.find((item) => item.isActive)?.code ?? "")));
+  const [amount, setAmount] = useState("");
+  const currencyOptions = currencies.filter((item) => item.isActive).map((item) => ({ value: item.code, label: `${item.code} · ${localName(item, lang)}` }));
+  const debt = salaryState(salary) === "debt";
+
+  const submit = (event: FormEvent) =>
+    state.submit(event, (): TextKey | Promise<void> => {
+      if (dayProblem(docDate, settings.today, settings.closedThrough) !== null) return "cash.badDate";
+      const chosen = currencies.find((item) => item.code === currency);
+      if (!chosen) return "cash.badCurrency";
+      const amountMinor = parseAmount(amount, chosen.minorExponent);
+      if (amountMinor === null) return "cash.badAmount";
+      const input = { documentId, docDate, currency, amountMinor };
+      return (how === "payout" ? paySalary(driver.id, input) : offsetSalary(driver.id, input)).then(onDone);
+    });
+
+  return (
+    <FormFrame title={t(how === "payout" ? "salary.pay.title" : "salary.offset.title")} lead={t(how === "payout" ? "salary.pay.lead" : "salary.offset.lead")} submitLabel={t(how === "payout" ? "salary.pay.submit" : "salary.offset.submit")} state={state} onSubmit={submit}>
+      <Field label={t("advance.field.driver")}>
+        <p className="text-base font-normal [overflow-wrap:anywhere]" data-driver={driver.id}>
+          {driver.name}
+        </p>
+      </Field>
+      <p className={cn("glass-card rounded-[18px] px-4 py-3 text-[15px] font-semibold tabular-nums", debt && "text-destructive")} data-owed={salary.payableUsdMinor}>
+        {t(debt ? "salary.owed.debt" : "salary.owed", { amount: dollars(t, magnitude(salary.payableUsdMinor)) })}
+      </p>
+      {how === "offset" && <OnHand wallet={wallet} currencies={currencies} />}
+      <Label>
+        {t("cash.field.date")}
+        <Input type="date" name="docDate" required value={docDate} max={settings.today} min={settings.closedThrough === null ? undefined : dayAfter(settings.closedThrough)} onChange={(event) => setDocDate(event.target.value)} />
+      </Label>
+      <Field label={t("cash.field.currency")}>
+        <Select name="currency" aria-label={t("cash.field.currency")} value={currency} onChange={setCurrency} options={currencyOptions} />
+        {currencyOptions.length === 0 && <Notice>{t("cash.badCurrency")}</Notice>}
+      </Field>
+      <Label>
+        {currency === "" ? t("cash.field.amount") : t("cash.field.amountIn", { currency })}
+        <Input name="amount" type="text" inputMode="decimal" autoComplete="off" enterKeyHint="done" placeholder="0" maxLength={32} required value={amount} onChange={(event) => setAmount(event.target.value)} />
+      </Label>
+    </FormFrame>
+  );
+}
+
+type EntryMenuProps = { entry: SalaryEntry; driverId: number; exponent: number; onCancelled: () => void; onStale: () => void };
+
+/**
+ * The menu of a payout or an offset: what it is, and the one thing done with it: it is cancelled, after a second step
+ * that asks (on the page itself). A payout is cancelled as an operation of the cash desk, an offset by its own route;
+ * a wrong one is cancelled and recorded anew.
+ */
+function SalaryEntryMenu({ entry, driverId, exponent, onCancelled, onStale }: EntryMenuProps) {
+  const t = useT();
+  const { lost, refused } = useSession();
+  const [step, setStep] = useState<"menu" | "confirm">("menu");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<TextKey | null>(null);
+  const payout = entry.kind === "salary_payout";
+  const title = entryTitle(entry, t);
+  const amount = entry.currency !== null && entry.amountMinor !== null ? money(entry.amountMinor, exponent, entry.currency) : dollars(t, magnitude(entry.usdMinor));
+
+  async function cancel() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await (payout ? cancelCashDocument(entry.documentId) : cancelSalaryOffset(driverId, entry.documentId));
+      onCancelled();
+    } catch (caught) {
+      if (lost(caught)) return;
+      await refused(caught);
+      setError(errorTextKey(caught));
+      // Somebody was quicker: the page behind this window is read again.
+      onStale();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (step === "confirm") {
+    return (
+      <div className="grid gap-4">
+        <DialogTitle>{t(payout ? "salary.cancel.payout.title" : "salary.cancel.offset.title")}</DialogTitle>
+        <DialogDescription>{t(payout ? "salary.cancel.payout.text" : "salary.cancel.offset.text")}</DialogDescription>
+        <p className="glass-card grid gap-0.5 rounded-[18px] px-4 py-3">
+          <span className="font-semibold [overflow-wrap:anywhere]">{title}</span>
+          <span className="text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
+            {dayText(entry.docDate)} · {amount}
+          </span>
+        </p>
+        {error && (
+          <p className={alertVariants({ variant: "destructive" })} role="alert">
+            {t(error)}
+          </p>
+        )}
+        <Button type="button" variant="destructive" size="lg" disabled={busy || error === "error.already_hidden" || error === "error.not_found"} onClick={() => void cancel()}>
+          {busy ? t("cash.cancelling") : t("salary.cancel.yes")}
+        </Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setStep("menu")}>
+          {t("salary.cancel.no")}
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid gap-4">
+      <DialogTitle className="[overflow-wrap:anywhere]">{title}</DialogTitle>
+      <DialogDescription className="sr-only">{title}</DialogDescription>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[15px]">
+        <Fact name={t("cash.detail.date")}>{dayText(entry.docDate)}</Fact>
+        <Fact name={t("cash.detail.amount")}>{amount}</Fact>
+        {entry.currency !== "USD" && <Fact name={t("cash.detail.usd")}>{dollars(t, magnitude(entry.usdMinor))}</Fact>}
+        <Fact name={t("cash.detail.by")}>{entry.createdBy ?? t("cash.system")}</Fact>
+      </dl>
+      <Button type="button" variant="outline" className="justify-start text-destructive" onClick={() => setStep("confirm")}>
+        <Icon name="x" size={18} />
+        {t("salary.cancel.menu")}
+      </Button>
+    </div>
   );
 }
 

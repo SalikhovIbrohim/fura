@@ -6,14 +6,17 @@ import {
   changeTrip,
   citiesApi,
   clientsApi,
+  closeTrip,
+  confirmTrip,
+  correctTripSalary,
   createTrip,
   driversApi,
   errorTextKey,
   fetchCurrencies,
   fetchTrip,
   fetchTrips,
+  isApiError,
   startTrip,
-  TRIP_STATUSES,
   trucksApi,
   type Currency,
   type Load,
@@ -25,6 +28,7 @@ import {
   type TripTotals,
 } from "@/api";
 import { amountToInput, dayAfter, dayProblem, formatAmount, newId, parseAmount } from "@/cash";
+import { distanceKm, endReading, filterStatuses, mayWriteTrip, TRIP_FILTERS, waitingFirst, type TripFilter } from "@/closing";
 import { Icon } from "@/components/icons";
 import { alertVariants } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -41,10 +45,11 @@ import { cn } from "@/lib/utils";
 import { centsToDollars, dollarsToCents } from "@/money";
 import { dayText } from "@/rates";
 import { changesOf, localName } from "@/reference";
+import { money } from "@/wallet";
 import { useSession } from "@/session";
 import { useTelegramBackButton } from "@/telegram";
 import { freeDrivers, freeTrucks, isOpenTrip, loadChange, parseOdometer, parseTripNumber, routeText, toneOf } from "@/trips";
-import { exponentOf, isLoaded, OperationForm, useFresh } from "./Cash";
+import { categoryName, exponentOf, isLoaded, OperationForm, useFresh } from "./Cash";
 import { AdvanceForm } from "./Drivers";
 import { ExchangeList, ExpenseList } from "./Spending";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
@@ -68,7 +73,8 @@ export function Trips() {
   return openId === null ? <TripList onOpen={open} /> : <TripPage id={openId} onBack={back} />;
 }
 
-const STATUS_BADGE: Record<TripStatus, "default" | "secondary" | "outline"> = { created: "outline", in_transit: "default", closed_by_driver: "secondary", confirmed: "secondary" };
+// The one that asks something of the owner stands out: a trip its driver has closed waits for his confirmation.
+const STATUS_BADGE: Record<TripStatus, "default" | "secondary" | "outline"> = { created: "outline", in_transit: "secondary", closed_by_driver: "default", confirmed: "outline" };
 
 function StatusBadge({ status }: { status: TripStatus }) {
   const t = useT();
@@ -90,22 +96,39 @@ function Dollars({ minor, strong = false, toned = false }: { minor: string; stro
   );
 }
 
-/** The list of trips, newest first: the number, the truck, the driver, the status and the profit of each. */
+const FILTER_TEXT = {
+  closed_by_driver: "trips.filter.waiting",
+  all: "trips.filter.all",
+  in_transit: "trips.filter.in_transit",
+  created: "trips.filter.created",
+  confirmed: "trips.filter.confirmed",
+} as const satisfies Record<TripFilter, TextKey>;
+
+/** The trips their drivers have closed, which wait for the owner: all of them, read apart from the page of the list. */
+const fetchWaiting = (): Promise<Trip[]> => fetchTrips({ status: ["closed_by_driver"], limit: 200 }).then((answer) => answer.trips);
+
+/**
+ * The list of trips, newest first: the number, the truck, the driver, the status and the profit of each. The trips
+ * that wait for a confirmation come first, and the first chip of the filter shows them alone, with their number on it.
+ */
 function TripList({ onOpen }: { onOpen: (id: number) => void }) {
   const t = useT();
   const { lost, refused } = useSession();
-  const [status, setStatus] = useState<TripStatus | "">("");
-  const firstPage = useCallback(() => fetchTrips({ status: status === "" ? undefined : [status] }), [status]);
+  const [filter, setFilter] = useState<TripFilter>("all");
+  const firstPage = useCallback(() => fetchTrips({ status: filterStatuses(filter) }), [filter]);
   const list = useFresh(firstPage);
+  const [waiting] = useLoaded(fetchWaiting);
   const [creating, setCreating] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const page = isLoaded(list.value) ? list.value : null;
+  const waitingTrips = Array.isArray(waiting) ? waiting : [];
+  const shown = page === null ? [] : filter === "all" ? waitingFirst(waitingTrips, page.trips) : page.trips;
 
   async function more() {
     if (page === null || page.nextBefore === null || loadingMore) return;
     setLoadingMore(true);
     try {
-      const next = await fetchTrips({ status: status === "" ? undefined : [status], before: page.nextBefore });
+      const next = await fetchTrips({ status: filterStatuses(filter), before: page.nextBefore });
       list.setValue((current) => (isLoaded(current) && current === page ? { ...next, trips: [...current.trips, ...next.trips] } : current));
     } catch (caught) {
       if (lost(caught)) return;
@@ -122,22 +145,36 @@ function TripList({ onOpen }: { onOpen: (id: number) => void }) {
         <Icon name="plus" size={18} />
         {t("trips.new")}
       </Button>
-      <Field label={t("trips.filter")}>
-        <Select
-          name="status"
-          aria-label={t("trips.filter")}
-          value={status}
-          onChange={(next) => setStatus(next as TripStatus | "")}
-          options={[{ value: "", label: t("trips.filter.all") }, ...TRIP_STATUSES.map((item) => ({ value: item, label: t(`trips.status.${item}`) }))]}
-        />
-      </Field>
+      {/* The chips wrap: nothing here is wider than the page. */}
+      <div className="flex flex-wrap gap-2" role="group" aria-label={t("trips.filter")}>
+        {TRIP_FILTERS.map((item) => {
+          const label = t(FILTER_TEXT[item]);
+          const count = item === "closed_by_driver" ? waitingTrips.length : 0;
+          return (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={filter === item}
+              data-filter={item}
+              data-count={item === "closed_by_driver" ? count : undefined}
+              className={cn(
+                "min-h-[40px] cursor-pointer rounded-full border px-3.5 text-[15px] font-semibold transition-[background-color,color] duration-200",
+                filter === item ? "border-primary bg-primary text-primary-foreground" : count > 0 ? "border-primary/50 bg-primary/10 text-primary" : "border-input-edge bg-muted text-muted-foreground",
+              )}
+              onClick={() => setFilter(item)}
+            >
+              {count > 0 ? t("trips.filter.count", { label, count }) : label}
+            </button>
+          );
+        })}
+      </div>
 
       <LoadState value={list.value} onRetry={list.reload} />
-      {page !== null && page.trips.length === 0 && <p className="text-muted-foreground">{t(status === "" ? "trips.empty" : "trips.emptyFiltered")}</p>}
-      {page !== null && page.trips.length > 0 && (
+      {page !== null && shown.length === 0 && <p className="text-muted-foreground">{t(filter === "all" ? "trips.empty" : filter === "closed_by_driver" ? "trips.waiting.empty" : "trips.emptyFiltered")}</p>}
+      {page !== null && shown.length > 0 && (
         <ul className={listClass}>
-          {page.trips.map((trip) => (
-            <li key={trip.id} data-trip={trip.id}>
+          {shown.map((trip) => (
+            <li key={trip.id} data-trip={trip.id} data-status={trip.status}>
               <button type="button" className="grid w-full cursor-pointer gap-1 px-4 py-3 text-left -outline-offset-2 active:bg-muted" onClick={() => onOpen(trip.id)}>
                 <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <span className="font-semibold">{t("trips.title", { number: trip.number })}</span>
@@ -192,6 +229,9 @@ function Notice({ children }: { children: ReactNode }) {
 /** The first of the lists that did not load, as the text to show; null when all of them did (or are still loading). */
 const failed = (...lists: unknown[]): TextKey | null => (lists.find((list) => typeof list === "string") as TextKey | undefined) ?? null;
 
+/** The fields of a trip a person fills in when it is created; the reading at its end comes with its closing. */
+type Fields = Required<Omit<TripInput, "odometerEndKm">>;
+
 type TripFormProps = {
   /** The trip being changed; none for a new one. */
   editing?: Trip;
@@ -207,6 +247,7 @@ type TripFormProps = {
  */
 function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
   const t = useT();
+  const { me } = useSession();
   const state = useSubmit();
   const [trucks] = useLoaded(trucksApi.fetch);
   const [drivers] = useLoaded(driversApi.fetch);
@@ -216,6 +257,9 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
   const [salary, setSalary] = useState(editing ? centsToDollars(Number(editing.salaryMinor)) : "");
   const [odometer, setOdometer] = useState(editing?.odometerStartKm == null ? "" : String(editing.odometerStartKm));
   const [number, setNumber] = useState(String(editing?.number ?? nextNumber ?? ""));
+  // The reading the trip was closed with is the admin's to correct, while the trip waits to be confirmed.
+  const endShown = editing !== undefined && editing.status === "closed_by_driver" && me.role === "admin";
+  const [odometerEnd, setOdometerEnd] = useState(editing?.odometerEndKm == null ? "" : String(editing.odometerEndKm));
 
   const crewFixed = editing !== undefined && editing.status !== "created";
   const ready = Array.isArray(trucks) && Array.isArray(drivers) && Array.isArray(inTransit);
@@ -244,12 +288,17 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
       if (tripNumber === false) return "trips.badNumber";
       // A number, but above the largest a trip may have: the limit is what the person is told.
       if (tripNumber === "limit") return "trips.numberLimit";
-      const input: Required<TripInput> = { truckId: Number(truckId), driverId: Number(driverId), number: tripNumber, salaryMinor: String(cents), odometerStartKm: km };
+      const input: Fields = { truckId: Number(truckId), driverId: Number(driverId), number: tripNumber, salaryMinor: String(cents), odometerStartKm: km };
       if (!editing) return createTrip(input).then(onDone);
       // Only what was changed is sent: a trip on the road is not asked to change its truck to the one it has.
-      const before: Required<TripInput> = { truckId: editing.truck.id, driverId: editing.driver.id, number: editing.number, salaryMinor: editing.salaryMinor, odometerStartKm: editing.odometerStartKm };
-      const changed = changesOf(before, input);
-      return changed === null ? Promise.resolve(onDone(editing)) : changeTrip(editing.id, changed).then(onDone);
+      const before: Fields = { truckId: editing.truck.id, driverId: editing.driver.id, number: editing.number, salaryMinor: editing.salaryMinor, odometerStartKm: editing.odometerStartKm };
+      const changed: Partial<TripInput> = changesOf(before, input) ?? {};
+      if (endShown) {
+        const end = endReading(odometerEnd, km);
+        if (typeof end !== "number") return "trips.badOdometerEnd";
+        if (end !== editing.odometerEndKm) changed.odometerEndKm = end;
+      }
+      return Object.keys(changed).length === 0 ? Promise.resolve(onDone(editing)) : changeTrip(editing.id, changed).then(onDone);
     });
 
   const problem = failed(trucks, drivers, inTransit);
@@ -278,6 +327,12 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
         <Input name="odometer" type="text" inputMode="numeric" autoComplete="off" maxLength={12} value={odometer} onChange={(event) => setOdometer(event.target.value)} />
         <span className="text-sm font-normal text-muted-foreground">{t("trips.field.odometerHint")}</span>
       </Label>
+      {endShown && (
+        <Label>
+          {t("trips.field.odometerEnd")}
+          <Input name="odometerEnd" type="text" inputMode="numeric" autoComplete="off" maxLength={12} required value={odometerEnd} onChange={(event) => setOdometerEnd(event.target.value)} />
+        </Label>
+      )}
       <Label>
         {t("trips.field.number")}
         <Input name="number" type="text" inputMode="numeric" autoComplete="off" maxLength={9} required value={number} onChange={(event) => setNumber(event.target.value)} />
@@ -288,11 +343,16 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
 }
 
 /** The window that is open on the page of a trip. */
-type Open = null | { kind: "start" } | { kind: "edit" } | { kind: "load"; load?: Load } | { kind: "menu"; load: Load } | { kind: "expense" } | { kind: "advance" };
+type Open = null | { kind: "start" } | { kind: "edit" } | { kind: "load"; load?: Load } | { kind: "menu"; load: Load } | { kind: "expense" } | { kind: "advance" } | { kind: "close" } | { kind: "salary" };
 
 /**
  * The page of a trip: who drives what and where the trip stands, what it earned and spent, its loads and its
  * expenses. Every figure comes from the server, which counts it from the journal.
+ *
+ * The end of a trip is here too. One on the road can be closed for its driver, who cannot do it himself. One its
+ * driver has closed shows what the owner checks (the expenses that wait for a proof, the advances that are not
+ * confirmed, the wallet of the driver, the salary) and is confirmed, after a second step that asks. From the closing
+ * on, the loads and the expenses are the admin's to correct; so is the salary of a confirmed trip.
  */
 function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
   const t = useT();
@@ -308,7 +368,11 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
   const detail = isLoaded(page.value) ? page.value : null;
   const known = Array.isArray(currencies) ? currencies : [];
   const ready = detail !== null && Array.isArray(currencies);
-  const editable = detail !== null && isOpenTrip(detail.trip.status);
+  // An advance names an open trip only; the loads and the expenses are written by whoever may still write into the trip.
+  const tripOpen = detail !== null && isOpenTrip(detail.trip.status);
+  const editable = detail !== null && mayWriteTrip(detail.trip.status, me.role);
+  const admin = me.role === "admin";
+  const distance = detail === null ? null : distanceKm(detail.trip);
 
   /** Something of the trip was written: the window goes, and the page is read again. */
   function done(message: string) {
@@ -340,6 +404,10 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
               </Fact>
               {detail.trip.startedOn !== null && <Fact name={t("trips.detail.startedOn")}>{dayText(detail.trip.startedOn)}</Fact>}
               {detail.trip.odometerStartKm !== null && <Fact name={t("trips.detail.odometer")}>{t("trips.km", { value: formatAmount(String(detail.trip.odometerStartKm), 0) })}</Fact>}
+              {detail.trip.odometerEndKm !== null && <Fact name={t("trips.detail.odometerEnd")}>{t("trips.km", { value: formatAmount(String(detail.trip.odometerEndKm), 0) })}</Fact>}
+              {distance !== null && <Fact name={t("trips.detail.distance")}>{t("trips.km", { value: formatAmount(String(distance), 0) })}</Fact>}
+              {detail.trip.closedAt !== null && <Fact name={t("trips.detail.closed")}>{whenAndWho(t, detail.trip.closedAt, detail.closing.closedBy)}</Fact>}
+              {detail.trip.confirmedAt !== null && <Fact name={t("trips.detail.confirmed")}>{whenAndWho(t, detail.trip.confirmedAt, detail.closing.confirmedBy)}</Fact>}
             </dl>
             <div className="grid gap-2 min-[400px]:grid-cols-2">
               {detail.trip.status === "created" && (
@@ -355,19 +423,45 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                 </Button>
               )}
               {/* Money for the road, to the driver of this trip: an advance names an open trip only. */}
-              {editable && (
+              {tripOpen && (
                 <Button type="button" variant="outline" disabled={!ready} onClick={() => setOpen({ kind: "advance" })}>
                   <Icon name="wallet" size={18} />
                   {t("trips.advance")}
                 </Button>
               )}
+              {/* For a driver who cannot close it himself. */}
+              {detail.trip.status === "in_transit" && (
+                <Button type="button" variant="outline" onClick={() => setOpen({ kind: "close" })} data-action="close">
+                  {t("trips.close")}
+                </Button>
+              )}
+              {detail.trip.status === "confirmed" && admin && (
+                <Button type="button" variant="outline" onClick={() => setOpen({ kind: "salary" })} data-action="salary">
+                  <Icon name="edit" size={18} />
+                  {t("trips.salary.edit")}
+                </Button>
+              )}
             </div>
           </div>
 
+          {/* The driver has closed the trip: what the owner checks, and the confirmation. */}
+          {detail.trip.status === "closed_by_driver" && (
+            <ConfirmCard
+              key={detail.trip.id}
+              detail={detail}
+              currencies={known}
+              onConfirmed={() => {
+                toast(t("trips.confirmed"));
+                page.refresh();
+              }}
+              onStale={page.refresh}
+            />
+          )}
+
           <TotalsCard totals={detail.totals} />
-          {!editable && (
-            <p className={alertVariants({ variant: "warning" })} role="status">
-              {t("trips.closedHint")}
+          {!tripOpen && (
+            <p className={alertVariants({ variant: "warning" })} role="status" data-closed-hint>
+              {t(admin ? "trips.closedHint.admin" : "trips.closedHint")}
             </p>
           )}
 
@@ -409,6 +503,7 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                 settings={detail}
                 currencies={known}
                 loads={detail.loads}
+                cashMenu={editable}
                 label={t("trips.expenses")}
                 onChanged={(message) => {
                   toast(message);
@@ -416,7 +511,7 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                 }}
                 onStale={page.refresh}
               />
-              <p className="text-[13px] text-muted-foreground">{t(tripExpensesHint(me.role))}</p>
+              <p className="text-[13px] text-muted-foreground">{t(tripExpensesHint(me.role, tripOpen))}</p>
             </>
           )}
 
@@ -457,11 +552,251 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
               )}
               {open?.kind === "expense" && ready && <OperationForm kind="cash_expense" cash={detail} currencies={known} presetTrip={detail.trip} onDone={() => done(t("trips.expense.saved"))} />}
               {open?.kind === "advance" && ready && <AdvanceForm settings={detail} currencies={known} driver={detail.trip.driver} presetTrip={detail.trip} onDone={() => done(t("drivers.advance.saved"))} />}
+              {open?.kind === "close" && <CloseForm detail={detail} onDone={() => done(t("trips.closed"))} />}
+              {open?.kind === "salary" && <SalaryForm trip={detail.trip} onDone={() => done(t("trips.salary.changed"))} />}
             </DialogContent>
           </Dialog>
         </>
       )}
     </section>
+  );
+}
+
+/** The day a step of the trip was taken, and who took it (nobody named: the day alone). */
+const whenAndWho = (t: ReturnType<typeof useT>, moment: string, name: string | null): string => {
+  const date = dayText(moment.slice(0, 10));
+  return name === null ? date : t("trips.detail.byWhom", { date, name });
+};
+
+type ConfirmCardProps = {
+  detail: TripDetail;
+  currencies: readonly Currency[];
+  onConfirmed: () => void;
+  /** The trip turned out to be confirmed already, or not closed any more: the page is read again. */
+  onStale: () => void;
+};
+
+/**
+ * What the owner looks at before he confirms a trip its driver has closed, and the confirmation itself. Four things:
+ * the expenses that still wait for a proof, the advances the driver has not confirmed (neither stops him), the wallet
+ * of the driver, and the salary, which he may change here. The button does not confirm yet: it asks, on the page
+ * itself, with what will happen said once more, and "yes" confirms. The ids of the two documents a confirmation may
+ * write are made once for the card: pressed twice, or sent again over a bad connection, the trip is confirmed once.
+ */
+function ConfirmCard({ detail, currencies, onConfirmed, onStale }: ConfirmCardProps) {
+  const t = useT();
+  const lang = useLang();
+  const { lost, refused } = useSession();
+  const { closing, trip } = detail;
+  const [ids] = useState(() => ({ salaryDocumentId: newId(), revaluationDocumentId: newId() }));
+  const [salary, setSalary] = useState(centsToDollars(Number(closing.salaryMinor)));
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<TextKey | null>(null);
+  const cents = dollarsToCents(salary);
+
+  function ask() {
+    if (cents === null) {
+      setError("trips.badSalary");
+      return;
+    }
+    setError(null);
+    setAsking(true);
+  }
+
+  async function confirm() {
+    if (busy || cents === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await confirmTrip(trip.id, { ...ids, salaryMinor: String(cents) });
+      onConfirmed();
+    } catch (caught) {
+      if (lost(caught)) return;
+      await refused(caught);
+      setError(errorTextKey(caught));
+      // Somebody else confirmed it meanwhile: the page shows the trip as it stands.
+      if (isApiError(caught, "already_confirmed") || isApiError(caught, "wrong_status")) onStale();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="glass-card grid gap-4 rounded-[26px] border-2 border-primary/20 px-4 py-4" role="group" aria-label={t("trips.confirm.title")} data-confirm data-step={asking ? "ask" : "check"}>
+      <h3 className="text-[19px] leading-tight">{t(asking ? "trips.confirm.question" : "trips.confirm.title", { number: trip.number })}</h3>
+      {asking ? (
+        <p className="text-[15px] text-muted-foreground" data-question>
+          {cents !== null && cents > 0 ? t("trips.confirm.question.text", { amount: t("cash.usd", { amount: formatAmount(String(cents), 2) }) }) : t("trips.confirm.question.noSalary")}
+        </p>
+      ) : (
+        <>
+          <div className="grid gap-1.5" data-check="proof" data-count={closing.waitingProof.count}>
+            <h4 className="text-[15px] font-semibold">{t("trips.confirm.proof")}</h4>
+            {closing.waitingProof.count === 0 ? (
+              <p className="text-[15px] text-muted-foreground">{t("trips.confirm.proof.none")}</p>
+            ) : (
+              <>
+                <p className={alertVariants({ variant: "warning" })} role="status">
+                  {t("trips.confirm.proof.count", { count: closing.waitingProof.count })}
+                </p>
+                <ul className="grid gap-1 text-[15px]">
+                  {closing.waitingProof.expenses.map((expense) => (
+                    <li key={expense.id} className="flex flex-wrap items-baseline justify-between gap-x-3">
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        {categoryName(expense.category, lang)} · {dayText(expense.docDate)}
+                      </span>
+                      <span className="ml-auto tabular-nums [overflow-wrap:anywhere]">{money(expense.amountMinor, exponentOf(currencies, expense.currency), expense.currency)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+
+          <div className="grid gap-1.5 border-t pt-3" data-check="advances" data-count={closing.pendingAdvances.length}>
+            <h4 className="text-[15px] font-semibold">{t("trips.confirm.advances")}</h4>
+            {closing.pendingAdvances.length === 0 ? (
+              <p className="text-[15px] text-muted-foreground">{t("trips.confirm.advances.none")}</p>
+            ) : (
+              <>
+                <ul className="grid gap-1 text-[15px]">
+                  {closing.pendingAdvances.map((advance) => (
+                    <li key={advance.id} className="flex flex-wrap items-baseline justify-between gap-x-3">
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        {dayText(advance.docDate)} · {advance.issuedBy ?? t("cash.system")}
+                      </span>
+                      <span className="ml-auto tabular-nums [overflow-wrap:anywhere]">{money(advance.amountMinor, exponentOf(currencies, advance.currency), advance.currency)}</span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-[13px] text-muted-foreground">{t("trips.confirm.advances.hint")}</p>
+              </>
+            )}
+          </div>
+
+          <div className="grid gap-1.5 border-t pt-3" data-check="wallet" data-net={closing.wallet.netUsdMinor}>
+            <h4 className="text-[15px] font-semibold">{t("trips.confirm.wallet")}</h4>
+            {closing.wallet.balances.length === 0 ? (
+              <p className="text-[15px] text-muted-foreground">{t("trips.confirm.wallet.empty")}</p>
+            ) : (
+              <>
+                <ul className="grid gap-1 text-[15px]">
+                  {closing.wallet.balances.map((balance) => (
+                    <li key={balance.currency} className="flex flex-wrap items-baseline justify-between gap-x-3" data-currency={balance.currency}>
+                      <span className="font-semibold">{balance.currency}</span>
+                      <span className={cn("ml-auto tabular-nums [overflow-wrap:anywhere]", balance.negative && "text-destructive")}>{formatAmount(balance.amountMinor, exponentOf(currencies, balance.currency))}</span>
+                    </li>
+                  ))}
+                  <li className="flex flex-wrap items-baseline justify-between gap-x-3 border-t pt-1.5">
+                    <span className="text-muted-foreground">{t("trips.confirm.wallet.net")}</span>
+                    <span className="ml-auto font-semibold">
+                      <Dollars minor={closing.wallet.netUsdMinor} />
+                    </span>
+                  </li>
+                </ul>
+                <p className="text-[13px] text-muted-foreground">{t("trips.confirm.wallet.hint")}</p>
+              </>
+            )}
+          </div>
+
+          <Label className="border-t pt-3">
+            {t("trips.confirm.salary")}
+            <Input name="salary" type="text" inputMode="decimal" autoComplete="off" enterKeyHint="done" placeholder="0" maxLength={16} required value={salary} onChange={(event) => setSalary(event.target.value)} />
+            <span className="text-sm font-normal text-muted-foreground">{t("trips.confirm.salary.hint")}</span>
+          </Label>
+        </>
+      )}
+      {error && (
+        <p className={alertVariants({ variant: "destructive" })} role="alert">
+          {t(error)}
+        </p>
+      )}
+      {asking ? (
+        <div className="grid gap-2">
+          <Button type="button" size="lg" disabled={busy} onClick={() => void confirm()} data-action="confirm-yes">
+            {busy ? t("trips.confirm.busy") : t("trips.confirm.yes")}
+          </Button>
+          <Button type="button" variant="outline" disabled={busy} onClick={() => setAsking(false)}>
+            {t("trips.confirm.no")}
+          </Button>
+        </div>
+      ) : (
+        <Button type="button" size="lg" onClick={ask} data-action="confirm">
+          {t("trips.confirm.action")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Closes a trip for its driver: the odometer at its end, not below the one at its start (which must be there first). */
+function CloseForm({ detail, onDone }: { detail: TripDetail; onDone: () => void }) {
+  const t = useT();
+  const state = useSubmit();
+  const [reading, setReading] = useState("");
+  const start = detail.trip.odometerStartKm;
+
+  const submit = (event: FormEvent) =>
+    state.submit(event, (): TextKey | Promise<void> => {
+      if (start === null) return "trips.close.needStart";
+      const km = endReading(reading, start);
+      if (typeof km !== "number") return "trips.badOdometerEnd";
+      return closeTrip(detail.trip.id, km).then(onDone);
+    });
+
+  return (
+    <FormFrame title={t("trips.close.title")} lead={t("trips.close.lead")} submitLabel={t("trips.close.submit")} state={state} onSubmit={submit}>
+      <p className="glass-card grid gap-0.5 rounded-[18px] px-4 py-3">
+        <span className="font-semibold">{t("trips.title", { number: detail.trip.number })}</span>
+        <span className="text-muted-foreground [overflow-wrap:anywhere]">
+          {detail.trip.truck.plate} · {detail.trip.driver.name}
+        </span>
+      </p>
+      {start === null ? (
+        <p className={alertVariants({ variant: "warning" })} role="status">
+          {t("trips.close.needStart")}
+        </p>
+      ) : (
+        <Label>
+          {t("trips.field.odometerEnd")}
+          <Input name="odometerEnd" type="text" inputMode="numeric" autoComplete="off" enterKeyHint="done" maxLength={12} required value={reading} onChange={(event) => setReading(event.target.value)} />
+          <span className="text-sm font-normal text-muted-foreground">{t("trips.field.odometerEndHint", { value: formatAmount(String(start), 0) })}</span>
+        </Label>
+      )}
+    </FormFrame>
+  );
+}
+
+/** The admin corrects the salary of a confirmed trip. The id of the new accrual is made once: sent twice, corrected once. */
+function SalaryForm({ trip, onDone }: { trip: Trip; onDone: () => void }) {
+  const t = useT();
+  const state = useSubmit();
+  const [documentId] = useState(newId);
+  const [salary, setSalary] = useState(centsToDollars(Number(trip.salaryMinor)));
+
+  const submit = (event: FormEvent) =>
+    state.submit(event, (): TextKey | Promise<void> => {
+      const cents = dollarsToCents(salary);
+      if (cents === null) return "trips.badSalary";
+      // Nothing was changed: nothing is sent.
+      if (String(cents) === trip.salaryMinor) return Promise.resolve(onDone());
+      return correctTripSalary(trip.id, { salaryMinor: String(cents), documentId }).then(onDone);
+    });
+
+  return (
+    <FormFrame title={t("trips.salary.edit.title")} lead={t("trips.salary.edit.lead")} submitLabel={t("common.save")} state={state} onSubmit={submit}>
+      <p className="glass-card grid gap-0.5 rounded-[18px] px-4 py-3">
+        <span className="font-semibold">{t("trips.title", { number: trip.number })}</span>
+        <span className="text-muted-foreground [overflow-wrap:anywhere]">
+          {trip.truck.plate} · {trip.driver.name}
+        </span>
+      </p>
+      <Label>
+        {t("trips.field.salary")}
+        <Input name="salary" type="text" inputMode="decimal" autoComplete="off" enterKeyHint="done" placeholder="0" maxLength={16} required value={salary} onChange={(event) => setSalary(event.target.value)} />
+      </Label>
+    </FormFrame>
   );
 }
 

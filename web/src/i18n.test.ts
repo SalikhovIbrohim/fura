@@ -119,8 +119,8 @@ describe("the words of trips and loads", () => {
   it("name the section, the four states of a trip and the action that sends it on its way", () => {
     expect(translate("ru", "section.trips")).toBe("Рейсы");
     expect(translate("uz", "section.trips")).toBe("Reyslar");
-    expect((["created", "in_transit", "closed_by_driver", "confirmed"] as const).map((status) => translate("ru", `trips.status.${status}`))).toEqual(["Создан", "В пути", "Закрыт водителем", "Подтверждён"]);
-    expect((["created", "in_transit", "closed_by_driver", "confirmed"] as const).map((status) => translate("uz", `trips.status.${status}`))).toEqual(["Yaratilgan", "Yoʻlda", "Haydovchi yopgan", "Tasdiqlangan"]);
+    expect((["created", "in_transit", "closed_by_driver", "confirmed"] as const).map((status) => translate("ru", `trips.status.${status}`))).toEqual(["Создан", "В пути", "Ждёт подтверждения", "Подтверждён"]);
+    expect((["created", "in_transit", "closed_by_driver", "confirmed"] as const).map((status) => translate("uz", `trips.status.${status}`))).toEqual(["Yaratilgan", "Yoʻlda", "Tasdiq kutmoqda", "Tasdiqlangan"]);
     expect(translate("ru", "trips.new")).toBe("Новый рейс");
     expect(translate("ru", "trips.start")).toBe("В путь");
     expect(translate("ru", "trips.title", { number: 14 })).toBe("Рейс № 14");
@@ -355,6 +355,62 @@ describe("the words of driver expenses and exchanges", () => {
   it("have a text for every refusal of the server an expense or an exchange can run into", async () => {
     const { errorTextKey } = await import("./api");
     for (const code of [...errorCodes, "inactive", "wrong_status", "id_conflict", "already_hidden", "period_closed", "future_date", "no_rate", "category_not_allowed", "load_cancelled", "trip_mismatch", "no_driver_card"]) {
+      expect(errorTextKey(code), code).toBe(`error.${code}`);
+    }
+  });
+});
+
+describe("the words of the closing of a trip and of the salary", () => {
+  const keys = (Object.keys(DICTIONARY.ru) as TextKey[]).filter((key) => /^(close|mySalary|myTrips|salary|trips\.confirm|trips\.close|trips\.salary|trips\.filter)\./.test(key));
+  const others: TextKey[] = ["trips.closed", "trips.confirmed", "trips.closedHint", "trips.closedHint.admin", "trips.expenses.hint.closed", "trips.waiting.empty", "trips.field.odometerEnd", "trips.detail.distance", "cash.kind.salary_payout", "wallet.movement.salary_offset", "drivers.totals.payable"];
+  const errorCodes = ["already_confirmed", "odometer_start_missing", "odometer_below_start"];
+  it("are there in both languages, each a text of its own", () => {
+    expect(keys.length).toBeGreaterThanOrEqual(100);
+    for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
+      expect(DICTIONARY.ru[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).not.toBe(DICTIONARY.ru[key]);
+    }
+  });
+
+  it("name the driver's action, its second step and what he reads afterwards", () => {
+    expect(translate("ru", "close.action")).toBe("Закрыть рейс");
+    expect(translate("uz", "close.action")).toBe("Reysni yopish");
+    expect(translate("ru", "close.question", { number: 14 })).toBe("Закрыть рейс № 14?");
+    expect(translate("ru", "close.yes")).toBe("Да, закрыть рейс");
+    expect(translate("uz", "close.yes")).toBe("Ha, reysni yopish");
+    expect(`${translate("ru", "close.waiting.title", { number: 14 })}. ${translate("ru", "close.waiting.text")}`).toBe("Рейс № 14 закрыт. Ждёт подтверждения владельца. После подтверждения начислится зарплата.");
+    expect(translate("ru", "close.summary.expensesValue", { count: 3, amount: "457.46 $" })).toBe("3 шт. на 457.46 $");
+    expect(translate("uz", "close.summary.expensesValue", { count: 3, amount: "457.46 $" })).toBe("3 ta, jami 457.46 $");
+    expect(translate("ru", "close.belowStart", { value: "250 000" })).toBe("Это меньше, чем в начале рейса (250 000 км). Проверьте цифры.");
+    expect(translate("ru", "close.confirmed.salary", { amount: "350.00 $" })).toBe("Начислена зарплата: 350.00 $");
+  });
+
+  it("name the owner's state, his checklist and his action", () => {
+    expect(translate("ru", "trips.status.closed_by_driver")).toBe("Ждёт подтверждения");
+    expect(translate("ru", "trips.filter.waiting")).toBe("Ждут подтверждения");
+    expect(translate("ru", "trips.filter.count", { label: "Ждут подтверждения", count: 2 })).toBe("Ждут подтверждения: 2");
+    expect(translate("uz", "trips.filter.count", { label: "Tasdiq kutmoqda", count: 2 })).toBe("Tasdiq kutmoqda: 2 ta");
+    expect(translate("ru", "trips.confirm.action")).toBe("Подтвердить рейс");
+    expect(translate("uz", "trips.confirm.action")).toBe("Reysni tasdiqlash");
+    expect(translate("ru", "trips.confirm.question", { number: 14 })).toBe("Подтвердить рейс № 14?");
+    expect(translate("ru", "trips.confirm.question.text", { amount: "350.00 $" })).toContain("начислится зарплата 350.00 $");
+    expect(translate("ru", "trips.confirm.proof.count", { count: 1 })).toBe("Ждут доказательства: 1. Подтверждению это не мешает.");
+    expect(translate("ru", "trips.salary.edit")).toBe("Исправить зарплату");
+  });
+
+  it("name the salary of a driver: what is left, what he owes, and the two ways to pay", () => {
+    expect((["salary.accrued", "salary.paid", "salary.payable", "salary.debt"] as const).map((key) => translate("ru", key))).toEqual(["Начислено", "Выплачено", "К выплате", "Долг водителя"]);
+    expect((["salary.pay", "salary.offset"] as const).map((key) => translate("ru", key))).toEqual(["Выплатить из кассы", "Зачесть из кошелька"]);
+    expect((["salary.pay", "salary.offset"] as const).map((key) => translate("uz", key))).toEqual(["Kassadan toʻlash", "Hamyondan hisobga olish"]);
+    expect(translate("ru", "salary.kind.salary_accrual", { number: 14 })).toBe("Начисление за рейс № 14");
+    expect(translate("ru", "mySalary.debt")).toBe("Вы должны компании");
+    expect(translate("ru", "cash.kind.salary_payout")).toBe("Выплата зарплаты");
+  });
+
+  it("have a text for every refusal of the server the closing can run into", async () => {
+    const { errorTextKey } = await import("./api");
+    for (const code of [...errorCodes, "wrong_status", "no_trip", "id_conflict", "already_hidden", "period_closed", "future_date", "no_rate", "not_found", "forbidden"]) {
       expect(errorTextKey(code), code).toBe(`error.${code}`);
     }
   });
