@@ -1112,7 +1112,7 @@ describe("reference exchange rates", () => {
 
       const run = spawnSync(process.execPath, ["--import", "tsx", "test/helpers/idle-app.ts"], {
         cwd: serverDir,
-        env: { ...process.env, DATABASE_URL: app.databaseUrl },
+        env: { ...process.env, DATABASE_URL: app.appDatabaseUrl },
         encoding: "utf8",
         // With a timer that held the process, it would sit here until killed: the refresh comes every three hours.
         timeout: 20_000,

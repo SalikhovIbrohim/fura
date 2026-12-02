@@ -13,8 +13,9 @@ import {
 } from "../accounts.js";
 import { botUsernameOf, googleAddressOf, publicOriginOf, telegramApiBaseOf, webhookSecretSettingOf } from "../config.js";
 import { withTransaction } from "../db.js";
+import { syncAppRole } from "./app-role.js";
 import { createInvite, inviteLinks } from "../invites.js";
-import { migrate } from "../migrate.js";
+import { migrate, migrationState } from "../migrate.js";
 import { setSheet, sheetIdOf } from "../mirrors.js";
 import { sheetHeader } from "../mirror-texts.js";
 import { cleanName } from "../names.js";
@@ -31,8 +32,15 @@ export class AdminError extends Error {}
 export const USAGE = `Usage: npm run admin -w server -- <command> [options]
 
 Commands:
-  migrate                             apply the database migrations that have not run yet
-                                      (the server does this at start too)
+  migrate                             apply the database migrations that have not run yet, as the owner of the
+                                      tables (MIGRATION_DATABASE_URL when it is set, else DATABASE_URL), and give
+                                      the application role its rights when DATABASE_URL names another role.
+                                      A server whose role owns the tables does this at start too
+  grant-app-role                      only the second half of migrate: give the role of DATABASE_URL the rights
+                                      the application needs, connected as the owner (MIGRATION_DATABASE_URL).
+                                      Applies no migration. Safe to run again
+  migration-status                    which migrations wait, and whether the role of DATABASE_URL could apply
+                                      them. Changes nothing
   create-company --name <name> [--app-name <name>]
                                       a company with its settings, currencies and the starting expense
                                       categories and income types; prints its id.
@@ -73,6 +81,9 @@ Commands:
 
 The database is DATABASE_URL (see .env.example).`;
 
+/** The commands the command line runs as the owner of the tables: MIGRATION_DATABASE_URL when it is set. */
+export const OWNER_COMMANDS: ReadonlySet<string> = new Set(["migrate", "grant-app-role"]);
+
 function required(value: string | undefined, flag: string): string {
   if (value === undefined || value.trim() === "") throw new AdminError(`${flag} is required`);
   return value.trim();
@@ -107,6 +118,8 @@ export const POLLING_WARNING =
 
 /** The settings the invite links are made of, as the server reads them. */
 export type AdminEnv = {
+  DATABASE_URL?: string;
+  MIGRATION_DATABASE_URL?: string;
   TELEGRAM_BOT_USERNAME?: string;
   PUBLIC_ORIGIN?: string;
   TELEGRAM_BOT_TOKEN?: string;
@@ -210,6 +223,22 @@ export async function runAdminCommand(
     case "migrate": {
       const applied = await migrate(pool);
       print(applied.length > 0 ? `Applied migrations: ${applied.join(", ")}` : "The database is up to date");
+      // An installation with two roles: `pool` is the owner here, and DATABASE_URL names the application.
+      const granted = env.MIGRATION_DATABASE_URL?.trim() ? await syncAppRole(pool, env.DATABASE_URL) : null;
+      if (granted) print(`The application role "${granted.appRole}" has its rights on ${granted.tables} tables (owner: "${granted.owner}")`);
+      break;
+    }
+    case "grant-app-role": {
+      if (!env.MIGRATION_DATABASE_URL?.trim()) throw new AdminError("Set MIGRATION_DATABASE_URL to the connection of the owner of the tables: DATABASE_URL then names the application role that gets the rights");
+      const granted = await syncAppRole(pool, env.DATABASE_URL);
+      if (!granted) throw new AdminError("DATABASE_URL and MIGRATION_DATABASE_URL name the same role: there is no separate application role to give rights to");
+      print(`The application role "${granted.appRole}" has its rights on ${granted.tables} tables (owner: "${granted.owner}"); it may delete from: ${granted.deleteTables.join(", ") || "nothing"}`);
+      break;
+    }
+    case "migration-status": {
+      const state = await migrationState(pool);
+      print(state.pending.length === 0 ? "The database is up to date" : `Waiting: ${state.pending.join(", ")}`);
+      print(`The role "${state.role}" ${state.canApply ? "may apply migrations (it owns the tables)" : "may not apply migrations (the application role)"}`);
       break;
     }
     case "create-company": {

@@ -25,7 +25,7 @@ describe("the admin commands of the mirrors", () => {
     app = await startTestApp();
     app.setNow(NOON);
     kit = mirrorsKit(app);
-    pool = new pg.Pool({ connectionString: app.databaseUrl });
+    pool = new pg.Pool({ connectionString: app.appDatabaseUrl });
     folder = mkdtempSync(join(tmpdir(), "safar-key-"));
     keyFile = join(folder, "service-account.json");
     writeFileSync(keyFile, JSON.stringify({ type: "service_account", client_email: app.google.account.clientEmail, private_key: app.google.account.privateKey, token_uri: app.google.account.tokenUrl }));

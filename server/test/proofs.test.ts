@@ -292,7 +292,7 @@ describe("proofs of expenses", () => {
       const lines: string[] = [];
       const failing = await import("../src/app.js").then(({ buildApp }) =>
         buildApp({
-          databaseUrl: app.databaseUrl,
+          databaseUrl: app.appDatabaseUrl,
           production: true,
           publicOrigin: "https://safar.example.com",
           telegramBotToken: TEST_BOT_TOKEN,
@@ -357,7 +357,7 @@ describe("proofs of expenses", () => {
         await other.close();
       }
       const { buildApp } = await import("../src/app.js");
-      const blind = await buildApp({ databaseUrl: app.databaseUrl, telegramBotToken: TEST_BOT_TOKEN, devLogin: true, fetch: app.telegram.fetch });
+      const blind = await buildApp({ databaseUrl: app.appDatabaseUrl, telegramBotToken: TEST_BOT_TOKEN, devLogin: true, fetch: app.telegram.fetch });
       try {
         await blind.listen({ port: 0, host: "127.0.0.1" });
         const address = blind.server.address() as { port: number };

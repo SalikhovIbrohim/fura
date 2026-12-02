@@ -240,7 +240,7 @@ describe("trips and loads", () => {
 
     it("the list above is every route the server has under /api/trips and /api/loads", async () => {
       // The server's own table of routes, read from a second instance of the app on the same database.
-      const direct = await buildApp({ databaseUrl: app.databaseUrl });
+      const direct = await buildApp({ databaseUrl: app.appDatabaseUrl });
       try {
         await direct.ready();
         const tree = direct.printRoutes({ commonPrefix: false }).split("\n");

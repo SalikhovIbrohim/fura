@@ -9,6 +9,7 @@
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:restricted": "vitest run --config vitest.restricted.config.ts",
     "admin": "node dist/admin/cli.js",
     "admin:dev": "tsx src/admin/cli.ts"
   },
