@@ -1,0 +1,6 @@
+# Caddy for Safar: HTTPS in front of the application. install.ps1 wrote this file once, on a machine that had no
+# proxy, and does not change it again. After editing it: Restart-Service SafarProxy.
+__DOMAIN__ {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:__PORT__
+}

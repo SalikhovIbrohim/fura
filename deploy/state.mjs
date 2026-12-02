@@ -5,10 +5,17 @@
 //   node deploy/state.mjs applied --settings <file>                the migrations the database has, one name a line
 //   node deploy/state.mjs split --settings <file>                  "yes" when the installation has two roles, else "no"
 //   node deploy/state.mjs owner-file --settings <file>             the path of the owner's settings file, or nothing
+//   node deploy/state.mjs address --settings <file>                where the application answers on this machine
+//   node deploy/state.mjs ports --settings <file>                  the port of the application and of the database
+//   node deploy/state.mjs key-file --settings <file>               the key file of the Google service account, or nothing
+//   node deploy/state.mjs backup-folder --settings <file>          BACKUP_DIR of the settings, or nothing when it is not set
 import { parseArgs } from "node:util";
 import { Problem, psqlRows, readInstallation } from "./lib/common.mjs";
 
-const USAGE = "Usage: node deploy/state.mjs <applied|split|owner-file> --settings <settings file> [--owner-settings <file>] [--pg-bin <folder>]";
+const USAGE = "Usage: node deploy/state.mjs <applied|split|owner-file|address|ports|key-file|backup-folder> --settings <settings file> [--owner-settings <file>] [--pg-bin <folder>]";
+
+/** PORT of the settings; 3000 when it is not set, as the server takes it. */
+const appPort = (settings) => (/^\d{1,5}$/.test((settings.PORT ?? "").trim()) ? Number(settings.PORT.trim()) : 3000);
 
 try {
   const { values, positionals } = parseArgs({
@@ -34,6 +41,22 @@ try {
       break;
     case "owner-file":
       if (installation.ownerPath) console.log(installation.ownerPath);
+      break;
+    case "address": {
+      // HOST of the settings when it is one address of this machine; the machine itself when it is every address.
+      const host = (installation.settings.HOST ?? "").trim();
+      const local = host === "" || host === "0.0.0.0" || host === "::" || host === "localhost" ? "127.0.0.1" : host;
+      console.log(`http://${local.includes(":") ? `[${local}]` : local}:${appPort(installation.settings)}`);
+      break;
+    }
+    case "ports":
+      console.log(`${appPort(installation.settings)} ${installation.app.port}`);
+      break;
+    case "key-file":
+      if (installation.settings.GOOGLE_SERVICE_ACCOUNT_FILE?.trim()) console.log(installation.settings.GOOGLE_SERVICE_ACCOUNT_FILE.trim());
+      break;
+    case "backup-folder":
+      if (installation.settings.BACKUP_DIR?.trim()) console.log(installation.settings.BACKUP_DIR.trim());
       break;
     default:
       console.error(USAGE);

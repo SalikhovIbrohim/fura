@@ -46,7 +46,8 @@ async function webhookOf(settings, fetchImpl) {
  *                   acl      [{ path, broad: [string] }]  secret files and the wide groups that may read them
  *                   task     { name, exists, state, lastResult }
  */
-export async function runChecks({ installation, appDir, defaultBackupFolder, facts = {}, fetch: fetchImpl = fetch, now = new Date() }) {
+export async function runChecks({ installation, appDir, defaultBackupFolder, facts: givenFacts = {}, fetch: fetchImpl = fetch, now = new Date() }) {
+  const facts = plainFacts(givenFacts);
   const { settings, app, split } = installation;
   const results = [];
   const add = (code, level, text, extra = {}) => results.push({ code, level, text, ...extra });
@@ -131,6 +132,7 @@ export async function runChecks({ installation, appDir, defaultBackupFolder, fac
     const folder = backupFolder({ settings, defaultFolder: defaultBackupFolder });
     if (facts.task && !facts.task.exists) add("backup-task", "fail", "Ежедневная копия базы не настроена: задачи в планировщике нет.", { fix: script("schedule-backup.ps1"), step: true });
     else if (facts.task && /disabled/i.test(String(facts.task.state))) add("backup-task", "fail", `Задача ежедневной копии «${facts.task.name}» отключена.`, { fix: `Enable-ScheduledTask -TaskName "${facts.task.name}"` });
+    else if (facts.task) add("backup-task", "ok", `Ежедневная копия настроена: задача «${facts.task.name}» в планировщике.`);
     const status = await copyStatus({ folder, database: installation.owner.database, now });
     if (!status.newest) add("backup", "fail", `Копий базы нет (папка ${folder}).`, { fix: script("backup.ps1") });
     else if (status.ageHours > TWO_DAYS_HOURS) add("backup", "fail", `Последняя копия базы сделана ${hours(status.ageHours)} назад (${status.newest.name}): старше двух дней.`, { fix: script("backup.ps1") });
@@ -171,6 +173,26 @@ export async function runChecks({ installation, appDir, defaultBackupFolder, fac
 }
 
 /** The results as lines for the console: every result, then how many failed. */
+/**
+ * The facts as plain arrays and objects. Windows PowerShell 5.1 (ConvertTo-Json) writes an array as
+ * {"value": [...], "Count": n} when the array object was touched by its type system, and an array of one item may
+ * arrive as the item itself; neither must turn "the port is open" into "nothing found".
+ */
+export function plainFacts(facts) {
+  const plain = (value) => {
+    if (Array.isArray(value)) return value.map(plain);
+    if (value === null || typeof value !== "object") return value;
+    const keys = Object.keys(value);
+    if (keys.length === 2 && Array.isArray(value.value) && typeof value.Count === "number") return value.value.map(plain);
+    return Object.fromEntries(keys.map((key) => [key, plain(value[key])]));
+  };
+  const list = (value) => (value === undefined || value === null ? value : Array.isArray(value) ? value : [value]);
+  const result = plain(facts ?? {});
+  for (const key of ["listeners", "firewall", "acl"]) if (key in result) result[key] = list(result[key]);
+  if (Array.isArray(result.acl)) result.acl = result.acl.map((item) => (item && typeof item === "object" ? { ...item, broad: list(item.broad) ?? [] } : item));
+  return result;
+}
+
 export function formatReport(results) {
   const mark = { ok: "ok  ", warn: "ВНИМАНИЕ", fail: "ОШИБКА" };
   const lines = [];

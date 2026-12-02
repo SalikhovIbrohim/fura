@@ -363,7 +363,8 @@ describe("the report of what is wrong with an installation", () => {
 
   it("an installation in order: everything is right, and the one open step is that copies do not leave the machine", async () => {
     const results = await check(good);
-    expect(levels(results)).toEqual({ service: "ok", health: "ok", listen: "ok", firewall: "ok", secrets: "ok", migrations: "ok", role: "ok", backup: "ok", offsite: "warn", webhook: "ok" });
+    expect(levels(results)).toEqual({ service: "ok", health: "ok", listen: "ok", firewall: "ok", secrets: "ok", migrations: "ok", role: "ok", "backup-task": "ok", backup: "ok", offsite: "warn", webhook: "ok" });
+    expect(one(results, "backup-task").text).toBe("Ежедневная копия настроена: задача «Safar backup» в планировщике.");
     expect(one(results, "role").text).toBe(`Приложение работает под ограниченной ролью ${good.appRole}: менять схему, очищать таблицы и удалять записи журнала она не может.`);
     const report: string[] = formatReport(results);
     expect(report.at(-1)).toBe("Ошибок нет, предупреждений: 1.");
@@ -406,6 +407,14 @@ describe("the report of what is wrong with an installation", () => {
     expect(one(open, "listen")).toMatchObject({ level: "fail", text: "Порт приложения 3100 открыт наружу (слушает 0.0.0.0).", fix: "HOST=127.0.0.1" });
     expect(one(open, "database-listen").level).toBe("warn");
     expect(one(open, "firewall")).toMatchObject({ level: "fail", text: expect.stringContaining("Safar 3100") });
+
+    // The same facts the way Windows PowerShell 5.1 may write them: an array wrapped with its count, one item bare.
+    const wrapped = await check(good, {
+      facts: { ...goodFacts(), listeners: { value: [{ port: 3100, address: "0.0.0.0" }], Count: 1 }, firewall: "Safar 3100", acl: { path: "C:\\safar\\config\\safar.env", broad: "BUILTIN\\Users" } },
+    });
+    expect(one(wrapped, "listen").level).toBe("fail");
+    expect(one(wrapped, "firewall")).toMatchObject({ level: "fail", text: expect.stringContaining("Safar 3100") });
+    expect(one(wrapped, "secrets")).toMatchObject({ level: "fail", text: expect.stringContaining("BUILTIN\\Users") });
 
     const everywhere = join(good.root, "everywhere.env");
     await writeFile(everywhere, (await readFile(good.settingsPath, "utf8")).replace("HOST=127.0.0.1", "HOST=0.0.0.0"));
