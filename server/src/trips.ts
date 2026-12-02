@@ -577,7 +577,12 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
         columns.number = body.number;
       }
       if (body.salaryMinor !== undefined) columns.salary_minor = salaryOf(body.salaryMinor);
-      if (body.odometerStartKm !== undefined) columns.odometer_start_km = body.odometerStartKm;
+      if (body.odometerStartKm !== undefined) {
+        // A trip is closed with both readings (closing.ts refuses one whose start is empty): from then on the
+        // reading at its start is corrected, not emptied, or the distance of the trip would be lost after all.
+        if (body.odometerStartKm === null && current.status === "closed_by_driver") throw conflict("odometer_start_missing");
+        columns.odometer_start_km = body.odometerStartKm;
+      }
       if (body.odometerEndKm !== undefined) {
         // The reading the trip was closed with, corrected: there is one only once the trip is closed, and after
         // that only the admin corrects (the same rule as for what the trip holds).

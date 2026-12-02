@@ -514,7 +514,8 @@ describe("trips and loads", () => {
       await refused(await patchTrip(fleet.owner, trip.id, { number: taken.number }), 409, "number_taken");
 
       await closeByDriver(trip.id);
-      expect((await ok<{ trip: Trip }>(await patchTrip(fleet.admin, trip.id, { salaryMinor: "0", odometerStartKm: null }))).trip).toMatchObject({ status: "closed_by_driver", salaryMinor: "0", odometerStartKm: null });
+      // The reading at the start is still corrected; it is no longer emptied, now that a trip is closed with both readings (closing.test.ts).
+      expect((await ok<{ trip: Trip }>(await patchTrip(fleet.admin, trip.id, { salaryMinor: "0", odometerStartKm: 250100 }))).trip).toMatchObject({ status: "closed_by_driver", salaryMinor: "0", odometerStartKm: 250100 });
 
       await confirm(trip.id);
       await refused(await patchTrip(fleet.admin, trip.id, { salaryMinor: "40000" }), 409, "wrong_status");

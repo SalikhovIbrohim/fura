@@ -454,7 +454,11 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                 toast(t("trips.confirmed"));
                 page.refresh();
               }}
-              onStale={page.refresh}
+              onStale={(why) => {
+                // The card goes with the refresh (the trip no longer waits), so what the server said is said here.
+                toast(t(why), "warn");
+                page.refresh();
+              }}
             />
           )}
 
@@ -572,8 +576,8 @@ type ConfirmCardProps = {
   detail: TripDetail;
   currencies: readonly Currency[];
   onConfirmed: () => void;
-  /** The trip turned out to be confirmed already, or not closed any more: the page is read again. */
-  onStale: () => void;
+  /** The trip turned out to be confirmed already, or not closed any more: the page is read again, and told why. */
+  onStale: (why: TextKey) => void;
 };
 
 /**
@@ -616,7 +620,7 @@ function ConfirmCard({ detail, currencies, onConfirmed, onStale }: ConfirmCardPr
       await refused(caught);
       setError(errorTextKey(caught));
       // Somebody else confirmed it meanwhile: the page shows the trip as it stands.
-      if (isApiError(caught, "already_confirmed") || isApiError(caught, "wrong_status")) onStale();
+      if (isApiError(caught, "already_confirmed") || isApiError(caught, "wrong_status")) onStale(errorTextKey(caught));
     } finally {
       setBusy(false);
     }

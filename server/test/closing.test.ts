@@ -488,6 +488,26 @@ describe("closing a trip and the driver's salary", () => {
       await kit.refused(await patchJson(app, `/api/trips/${moving.trip.id}`, { odometerEndKm: 200_000 }, company.admin), 409, "wrong_status");
       expect((await kit.tripRow(moving.trip.id)).odometer_end_km).toBeNull();
     });
+
+    it("the reading at the start of a closed trip is corrected, not emptied: the trip was closed with both, and keeps both", async () => {
+      const { trip } = await closedTrip();
+      const patch = (cookie: string, body: object) => patchJson(app, `/api/trips/${trip.id}`, body, cookie);
+      const readings = async () => (await app.query<{ start: number | null; end: number | null }>("SELECT odometer_start_km AS start, odometer_end_km AS end FROM trips WHERE id = $1", [trip.id]))[0];
+
+      // Emptied, the distance of the trip would be lost after all: the closing asked for both readings for nothing.
+      for (const cookie of [company.owner, company.admin]) await kit.refused(await patch(cookie, { odometerStartKm: null }), 409, "odometer_start_missing");
+      // Along with something else: nothing of the request is kept.
+      await kit.refused(await patch(company.owner, { odometerStartKm: null, salaryMinor: "31000" }), 409, "odometer_start_missing");
+      expect(await readings()).toEqual({ start: 100_000, end: 101_500 });
+      expect((await kit.tripRow(trip.id)).salary_minor).toBe("30000");
+      // Corrected it still is, by the owner too.
+      expect((await kit.ok<{ trip: Trip }>(await patch(company.owner, { odometerStartKm: 100_200 }))).trip.odometerStartKm).toBe(100_200);
+      expect(await readings()).toEqual({ start: 100_200, end: 101_500 });
+      // A trip on the road may still have its start emptied: it is not closed until the start is back.
+      const moving = await onRoad();
+      await kit.ok(await patchJson(app, `/api/trips/${moving.trip.id}`, { odometerStartKm: null }, company.owner));
+      await kit.refused(await kit.closeMine(moving.driver.cookie), 409, "odometer_start_missing");
+    });
   });
 
   describe("what the owner sees before he confirms", () => {
@@ -668,6 +688,32 @@ describe("closing a trip and the driver's salary", () => {
       expect(await kit.salaryOf(company, driver.id)).toEqual({ accruedUsdMinor: "30000", paidUsdMinor: "0", payableUsdMinor: "30000" });
       // 10 000 000.00 soums at 12 800: revalued once, to 781.25.
       expect(await kit.totals(company.id, "driver_wallet", driver.id)).toEqual({ UZS: ["1000000000", "78125"] });
+    });
+
+    it("asked again with the same ids and another salary it is 409 already_confirmed: the first salary stands and is not passed off as the second", async () => {
+      const { driver, trip } = await closedTrip({ salaryMinor: "30000" });
+      // The owner confirms with 310.00; the answer is lost on the way back.
+      const { body, answer } = await kit.confirmed(company, trip.id, { salaryMinor: "31000" });
+      const documents = await kit.count("documents WHERE company_id = $1", [company.id]);
+
+      // He changes the salary on the same card (the same ids) and presses again: told that the trip is confirmed.
+      await kit.refused(await kit.confirmTripAs(company.owner, trip.id, { ...body, salaryMinor: "35000" }), 409, "already_confirmed");
+      await kit.refused(await kit.confirmTripAs(company.owner, trip.id, { ...body, salaryMinor: "0" }), 409, "already_confirmed");
+      // The salary the trip had before the confirmation changed it is not the one that was confirmed either.
+      await kit.refused(await kit.confirmTripAs(company.owner, trip.id, { ...body, salaryMinor: "30000" }), 409, "already_confirmed");
+      // The very same request, and the one that says no salary of its own, are answered with what stands.
+      expect(await kit.ok<Confirmed>(await kit.confirmTripAs(company.owner, trip.id, body))).toEqual(answer);
+      expect(await kit.ok<Confirmed>(await kit.confirmTripAs(company.owner, trip.id, { salaryDocumentId: body.salaryDocumentId, revaluationDocumentId: body.revaluationDocumentId }))).toEqual(answer);
+      expect(await kit.count("documents WHERE company_id = $1", [company.id])).toBe(documents);
+      expect(await kit.tripRow(trip.id)).toMatchObject({ salary_minor: "31000", salary_document_id: body.salaryDocumentId });
+      expect(await kit.salaryOf(company, driver.id)).toEqual({ accruedUsdMinor: "31000", paidUsdMinor: "0", payableUsdMinor: "31000" });
+
+      // The admin corrects the salary since: the first request is still the first request, by the accrual it wrote.
+      const corrected = uuid();
+      await kit.ok(await kit.putSalary(company.admin, trip.id, "33000", corrected));
+      expect((await kit.ok<Confirmed>(await kit.confirmTripAs(company.owner, trip.id, body))).trip.salaryMinor).toBe("33000");
+      await kit.refused(await kit.confirmTripAs(company.owner, trip.id, { ...body, salaryMinor: "33000" }), 409, "already_confirmed");
+      expect(await kit.tripDocuments(trip.id, "salary_accrual")).toEqual([corrected]);
     });
 
     it("a trip confirmed with no salary answers a repeat that asks for none, and refuses one that asks for a salary", async () => {

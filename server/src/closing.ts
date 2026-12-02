@@ -36,9 +36,11 @@ import { ODOMETER, SALARY, tripOf, type TripStatus } from "./trips.js";
  * ASKED TWICE. The row of the trip is locked for every step, so two requests go one after the other, and the second
  * finds the trip where the first left it. A confirmation of a trip that is confirmed already answers the trip as it
  * stands (200) when it can be the request that confirmed it: it names the accrual the trip points at (or an earlier
- * version of it), or the trip has no accrual and the request asks for no salary. Any other is 409
- * `already_confirmed`. The database would refuse a second accrual on its own (one accrual that stands per trip: the
- * journal answers `duplicate`), and that too is answered `already_confirmed`.
+ * version of it) and asks for no other salary than that accrual carries, or the trip has no accrual and the request
+ * asks for no salary. Any other is 409 `already_confirmed`: other ids, and the same ids with another salary (the
+ * answer was lost and the owner changed the salary before he pressed again). The database would refuse a second
+ * accrual on its own (one accrual that stands per trip: the journal answers `duplicate`), and that too is answered
+ * `already_confirmed`.
  *
  * THE REVALUATION OF A WALLET (`revalueWallet`)
  *
@@ -253,7 +255,18 @@ export async function confirmTrip(client: pg.PoolClient, acting: Acting, tripId:
 
   if (trip.status === "confirmed") {
     // Asked again. The same request, when it can be the one that confirmed the trip: it is answered with what stands.
-    const same = trip.salary_document_id !== null ? (await documentVersions(client, companyId, trip.salary_document_id)).includes(body.salaryDocumentId) : asked === null || BigInt(asked) === 0n;
+    let same: boolean;
+    if (trip.salary_document_id === null) same = asked === null || BigInt(asked) === 0n;
+    else {
+      same = (await documentVersions(client, companyId, trip.salary_document_id)).includes(body.salaryDocumentId);
+      // The accrual it names, with another salary than that accrual carries: not the request that wrote it. (The
+      // answer was lost, the owner changed the salary and pressed again: he is told that the trip is confirmed, not
+      // shown a trip with the first salary as though the second had been taken.)
+      if (same && asked !== null) {
+        const accrued = (await getDocument(client, companyId, body.salaryDocumentId))?.lines.find((line) => line.account === "driver_payable");
+        same = accrued !== undefined && -accrued.amountMinor === BigInt(asked);
+      }
+    }
     if (!same) throw conflict("already_confirmed");
     const revaluation = await getDocument(client, companyId, body.revaluationDocumentId);
     return { confirmed: false, salaryDocumentId: trip.salary_document_id, revaluationDocumentId: revaluation?.kind === "revaluation" ? revaluation.id : null };
