@@ -14,3 +14,11 @@ export function isApiPath(pathname: string): boolean {
 export function withoutInviteCode(url: string): string {
   return url.replace(/([?&](?:invite|tgWebAppStartParam|startapp)=)[^&#]*/gi, "$1[redacted]");
 }
+
+/**
+ * A request URL as it is logged: without the code of an invite link, and without the ticket of a link to the file of a
+ * report ("?ticket=...", reports.ts), which lets its bearer read that file while it lasts.
+ */
+export function loggableUrl(url: string): string {
+  return withoutInviteCode(url).replace(/([?&]ticket=)[^&#]*/gi, "$1[redacted]");
+}

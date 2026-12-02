@@ -22,9 +22,10 @@ import { createMonthEnd, registerMonthEnd, type MonthEnd } from "./month-end.js"
 import { createNotifier, registerNotifications, startDailyCheck } from "./notifications.js";
 import { registerOpening } from "./opening.js";
 import { createOutboxWorker, type OutboxRow, type OutboxWorker } from "./outbox.js";
-import { isApiPath, pathnameOf, withoutInviteCode } from "./paths.js";
+import { isApiPath, loggableUrl, pathnameOf } from "./paths.js";
 import { registerPayments } from "./payments.js";
 import { createProofs, registerProofs } from "./proofs.js";
+import { registerReports } from "./reports.js";
 import { registerRates, startRatesRefresh } from "./rates.js";
 import { createSheetMirror } from "./sheet-mirror.js";
 import { sheetsClient, type ServiceAccount } from "./sheets-api.js";
@@ -166,11 +167,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     redact: ["req.headers.cookie", "req.headers.authorization", 'res.headers["set-cookie"]'],
     serializers: {
       // What Fastify logs of a request by default, except that the code of an invite link ("/?invite=...", a
-      // secret that lets its bearer in) never reaches the log.
+      // secret that lets its bearer in) and the ticket of a link to a report's file never reach the log.
       req(request: FastifyRequest) {
         return {
           method: request.method,
-          url: withoutInviteCode(request.url),
+          url: loggableUrl(request.url),
           host: request.host,
           remoteAddress: request.ip,
           remotePort: request.socket?.remotePort,
@@ -368,6 +369,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerHistory(app, { pool: database.pool });
   await registerMirrors(app, { pool: database.pool, now, timeZone, group: groupMirror, sheet: sheetMirror, notifier, botConfigured: mirrorBot !== null });
   await registerNotifications(app, { pool: database.pool, notifier, botLink: proofs.botLink });
+  await registerReports(app, { pool: database.pool, now, timeZone, monthEnd });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({
