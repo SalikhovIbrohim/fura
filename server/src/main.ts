@@ -41,6 +41,10 @@ const app = await buildApp({
   devLogin: config.devLogin,
   timeZone: config.timeZone,
   ratesAutoRefresh: config.ratesAutoRefresh,
+  // The months that have ended are revalued and closed by the server itself, unless MONTH_CLOSE_AUTO=0.
+  monthClose: config.monthCloseAuto,
+  // An installation that does not go to the bank for today's rates does not go there for a month-end either.
+  monthEndAsksBank: config.ratesAutoRefresh,
   googleServiceAccount,
   googleApiBase: config.googleApiBase,
   googleTokenUrl: config.googleTokenUrl,

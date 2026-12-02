@@ -22,6 +22,9 @@ const ICONS = {
   wallet: "M4 7.5A2.5 2.5 0 0 1 6.5 5H17a1 1 0 0 1 1 1v2M4 7.5V17a2 2 0 0 0 2 2h13a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H6.5A2.5 2.5 0 0 1 4 7.5zM16.5 13.5h.01",
   // A truck: the cab, the box and two wheels.
   truck: "M2.5 6.5h11v9.5h-11zM13.5 10h4l3 3.2V16h-7zM6.5 19a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6zM17 19a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z",
+  // A calendar with a tick: the month that is closed. A flag: the day the books start.
+  calendar: "M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM4 10h16M8 3v4M16 3v4M9 15.2l2 2 4-4",
+  flag: "M5 21V4M5 4.5h12.5l-2.5 4 2.5 4H5",
 } as const;
 
 export type IconName = keyof typeof ICONS;

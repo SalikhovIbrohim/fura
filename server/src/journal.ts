@@ -54,6 +54,8 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  * THE OWNERS ARE TOLD OF AN OVERDRAWN WALLET FROM HERE. Every document the three functions above write is shown to
  * `noteWalletChange` (notify.ts) in the same transaction: when it took money out of a driver's wallet and left the
  * wallet worth less than nothing, a row of `notifications` is written for the owners. Nothing is sent from here.
+ * Two kinds are never shown to it (`isQuiet`): a revaluation, which moves no money, and an opening balance with its
+ * correction and its cancellation, which is the books being entered and not money a driver spent.
  *
  *   getDocument, documentVersions: reading a document, and the chain of its versions.
  *   accountTotals, cashBalances: the sums every balance is: by account, dimensions and period, per currency.
@@ -850,9 +852,15 @@ export async function postDocument(client: pg.PoolClient, input: DocumentInput):
   if (asked.docDate > businessDay(input.at, input.timeZone)) throw new JournalError("future_date", `${asked.docDate} is after today`);
   if (isClosed(asked.docDate, closedThrough)) throw new JournalError("period_closed", `${asked.docDate} is in a period closed through ${closedThrough}`);
   const posted = await write(client, input, asked, input.mirror !== false);
-  if (posted.created) await noteWalletChange(client, input, posted.document);
+  if (posted.created && !isQuiet(posted.document.kind)) await noteWalletChange(client, input, posted.document);
   return posted;
 }
+
+/**
+ * The kinds that never tell the owners of an overdrawn wallet: a revaluation moves no money, and an opening balance
+ * (its correction, its cancellation) is the books being entered, not money a driver spent.
+ */
+const isQuiet = (kind: DocumentKind): boolean => kind === "revaluation" || kind === "opening_balance";
 
 export type ReverseInput = Acting & { documentId: string };
 export type ReverseResult = { original: PostedDocument; reversal: PostedDocument };
@@ -917,7 +925,7 @@ export async function reverseDocument(client: pg.PoolClient, input: ReverseInput
   if (original.hiddenAt !== null) throw new JournalError("already_hidden", `document ${original.id} is reversed already`);
   const reversed = await reverse(client, input, original, closedThrough);
   // The reversal carries the lines of the original with the signs turned: a confirmation taken back takes money out of a wallet.
-  await noteWalletChange(client, input, reversed.reversal);
+  if (!isQuiet(original.kind)) await noteWalletChange(client, input, reversed.reversal);
   return reversed;
 }
 
@@ -998,7 +1006,7 @@ export async function replaceDocument(client: pg.PoolClient, input: ReplaceInput
   if (!posted.created) throw new JournalError("id_conflict", `document ${asked.id} is there already`);
   await guarded(() => client.query("UPDATE documents SET replaced_by_document_id = $3 WHERE company_id = $1 AND id = $2", [input.companyId, original.id, asked.id]));
   // One step for the wallets: the new version against the one it replaced.
-  await noteWalletChange(client, input, posted.document, original);
+  if (!isQuiet(original.kind)) await noteWalletChange(client, input, posted.document, original);
   return { original: (await getDocument(client, input.companyId, original.id))!, reversal, document: posted.document, created: true };
 }
 

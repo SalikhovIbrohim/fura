@@ -766,7 +766,10 @@ describe("the cash desk", () => {
         await posted(await spend(company.owner, expenseBody(company))),
       ];
 
-      for (const operation of made) {
+      // The opening balance is no longer cancelled once money of its currency has moved through the desk (opening.ts):
+      // it goes last, when the operations after it are cancelled themselves.
+      await refused(await cancel(company.owner, made[0]!.id), 409, "opening_in_use");
+      for (const operation of [...made.slice(1), made[0]!]) {
         expect((await posted(await cancel(company.owner, operation.id), 200)).hiddenAt).not.toBeNull();
         await refused(await cancel(company.owner, operation.id), 409, "already_hidden");
       }

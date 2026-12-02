@@ -422,4 +422,12 @@ describe("the settings of the rates", () => {
     expect(loadConfig({ ...base, RATES_AUTO_REFRESH: "0" }).ratesAutoRefresh).toBe(false);
     expect(() => loadConfig({ ...base, RATES_AUTO_REFRESH: "no" })).toThrow(/RATES_AUTO_REFRESH must be 1 .* or 0/);
   });
+
+  it("the months that have ended are closed in the background unless MONTH_CLOSE_AUTO=0", () => {
+    expect(loadConfig(base).monthCloseAuto).toBe(true);
+    expect(loadConfig({ ...base, MONTH_CLOSE_AUTO: "1" }).monthCloseAuto).toBe(true);
+    expect(loadConfig({ ...base, MONTH_CLOSE_AUTO: "" }).monthCloseAuto).toBe(true);
+    expect(loadConfig({ ...base, MONTH_CLOSE_AUTO: "0" }).monthCloseAuto).toBe(false);
+    expect(() => loadConfig({ ...base, MONTH_CLOSE_AUTO: "off" })).toThrow(/MONTH_CLOSE_AUTO must be 1 .* or 0/);
+  });
 });

@@ -5,6 +5,7 @@ import { buildApp } from "../../src/app.js";
 import { withTransaction } from "../../src/db.js";
 import { migrate } from "../../src/migrate.js";
 import { bankStub, type BankStub } from "./bank.js";
+import type { MonthEnd } from "../../src/month-end.js";
 import type { OutboxRow, OutboxWorker } from "../../src/outbox.js";
 import { webhookSecretOf, webhookUrlOf } from "../../src/telegram-bot.js";
 import { TEST_BOT_TOKEN, botStub, type BotStub } from "./bot.js";
@@ -40,6 +41,8 @@ export type TestApp = {
   readonly google: GoogleStub;
   /** The worker of the queue of the mirrors and of the notifications. No timer runs unless the test asked: a test calls `outbox.tick()`. */
   readonly outbox: OutboxWorker;
+  /** The closing of the months. No timer runs unless the test asked: a test calls `monthEnd.tick()`. */
+  readonly monthEnd: MonthEnd;
   /** Every route the application has registered: its method and its path as declared ("/api/trips/:id"). */
   readonly routes: ReadonlyArray<{ method: string; url: string }>;
   close(): Promise<void>;
@@ -76,6 +79,10 @@ type StartOptions = {
   google?: boolean;
   /** The timer of the worker of the queue: off unless said. */
   outboxWorker?: boolean | { everyMs: number };
+  /** The timer that closes the months: off unless said. */
+  monthClose?: boolean | { firstAfterMs: number; everyMs: number };
+  /** `false`: a month-end never asks the bank for a missing rate (the installation runs with RATES_AUTO_REFRESH=0). */
+  monthEndAsksBank?: boolean;
   /** The timer of the daily check of overdue loads: off unless said. */
   dailyNotifications?: boolean | { everyMs: number };
   notifyHour?: number;
@@ -139,6 +146,8 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       ratesAutoRefresh: options.ratesAutoRefresh,
       googleServiceAccount: options.google === false ? undefined : google.account,
       outboxWorker: options.outboxWorker,
+      monthClose: options.monthClose,
+      monthEndAsksBank: options.monthEndAsksBank,
       dailyNotifications: options.dailyNotifications,
       notifyHour: options.notifyHour,
       mirrorPacing: { group: options.mirrorPacing?.group ?? unpaced, sheet: options.mirrorPacing?.sheet ?? unpaced, private: options.mirrorPacing?.private ?? unpaced },
@@ -177,6 +186,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
     telegram,
     google,
     outbox: app.outbox,
+    monthEnd: app.monthEnd,
     routes: app.routeList,
     close: stopAll,
   };

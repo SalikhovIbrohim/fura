@@ -19,6 +19,10 @@ type SectionInfo = {
  * The others open at the home screen. The money on the drivers' hands has no section of its own for the owner and the
  * admin: the bottom bar of a phone is full (four sections and the settings), so it is a tab of the cash desk, two taps
  * away like everything else.
+ *
+ * The closing of the month and the launch day (the opening balances) are the admin's alone, like the people and the
+ * reference lists: on a phone they open from the settings. An owner reads through which day the periods are closed
+ * in his settings.
  */
 export const SECTIONS = {
   home: { label: "section.home", icon: "home", roles: ["admin", "owner", "office"] },
@@ -28,6 +32,8 @@ export const SECTIONS = {
   debts: { label: "section.debts", icon: "debts", roles: ["admin", "owner"] },
   people: { label: "section.people", icon: "people", roles: ["admin"] },
   reference: { label: "section.reference", icon: "book", roles: ["admin"] },
+  closing: { label: "section.closing", icon: "calendar", roles: ["admin"] },
+  launch: { label: "section.launch", icon: "flag", roles: ["admin"] },
   settings: { label: "section.settings", icon: "settings", roles: ROLES },
 } as const satisfies Record<string, SectionInfo>;
 

@@ -415,3 +415,37 @@ describe("the words of the closing of a trip and of the salary", () => {
     }
   });
 });
+
+describe("the words of the closing of the month and of the launch day", () => {
+  const keys = (Object.keys(DICTIONARY.ru) as TextKey[]).filter((key) => /^(closing|launch)\./.test(key));
+  const others: TextKey[] = ["section.closing", "section.launch", "wallet.movement.opening_balance"];
+  const errorCodes = ["opening_in_use", "stale", "not_due", "month_due", "already_closed"];
+
+  it("are there in both languages, each a text of its own", () => {
+    expect(keys.length).toBeGreaterThanOrEqual(100);
+    for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
+      expect(DICTIONARY.ru[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).not.toBe(DICTIONARY.ru[key]);
+    }
+  });
+
+  it("name the two sections of the admin, the three kinds of balance and the button that closes a month", () => {
+    expect(translate("ru", "section.closing")).toBe("Закрытие");
+    expect(translate("uz", "section.closing")).toBe("Oyni yopish");
+    expect(translate("ru", "section.launch")).toBe("Запуск");
+    expect(translate("uz", "section.launch")).toBe("Boshlanish");
+    expect(translate("ru", "closing.kind.wallet")).toBe("Кошельки водителей");
+    expect(translate("uz", "closing.kind.debt")).toBe("Mijozlar qarzlari");
+    expect(translate("ru", "closing.run", { day: "31.10.2026" })).toBe("Закрыть месяц по 31.10.2026");
+    expect(translate("uz", "closing.run", { day: "31.10.2026" })).toBe("31.10.2026 gacha boʻlgan oyni yopish");
+  });
+
+  it("fill in the day of a closing, the currencies that lack a rate and what is left of an opening debt", () => {
+    expect(translate("ru", "closing.period.through", { day: "30.11.2026" })).toBe("Закрыто по 30.11.2026");
+    expect(translate("ru", "closing.missingRates", { day: "31.10.2026", currencies: "RUB, UZS" })).toContain("Нет курса на 31.10.2026: RUB, UZS.");
+    expect(translate("uz", "closing.missingRates", { day: "31.10.2026", currencies: "RUB, UZS" })).toContain("31.10.2026 sanasiga kurs yoʻq: RUB, UZS.");
+    expect(translate("ru", "launch.debt.paid", { paid: "6 000 000.00 UZS", left: "0.00 UZS" })).toBe("оплачено 6 000 000.00 UZS, осталось 0.00 UZS");
+    expect(translate("uz", "launch.debt.since", { day: "20.09.2026" })).toBe("qarz 20.09.2026 dan beri");
+  });
+});
