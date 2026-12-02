@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { APP_DELETE_TABLES, AppRoleError, grantAppRole, migrateAtStart, syncAppRole, userOf } from "../src/admin/app-role.js";
+import { APP_APPEND_ONLY_TABLES, APP_DELETE_TABLES, AppRoleError, grantAppRole, migrateAtStart, syncAppRole, userOf } from "../src/admin/app-role.js";
 import { DatabaseSetupError, migrate, migrationState } from "../src/migrate.js";
 import { get, signInAs } from "./helpers/http.js";
 import { RESTRICTED, TEST_APP_ROLE, createBlankDatabase, startTestApp, type TestApp } from "./helpers/test-app.js";
@@ -151,6 +151,19 @@ describe("the application role in the database", () => {
     expect(await refusal(restricted, "UPDATE schema_migrations SET name = name")).toBe(PERMISSION_DENIED);
   });
 
+  it("adds to the history of changes through the trigger and cannot rewrite it", async () => {
+    // The generic trigger writes audit_log with the rights of the role whose statement fired it: that still works.
+    const before = (await owner.query("SELECT count(*)::int AS n FROM audit_log")).rows[0].n;
+    expect(await refusal(restricted, "UPDATE memberships SET name = name || ' Jr'")).toBe("accepted");
+    const rows = (await owner.query<{ id: string }>("SELECT id::text FROM audit_log ORDER BY id")).rows;
+    expect(rows.length).toBe(before + 1);
+    // No trigger guards these rows: without the right to UPDATE taken away, who changed what could be rewritten.
+    expect(await refusal(restricted, "UPDATE audit_log SET user_id = NULL")).toBe(PERMISSION_DENIED);
+    expect(await refusal(restricted, `UPDATE audit_log SET before = '{}'::jsonb, after = '{}'::jsonb WHERE id = ${rows.at(-1)!.id}`)).toBe(PERMISSION_DENIED);
+    expect(await refusal(restricted, "DELETE FROM audit_log")).toBe(PERMISSION_DENIED);
+    expect((await restricted.query("SELECT count(*)::int AS n FROM audit_log")).rows[0].n).toBe(before + 1);
+  });
+
   it("can use a table and a sequence a later migration makes without another step, and still not delete, truncate or own them", async () => {
     await owner.query("CREATE TABLE later_things (id serial PRIMARY KEY, name text NOT NULL)");
     try {
@@ -244,6 +257,12 @@ describe("what the application deletes", () => {
       for (const match of code.matchAll(/\bDELETE\s+FROM\s+(?:ONLY\s+)?"?([a-z_][a-z0-9_]*)"?/gi)) found.add(match[1]!.toLowerCase());
     }
     expect([...found].sort()).toEqual([...APP_DELETE_TABLES].sort());
+    // Nor does anything update what the application role may only add to.
+    expect(APP_APPEND_ONLY_TABLES).toEqual(["audit_log"]);
+    for (const file of [...sources(`${serverDir}src`, ".ts"), ...sources(`${serverDir}migrations`, ".sql")]) {
+      const code = readFileSync(file, "utf8").replace(/--.*$/gm, "").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+      for (const table of APP_APPEND_ONLY_TABLES) expect(new RegExp(`\\bUPDATE\\s+(?:ONLY\\s+)?"?${table}\\b`, "i").test(code), `${file} updates ${table}`).toBe(false);
+    }
     // And nothing in the application truncates.
     for (const file of sources(`${serverDir}src`, ".ts")) {
       if (file.endsWith("app-role.ts")) continue;

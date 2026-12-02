@@ -451,6 +451,18 @@ describe("the PowerShell scripts of deploy/windows, read without running them", 
     expect(restore).toContain("if ($knowsRoles -and (Test-Path");
     expect(existsSync(join(appDir, "server", "src", "admin", "app-role.ts"))).toBe(true);
   });
+
+  it("the password of the database administrator typed for a restore is not handed to the build", () => {
+    // npm ci and the build run the scripts of the packages: the password is taken out of the environment as soon
+    // as the databases are swapped, before any of that starts.
+    const restore = source["restore.ps1"]!;
+    const swapped = restore.indexOf("'Restored the database from '");
+    const forgotten = restore.indexOf("Remove-Item Env:\\PGPASSWORD", swapped);
+    expect(swapped).toBeGreaterThan(0);
+    expect(forgotten).toBeGreaterThan(swapped);
+    expect(forgotten).toBeLessThan(restore.indexOf("Invoke-Build"));
+    expect(forgotten).toBeLessThan(restore.indexOf("'migrate'"));
+  });
 });
 
 describe("deploy/state.mjs: what the PowerShell scripts ask about the settings", () => {

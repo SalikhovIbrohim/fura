@@ -190,11 +190,20 @@ export async function archiveProofs({ proofs, rclone, connection, folder, stateP
         const form = new FormData();
         form.set("file_id", fileId);
         const file = await telegramCall(fetchImpl, proofs, "getFile", form);
-        const response = await fetchImpl(`${proofs.apiBase}/file/bot${proofs.token}/${file.file_path}`, { signal: AbortSignal.timeout(10 * 60 * 1000) });
-        if (!response.ok) throw new Problem(`Telegram did not give the file (status ${response.status})`);
+        let bytes;
+        try {
+          const response = await fetchImpl(`${proofs.apiBase}/file/bot${proofs.token}/${file.file_path}`, { signal: AbortSignal.timeout(10 * 60 * 1000) });
+          if (!response.ok) throw new Problem(`Telegram did not give the file (status ${response.status})`);
+          bytes = Buffer.from(await response.arrayBuffer());
+        } catch (error) {
+          if (error instanceof Problem) throw error;
+          // The network went away in the middle: said like any other failure to reach Telegram, and never with the
+          // address, which has the token of the bot in it.
+          throw new Problem(`Telegram cannot be reached (the file of a proof): ${withoutToken(error.cause?.code ?? error.message, proofs.token)}`);
+        }
         const target = join(staging, String(companyId));
         await mkdir(target, { recursive: true, mode: 0o700 });
-        await writeFile(join(target, `${id}-${kind}${extname(file.file_path ?? "") || ""}`), Buffer.from(await response.arrayBuffer()), { mode: 0o600 });
+        await writeFile(join(target, `${id}-${kind}${extname(file.file_path ?? "") || ""}`), bytes, { mode: 0o600 });
         fetched++;
       } catch (error) {
         if (!(error instanceof Problem)) throw error;

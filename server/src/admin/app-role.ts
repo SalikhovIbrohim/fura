@@ -7,8 +7,9 @@ import { DatabaseSetupError, migrate, migrationState } from "../migrate.js";
  *   the owner         owns the tables and applies the migrations. `MIGRATION_DATABASE_URL` names it; only the admin
  *                     command `migrate` and the scripts of deploy/ connect as it.
  *   the application   what the server and every other admin command connect as (`DATABASE_URL`). It reads and writes
- *                     rows and nothing more: no DDL, no TRUNCATE, no trigger switched off, and DELETE only where the
- *                     application really deletes (APP_DELETE_TABLES).
+ *                     rows and nothing more: no DDL, no TRUNCATE, no trigger switched off, DELETE only where the
+ *                     application really deletes (APP_DELETE_TABLES), and no UPDATE of what is only ever added to
+ *                     (APP_APPEND_ONLY_TABLES).
  *
  * An installation with one role (DATABASE_URL names the owner, MIGRATION_DATABASE_URL is not set) works as before:
  * the server applies the migrations itself when it starts. Role names are a matter of each installation, so nothing
@@ -25,6 +26,14 @@ export const APP_DELETE_TABLES: readonly string[] = ["payment_allocations", "ses
 
 /** What the application only reads: the record of the migrations is written by the owner alone. */
 const APP_READ_ONLY_TABLES: readonly string[] = ["schema_migrations"];
+
+/**
+ * What the application only adds to. `audit_log`: its rows are written by the generic trigger (an INSERT with the
+ * rights of the role whose statement fired it) and never changed by anything; no trigger guards them, so the right
+ * to UPDATE is what would let the history of who changed what be rewritten. server/test/app-role.test.ts fails when
+ * the sources or a migration start to update one of these.
+ */
+export const APP_APPEND_ONLY_TABLES: readonly string[] = ["audit_log"];
 
 /** The application role cannot be given its rights: the message is for the person who runs the server. */
 export class AppRoleError extends Error {}
@@ -86,6 +95,7 @@ export async function grantAppRole(owner: pg.Pool, appRole: string): Promise<App
       await client.query(`REVOKE ALL ON ALL TABLES IN SCHEMA public FROM ${app}`);
       await client.query(`GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO ${app}`);
       for (const table of await existing(APP_READ_ONLY_TABLES)) await client.query(`REVOKE INSERT, UPDATE ON ${quoted(table)} FROM ${app}`);
+      for (const table of await existing(APP_APPEND_ONLY_TABLES)) await client.query(`REVOKE UPDATE ON ${quoted(table)} FROM ${app}`);
       const deleteTables = await existing(APP_DELETE_TABLES);
       for (const table of deleteTables) await client.query(`GRANT DELETE ON ${quoted(table)} TO ${app}`);
       await client.query(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM ${app}`);

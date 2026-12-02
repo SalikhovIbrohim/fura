@@ -533,6 +533,29 @@ else if (args[0] !== "delete") { console.error("unknown command " + args[0]); pr
       expect(asked).toHaveLength(1);
       expect(await sendOffsite({ settings: {}, connection: owner, folder, copy })).toEqual({ configured: false, encrypted: false, sent: [], proofs: null });
     });
+
+    it("the network going away while a proof is being fetched is a failure of the proofs only: the copy is recorded as sent, the proof is asked for again next time, and the token is in no message", async () => {
+      await reset();
+      const { owner } = await read();
+      const folder = join(installation.root, "offsite-cut");
+      const copy = await makeCopy({ folder, connection: owner, now: new Date(2026, 10, 23, 3, 0, 0) });
+      const settings = { TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN, BACKUP_RCLONE_REMOTE: "stub:cut", BACKUP_RCLONE_EXE: rcloneExe };
+      // getFile answers; the download of the file itself is cut off, as fetch reports it.
+      const cut: typeof fetch = async (input) => {
+        if (String(input).includes("/file/bot")) throw new TypeError("fetch failed", { cause: Object.assign(new Error(`connect ECONNRESET ${String(input)}`), { code: "ECONNRESET" }) });
+        return new Response(JSON.stringify({ ok: true, result: { file_id: "x", file_path: "photos/x.jpg" } }), { status: 200 });
+      };
+      const result = await sendOffsite({ settings, connection: owner, folder, copy, fetch: cut });
+      expect(result.sent).toEqual([{ to: "rclone stub:cut", ok: true, detail: copy.name }]);
+      expect(result.proofs).toEqual({ ok: false, detail: "Telegram cannot be reached (the file of a proof): ECONNRESET" });
+      expect(JSON.stringify(result)).not.toContain(TEST_BOT_TOKEN);
+      const state = JSON.parse(await readFile(join(folder, "offsite-state.json"), "utf8"));
+      expect(state.lastCopy).toMatchObject({ name: copy.name, to: ["rclone stub:cut"] });
+      // Nothing was written down as fetched or skipped: the next run starts from the same proof.
+      expect(state.proofs).toBeUndefined();
+      const next = await sendOffsite({ settings: { ...settings, TELEGRAM_API_BASE: apiBase }, connection: owner, folder, copy });
+      expect(next.proofs).toEqual({ ok: true, fetched: 1, skipped: 0, waiting: 0 });
+    });
   });
 
   describe("the settings files", () => {

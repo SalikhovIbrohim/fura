@@ -147,6 +147,12 @@ Invoke-Main {
             throw (T 'restore.replace-failed' $again)
         }
         Add-LogLine -Path $restoreLog -Text ('Restored the database from ' + $copy)
+        # The administrator's password was for creating and renaming databases: the build and the programs it
+        # starts (the scripts of the packages) are not given it.
+        if ($asked) {
+            Remove-Item Env:\PGPASSWORD -ErrorAction SilentlyContinue
+            $asked = $false
+        }
 
         if ($Commit) {
             Write-Step (T 'restore.going-to-commit' $Commit)
