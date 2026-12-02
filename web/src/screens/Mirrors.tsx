@@ -25,7 +25,7 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { LANGS, type Lang, type TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
-import { STATE_TEXT, channelStateOf, dayOf, formatMoment, isSinceDay, localToday, parseDueDays, problemTextOf, setupTextOf, type ChannelState } from "@/mirrors";
+import { STATE_TEXT, channelStateOf, formatMoment, isSinceDay, localToday, parseDueDays, problemTextOf, setupTextOf, sinceChoice, type ChannelState } from "@/mirrors";
 import { useSession } from "@/session";
 import { openTelegramLink } from "@/telegram";
 import { LoadState, useLoaded } from "./reference/parts";
@@ -105,7 +105,8 @@ function QueueActions({ channel, queue, configured, reload }: { channel: MirrorC
   const { busy, run } = useAction(reload);
   const today = localToday();
   const [since, setSince] = useState<string | null>(null);
-  const day = since ?? dayOf(queue.skippedSince, today);
+  const choice = sinceChoice(queue.skippedSince, today);
+  const day = since ?? choice.value;
   if (!configured) return null;
 
   const send = (event: FormEvent) => {
@@ -129,7 +130,7 @@ function QueueActions({ channel, queue, configured, reload }: { channel: MirrorC
           <p className={small}>{t("mirrors.skipped.lead")}</p>
           <Label>
             {t("mirrors.skipped.since")}
-            <Input type="date" name="since" required value={day} max={today} onChange={(event) => setSince(event.target.value)} />
+            <Input type="date" name="since" required value={day} min={choice.min} max={today} onChange={(event) => setSince(event.target.value)} />
           </Label>
           <Button type="submit" variant="outline" disabled={busy}>
             {t("mirrors.skipped.send")}

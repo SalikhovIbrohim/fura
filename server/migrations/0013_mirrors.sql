@@ -8,6 +8,10 @@
 -- rows are marked "skipped" by the worker, and the moment a channel is configured marks whatever is still pending
 -- from before as "skipped" too. So no old event ever floods a group or a sheet; the admin sends the skipped ones on
 -- purpose, from a day he names.
+--
+-- The one exception is a database where somebody wrote into these columns by hand before there was anything to read
+-- them (a group or a sheet named, a row of the queue marked "sent" or "failed"): this file then repairs just enough
+-- for its own rules to hold, and says so where it does. A database nobody wrote into by hand is not touched.
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- company_settings: the language of the mirrors, and what the bot found out about the group
@@ -18,7 +22,24 @@ ALTER TABLE company_settings
   -- Whether the group has topics: filled when the group is bound. Without topics everything goes to the main chat.
   ADD COLUMN telegram_group_is_forum boolean NOT NULL DEFAULT false,
   -- The topic of everything that names no truck (the cash desk, the expenses of the company, the payments of clients).
-  ADD COLUMN telegram_cash_thread_id bigint,
+  ADD COLUMN telegram_cash_thread_id bigint;
+
+-- The group and the sheet had columns since the first migration and no form that wrote them: whatever stands there
+-- was typed by hand, and must not stop this file (the server would not start). What can be read is kept, what
+-- cannot is taken away, and the admin names it again in the app. Nothing here touches a database where nobody typed
+-- anything.
+--   The sheet: the id out of the address of the spreadsheet, when that is what was typed.
+UPDATE company_settings
+   SET google_sheet_id = substring(google_sheet_id from '/spreadsheets/d/([A-Za-z0-9_-]{20,100})(?:[/?#]|$)')
+ WHERE google_sheet_id IS NOT NULL AND google_sheet_id !~ '^[A-Za-z0-9_-]{20,100}$';
+--   The group: a private chat is no group; and of two companies with one group the earlier company keeps it.
+UPDATE company_settings SET telegram_group_id = NULL WHERE telegram_group_id >= 0;
+UPDATE company_settings later
+   SET telegram_group_id = NULL
+ WHERE later.telegram_group_id IS NOT NULL
+   AND EXISTS (SELECT 1 FROM company_settings earlier WHERE earlier.telegram_group_id = later.telegram_group_id AND earlier.company_id < later.company_id);
+
+ALTER TABLE company_settings
   -- A group or a supergroup has an id below zero. A private chat (above zero) is never a mirror: the events of the
   -- company would go to one person.
   ADD CONSTRAINT company_settings_telegram_group_check CHECK (telegram_group_id IS NULL OR telegram_group_id < 0),
@@ -39,7 +60,24 @@ ALTER TABLE outbox_messages
   -- The machine code of the last failure, or why the row was skipped ("not_configured", "before_configured").
   ADD COLUMN last_error text,
   -- When the channel took it.
-  ADD COLUMN sent_at timestamptz,
+  ADD COLUMN sent_at timestamptz;
+
+-- The earlier schema let a row be "sent" or "failed", though nothing in Safar ever sent one. Should the deployed
+-- database hold such a row all the same (marked by hand), it gets what the two rules below ask of it, so that they
+-- can be added: the moment it was written stands in for the moment it was sent, and "unknown" for the reason.
+UPDATE outbox_messages SET sent_at = created_at WHERE status = 'sent';
+UPDATE outbox_messages SET last_error = 'unknown' WHERE status = 'failed';
+
+-- A company whose group or sheet was named before this file (by hand, see above) has a channel that is configured
+-- from the first turn of the worker on, without the moment of configuring that skips what waited: everything the
+-- earlier tickets queued for it would go out at once. Skipped here, as that moment would have skipped it.
+UPDATE outbox_messages o
+   SET status = 'skipped', last_error = 'before_configured'
+  FROM company_settings s
+ WHERE s.company_id = o.company_id AND o.status = 'pending'
+   AND ((o.channel = 'telegram' AND s.telegram_group_id IS NOT NULL) OR (o.channel = 'sheets' AND s.google_sheet_id IS NOT NULL));
+
+ALTER TABLE outbox_messages
   ADD CONSTRAINT outbox_messages_sent_check CHECK ((status = 'sent') = (sent_at IS NOT NULL)),
   -- A row that is given up or skipped says why.
   ADD CONSTRAINT outbox_messages_reason_check CHECK (status NOT IN ('failed', 'skipped') OR last_error IS NOT NULL);

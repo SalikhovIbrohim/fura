@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MirrorsStatus, QueueStatus } from "./api";
 import { DICTIONARY, type TextKey } from "./i18n";
-import { STATE_TEXT, channelStateOf, confirmProblemOf, dayOf, formatMoment, isSinceDay, localToday, parseDueDays, problemTextOf, setupTextOf } from "./mirrors";
+import { STATE_TEXT, channelStateOf, confirmProblemOf, dayOf, formatMoment, isSinceDay, localToday, parseDueDays, problemTextOf, setupTextOf, sinceChoice } from "./mirrors";
 
 const queue = (changes: Partial<QueueStatus> = {}): QueueStatus => ({ lastSuccessAt: null, pending: 0, failed: 0, skipped: 0, skippedSince: null, problem: null, oldestFailure: null, ...changes });
 const status = (telegram: Partial<MirrorsStatus["telegram"]> = {}, sheets: Partial<MirrorsStatus["sheets"]> = {}): MirrorsStatus => ({
@@ -70,7 +70,13 @@ describe("what a channel still needs", () => {
 });
 
 describe("the day of 'send what was skipped since'", () => {
-  it("starts at the day of the oldest skipped event, by the calendar of the device, and never after today", () => {
+  it("offers today, never the oldest day: one tap must not send everything that was ever skipped", () => {
+    const old = new Date(2024, 2, 3, 12, 0, 0).toISOString();
+    expect(sinceChoice(old, "2026-11-26")).toEqual({ value: "2026-11-26", min: "2024-03-03" });
+    expect(sinceChoice(null, "2026-11-26")).toEqual({ value: "2026-11-26", min: "2026-11-26" });
+  });
+
+  it("knows the day of the oldest skipped event, by the calendar of the device, and never after today", () => {
     const noon = new Date(2026, 10, 20, 12, 0, 0);
     expect(dayOf(noon.toISOString(), "2026-11-26")).toBe("2026-11-20");
     expect(dayOf(null, "2026-11-26")).toBe("2026-11-26");

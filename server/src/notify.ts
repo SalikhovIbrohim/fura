@@ -28,6 +28,12 @@ import { NoRateError, rateOn } from "./rates.js";
  * (`notification_settings`; no row means everything is on), except the member who did it himself. One event tells a
  * person once: the partial unique indexes of `notifications` keep that, and the inserts step over what is there.
  *
+ * A NOTIFICATION NEVER COSTS THE EVENT. The two functions the forms call run inside a savepoint of the transaction of
+ * the event. Should the writing of a notification fail (a fault of this file, a rule of the database it did not
+ * foresee), the savepoint is rolled back and the event goes on and commits whole, without the notification: an expense
+ * of a driver on the road is not refused because an owner could not be told of it. The failure is said on the
+ * standard error of the process (a warning with the code SAFAR_NOTIFY), never to the person who made the entry.
+ *
  * This file is a leaf on purpose: the journal imports it, so it imports nothing that imports the forms.
  */
 
@@ -55,9 +61,29 @@ async function tellOwners(db: Queryable, input: { companyId: Id; kind: Notificat
   return written.rowCount ?? 0;
 }
 
+/**
+ * Runs the writing of a notification apart from the event it is about: inside a savepoint, so that a failure undoes
+ * what the notification wrote and nothing else, and the transaction of the event goes on. See the top of this file.
+ */
+async function apart(client: pg.PoolClient, what: string, work: () => Promise<void>): Promise<void> {
+  await client.query("SAVEPOINT safar_notify");
+  try {
+    await work();
+  } catch (error) {
+    // When this fails too the connection is gone, and with it the event: that is not the notification's doing.
+    await client.query("ROLLBACK TO SAVEPOINT safar_notify");
+    await client.query("RELEASE SAVEPOINT safar_notify");
+    process.emitWarning(`A notification (${what}) could not be written; the entry it is about was recorded without it: ${error instanceof Error ? error.message : "unknown"}`, { code: "SAFAR_NOTIFY" });
+    return;
+  }
+  await client.query("RELEASE SAVEPOINT safar_notify");
+}
+
 /** See the top of this file. */
 export async function noteTripClosed(client: pg.PoolClient, acting: Acting, tripId: Id): Promise<void> {
-  await tellOwners(client, { companyId: acting.companyId, kind: "trip_closed", tripId, at: acting.at, actor: acting.actor });
+  await apart(client, "trip_closed", async () => {
+    await tellOwners(client, { companyId: acting.companyId, kind: "trip_closed", tripId, at: acting.at, actor: acting.actor });
+  });
 }
 
 /** The balances of a driver's wallet by currency: the amounts, and what the journal carries them at. `throughSeq`: only the documents written up to that one. */
@@ -127,22 +153,25 @@ export async function noteWalletChange(client: pg.PoolClient, acting: Acting, wr
   const moves = new Map<string, Map<string, bigint>>();
   walletMoves(written, 1n, moves);
   if (replaced) walletMoves(replaced, -1n, moves);
+  // A document that moved no wallet (most of them) costs nothing here: no query, no savepoint.
   if (moves.size === 0) return;
   const today = businessDay(acting.at, acting.timeZone);
-  for (const [driverId, byCurrency] of moves) {
-    // Nothing left of the step in any currency: the wallet is where it was.
-    if ([...byCurrency.values()].every((amount) => amount === 0n)) continue;
-    const balances = await walletBalances(client, acting.companyId, driverId);
-    const value = await valuer(client, acting.companyId, today, [...balances.map((balance) => balance.currency), ...byCurrency.keys()]);
-    // The step itself at today's rates: a currency without a rate cannot have moved (the journal would have refused it).
-    const step = [...byCurrency].reduce((sum, [currency, amount]) => sum + value(currency, amount, 0n), 0n);
-    if (step >= 0n) continue;
-    const net = balances.reduce((sum, balance) => sum + value(balance.currency, balance.amountMinor, balance.usdMinor), 0n);
-    if (net >= 0n) continue;
-    await tellOwners(client, { companyId: acting.companyId, kind: "wallet_overdrawn", documentId: written.id, at: acting.at, actor: acting.actor });
-    // One row per person and document, whichever of its drivers it is about.
-    return;
-  }
+  await apart(client, "wallet_overdrawn", async () => {
+    for (const [driverId, byCurrency] of moves) {
+      // Nothing left of the step in any currency: the wallet is where it was.
+      if ([...byCurrency.values()].every((amount) => amount === 0n)) continue;
+      const balances = await walletBalances(client, acting.companyId, driverId);
+      const value = await valuer(client, acting.companyId, today, [...balances.map((balance) => balance.currency), ...byCurrency.keys()]);
+      // The step itself at today's rates: a currency without a rate cannot have moved (the journal would have refused it).
+      const step = [...byCurrency].reduce((sum, [currency, amount]) => sum + value(currency, amount, 0n), 0n);
+      if (step >= 0n) continue;
+      const net = balances.reduce((sum, balance) => sum + value(balance.currency, balance.amountMinor, balance.usdMinor), 0n);
+      if (net >= 0n) continue;
+      await tellOwners(client, { companyId: acting.companyId, kind: "wallet_overdrawn", documentId: written.id, at: acting.at, actor: acting.actor });
+      // One row per person and document, whichever of its drivers it is about.
+      return;
+    }
+  });
 }
 
 /**

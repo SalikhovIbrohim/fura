@@ -42,6 +42,9 @@ import { TelegramError, type BotClient, type ForwardedKind, type TelegramMessage
  *                sendVideoNote), as a REPLY to the message of the expense.
  *   trip_closed  one message in the topic of the truck: the trip, the driver, the kilometres, the count of expenses.
  *   A reply is sent anyway when the message it answers is gone or was never sent (`allow_sending_without_reply`).
+ *   A row keeps the chat with the id of its message ("<chat>:<message>" in `external_ref`), and a message is answered
+ *   only in the chat it was sent to: after another group was bound, nothing is a reply to a message of the old one.
+ *   An entry whose row comes up after the group was told of its end (cancelled or corrected) sends nothing.
  *   The text is plain (no parse mode), in the language of the company (`company_settings.lang`).
  *
  * PACING. Telegram takes about 20 messages a minute in one group. Each group has a bucket of 5 tokens that refills
@@ -239,6 +242,17 @@ export async function replacedBy(db: Queryable, companyId: string, documentId: s
   return found.rows[0]?.id ?? null;
 }
 
+/**
+ * What a row of the queue keeps of the message the group got for it (`outbox_messages.external_ref`): the chat and the
+ * id of the message, "-1001234567890:501". The id of a message counts within its chat only.
+ */
+export const messageRef = (chatId: string | number, messageId: number): string => `${chatId}:${messageId}`;
+
+export function parseMessageRef(ref: string | null | undefined): { chatId: string; messageId: number } | null {
+  const match = /^(-[1-9][0-9]{0,18}):([1-9][0-9]{0,15})$/.exec(ref ?? "");
+  return match ? { chatId: match[1]!, messageId: Number(match[2]) } : null;
+}
+
 const isThreadGone = (error: unknown): boolean => error instanceof TelegramError && error.code === "refused" && /thread not found|topic.?(deleted|id.?invalid)/i.test(error.description ?? "");
 const isNotForum = (error: unknown): boolean => error instanceof TelegramError && error.code === "refused" && /not a forum|forum.*(disabled|not.*enabled)/i.test(error.description ?? "");
 
@@ -319,12 +333,21 @@ export function createGroupMirror(options: GroupMirrorOptions): GroupMirror {
     return made;
   };
 
-  /** The id of the message the group got for the "created" of a document; undefined when none was sent. */
-  const messageOf = async (companyId: string, documentId: string): Promise<number | undefined> => {
+  /**
+   * The id of the message the group got for the "created" of a document; undefined when none was sent to THIS group.
+   * A row says where its message went (`external_ref` is "<id of the chat>:<id of the message>"): the ids of the
+   * messages of a group mean nothing in another one, so after the company was bound to another group nothing is sent
+   * as an answer to a message of the old one.
+   */
+  const messageOf = async (companyId: string, groupId: string, documentId: string): Promise<number | undefined> => {
     const found = await pool.query<{ external_ref: string | null }>("SELECT external_ref FROM outbox_messages WHERE company_id = $1 AND channel = 'telegram' AND event = 'created' AND document_id = $2 AND status = 'sent'", [companyId, documentId]);
-    const ref = found.rows[0]?.external_ref;
-    return ref !== null && ref !== undefined && /^[1-9][0-9]{0,15}$/.test(ref) ? Number(ref) : undefined;
+    const sent = parseMessageRef(found.rows[0]?.external_ref);
+    return sent !== null && sent.chatId === groupId ? sent.messageId : undefined;
   };
+
+  /** Whether the group was told of the end of a document already: its "hidden" was worked through (sent, given up or skipped). */
+  const endTold = async (companyId: string, documentId: string): Promise<boolean> =>
+    (await pool.query("SELECT 1 FROM outbox_messages WHERE company_id = $1 AND channel = 'telegram' AND event = 'hidden' AND document_id = $2 AND status <> 'pending'", [companyId, documentId])).rowCount !== 0;
 
   type Outgoing = { place: Place; replyTo: number | undefined } & ({ text: string } | { file: { kind: ForwardedKind; fileId: string }; caption: string });
 
@@ -352,19 +375,22 @@ export function createGroupMirror(options: GroupMirrorOptions): GroupMirror {
       const file = row.attachmentId === null ? null : await attachmentOf(pool, row.companyId, row.attachmentId);
       if (!file) throw new MirrorError("no_attachment", "row", `The file of the row ${row.id} is not there`);
       const document = await one(row.documentId);
-      return { place, replyTo: await messageOf(row.companyId, row.documentId), file: { kind: file.kind, fileId: file.fileId }, caption: proofCaption(file.kind, document, lang, exponents) };
+      return { place, replyTo: await messageOf(row.companyId, settings.groupId!, row.documentId), file: { kind: file.kind, fileId: file.fileId }, caption: proofCaption(file.kind, document, lang, exponents) };
     }
 
     const document = await one(row.documentId);
     if (row.event === "hidden") {
       // Replaced by a correction: the message of the new version says what changed, as a reply to this one's.
       if (document.replacedBy !== null) return null;
-      return { place, replyTo: await messageOf(row.companyId, document.id), text: cancelledText(document, lang, exponents, dayOf(document.createdAt)) };
+      return { place, replyTo: await messageOf(row.companyId, settings.groupId!, document.id), text: cancelledText(document, lang, exponents, dayOf(document.createdAt)) };
     }
+    // An entry that comes up after the group has read of its end (its row was given up and the admin sends it again
+    // when the cancellation or the correction has gone out already): told now, it would read as a new entry that stands.
+    if (document.hiddenAt !== null && (await endTold(row.companyId, document.id))) return null;
     const previousId = await replacedBy(pool, row.companyId, document.id);
     if (previousId === null) return { place, replyTo: undefined, text: createdText(document, lang, exponents, dayOf(document.createdAt)) };
     const previous = await one(previousId);
-    return { place, replyTo: await messageOf(row.companyId, previousId), text: correctedText(document, previous, lang, exponents, dayOf(document.createdAt), dayOf(previous.createdAt)) };
+    return { place, replyTo: await messageOf(row.companyId, settings.groupId!, previousId), text: correctedText(document, previous, lang, exponents, dayOf(document.createdAt), dayOf(previous.createdAt)) };
   };
 
   return {
@@ -407,7 +433,7 @@ export function createGroupMirror(options: GroupMirrorOptions): GroupMirror {
           log.warn({ companyId: row.companyId, truckId: outgoing.place.truckId }, "A topic of the mirror group is gone; it is made again");
           sent = await deliver(await topicOf(row.companyId, settings, outgoing.place, true));
         }
-        return { externalRef: String(sent.message_id) };
+        return { externalRef: messageRef(groupId, sent.message_id) };
       } catch (error) {
         throw mirrorError(error, pace);
       }
@@ -444,6 +470,19 @@ export function groupCommands(options: GroupCommandsOptions) {
     }
   };
 
+  /** What the bot is called: as the installation says (TELEGRAM_BOT_USERNAME), or as Telegram says, asked once. */
+  let known = options.botUsername;
+  const ownUsername = async (): Promise<string | undefined> => {
+    if (known !== undefined || bot === null) return known;
+    try {
+      known = (await bot.getMe()).username || undefined;
+    } catch (error) {
+      if (!(error instanceof TelegramError)) throw error;
+      log.warn({ telegram: error.code }, "The bot could not ask Telegram for its own name");
+    }
+    return known;
+  };
+
   return async (update: unknown): Promise<boolean> => {
     if (typeof update !== "object" || update === null) return false;
     const { update_id: updateId, message } = update as { update_id?: unknown; message?: Partial<GroupMessage> };
@@ -455,8 +494,6 @@ export function groupCommands(options: GroupCommandsOptions) {
     if (typeof message.text !== "string") return true;
     const command = /^\/bind(?:@([A-Za-z0-9_]{3,64}))?(?:\s+([1-9][0-9]{0,15}))?\s*$/.exec(message.text);
     if (!command) return true;
-    // The command of another bot of the same group.
-    if (command[1] !== undefined && options.botUsername !== undefined && command[1].toLowerCase() !== options.botUsername.toLowerCase()) return true;
     const asked = message as GroupMessage;
 
     // Who asks: an active admin of a company, or nobody at all. Nothing is said to anybody else, in the group or elsewhere.
@@ -471,6 +508,12 @@ export function groupCommands(options: GroupCommandsOptions) {
       [asked.from.id],
     );
     if (admin.rows.length === 0) return true;
+    // The command of another bot of the same group ("/bind@other_bot") is not ours. When the installation does not
+    // say what its bot is called, Telegram is asked, once; while it cannot be asked, a command that names a bot is left alone.
+    if (command[1] !== undefined) {
+      const own = await ownUsername();
+      if (own === undefined || command[1].toLowerCase() !== own.toLowerCase()) return true;
+    }
     // Telegram delivers an update again when the answer was lost: one that was handled is not handled twice.
     if ((await pool.query("SELECT 1 FROM telegram_updates WHERE update_id = $1", [updateId])).rowCount !== 0) return true;
     const once = async (): Promise<boolean> => (await pool.query("INSERT INTO telegram_updates (update_id, received_at) VALUES ($1, $2) ON CONFLICT DO NOTHING", [updateId, options.now()])).rowCount === 1;

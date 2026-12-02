@@ -102,8 +102,8 @@ export type AppOptions = {
   /** The daily check of overdue loads (notifications.ts), from `notifyHour` of the business time zone on. Off unless asked for. */
   dailyNotifications?: boolean | { everyMs: number };
   notifyHour?: number;
-  /** The pacing of the mirrors, for a test that cannot sit through it: the bucket of a group and of a sheet. */
-  mirrorPacing?: { group?: { capacity: number; refillMs: number }; sheet?: { capacity: number; refillMs: number } };
+  /** The pacing of the mirrors and of the notifications, for a test that cannot sit through it: the bucket of a group, of a sheet and of a private chat. */
+  mirrorPacing?: { group?: { capacity: number; refillMs: number }; sheet?: { capacity: number; refillMs: number }; private?: { capacity: number; refillMs: number } };
   /** For tests only: called between the send of a row of the mirrors and its mark (see `afterSend` in outbox.ts). */
   outboxAfterSend?: (row: OutboxRow) => void | Promise<void>;
 };
@@ -243,7 +243,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const sheets = options.googleServiceAccount === undefined ? null : sheetsClient({ account: options.googleServiceAccount, fetch: fetchImpl, apiBase: options.googleApiBase, tokenUrl: options.googleTokenUrl, now });
   const groupMirror = createGroupMirror({ pool: database.pool, bot: mirrorBot, timeZone, log: app.log, pacing: options.mirrorPacing?.group });
   const sheetMirror = createSheetMirror({ pool: database.pool, sheets, timeZone, log: app.log, pacing: options.mirrorPacing?.sheet });
-  const notifier = createNotifier({ pool: database.pool, bot: mirrorBot, botUsername: options.telegramBotUsername, now, timeZone, log: app.log });
+  const notifier = createNotifier({ pool: database.pool, bot: mirrorBot, botUsername: options.telegramBotUsername, now, timeZone, log: app.log, pacing: options.mirrorPacing?.private });
   const outbox = createOutboxWorker({
     pool: database.pool,
     now,

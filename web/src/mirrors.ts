@@ -87,6 +87,16 @@ export function dayOf(moment: string | null, today: string): string {
   return day > today ? today : day;
 }
 
+/**
+ * What the field "send what was skipped since" offers: today, and no day before the oldest skipped event. The day it
+ * starts at is today on purpose: the oldest day would make one tap send everything that was ever skipped (after an
+ * update, thousands of events of the years before the mirror, at twenty a minute, with every new event waiting behind
+ * them). An earlier day is the admin's own choice, never the form's.
+ */
+export function sinceChoice(skippedSince: string | null, today: string): { value: string; min: string } {
+  return { value: today, min: dayOf(skippedSince, today) };
+}
+
 /** Today as "YYYY-MM-DD" by the clock of the device: the latest day the field "since" takes. */
 export function localToday(now: Date = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;

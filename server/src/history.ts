@@ -263,7 +263,9 @@ async function documentsById(db: Queryable, companyId: string, ids: readonly str
 /**
  * A document as the mirrors tell it (telegram-group.ts, sheet-mirror.ts): the same readable fields the history shows
  * (`fields`), with who wrote and who cancelled it, and beside them what only the mirrors need: `usdMinor`, what the
- * document moved in US cents (the sum of its debits: of an expense its amount, of an exchange what was given), and of
+ * document moved in US cents (what the line that carries its amount is worth: of an expense its amount, of an
+ * exchange what was given, of a payment the money that came in, whatever exchange difference it booked beside it; of
+ * a revaluation, which moves no money, what the revalued balances gained, below zero when they lost), and of
  * the line that carries the amount its `rate` (units of the currency per dollar; null when the document has no such
  * line, as a revaluation has none).
  */
@@ -328,6 +330,16 @@ export async function readableDocuments(db: Queryable, companyId: string, ids: r
       if (wallet?.driver) fields.driver = wallet.driver;
       if (debt?.client) fields.client = debt.client;
     }
+    // Of a revaluation the figure is what the revalued balances gained, with its sign (below zero: they lost): the
+    // exchange difference of the company turned round. The sum of its debits would add a gain in one currency to a
+    // loss in another, and tell a loss from a gain by nothing.
+    const carrying = amountLine(row);
+    const abs = (value: bigint) => (value < 0n ? -value : value);
+    // The money of the document is worth what its own line says. The sum of the debits is that too, except when the
+    // document also books an exchange difference on the debit side (a payment that closes more debt than the money
+    // is worth): the difference is not money that came in.
+    const moved =
+      row.kind === "revaluation" ? -(row.lines ?? []).reduce((sum, line) => (line.account === "fx_difference" ? sum + BigInt(line.usd) : sum), 0n) : carrying ? abs(BigInt(carrying.usd)) : debits;
     return {
       id: row.id,
       seq: row.seq,
@@ -341,8 +353,8 @@ export async function readableDocuments(db: Queryable, companyId: string, ids: r
       trip: row.trip_number ?? fields.trip ?? null,
       truck: row.plate ?? fields.truck ?? null,
       fields,
-      usdMinor: debits.toString(),
-      rate: amountLine(row)?.rate ?? null,
+      usdMinor: moved.toString(),
+      rate: carrying?.rate ?? null,
     };
   });
 }

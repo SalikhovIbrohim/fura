@@ -304,7 +304,8 @@ function factsOf(doc: ReadableDocument, lang: Lang, exponents: Exponents, entere
   if (fields.settled && (fields.settled.currency !== fields.received?.currency || fields.settled.amountMinor !== fields.received?.amountMinor)) add("settled", words.settled, money(fields.settled.amountMinor, fields.settled.currency, exponents));
   if (fields.given) add("given", words.given, valued(fields.given));
   if (fields.got) add("got", words.got, money(fields.got.amountMinor, fields.got.currency, exponents));
-  if (doc.kind === "revaluation") add("fx", words.fxDifference, dollars(doc.usdMinor));
+  // A gain says so with its sign, as a loss does: "+5.26 USD", "-18.18 USD".
+  if (doc.kind === "revaluation") add("fx", words.fxDifference, `${doc.usdMinor.startsWith("-") || doc.usdMinor === "0" ? "" : "+"}${dollars(doc.usdMinor)}`);
   if (fields.category) add("category", words.category, categoryText(fields.category, lang));
   add("driver", words.driver, fields.driver);
   add("client", words.client, fields.client);
@@ -394,12 +395,40 @@ export type SheetStatus = "live" | "cancelled" | "corrected";
 export const sheetStatusText = (status: SheetStatus, lang: Lang): string => wordsOf(lang).sheet[status];
 export const sheetHeader = (lang: Lang): string[] => [...wordsOf(lang).sheet.header];
 
-/** A whole amount of minor units as a number a sheet can add up (1234.5 for "123450" with two digits). */
-function asNumber(amountMinor: string, exponent: number): number {
-  return Number(amountMinor) / 10 ** exponent;
+/** How many significant digits a cell of a sheet keeps exactly: a sheet counts in doubles, and so does the JSON on the way there. */
+const SHEET_EXACT_DIGITS = 15;
+
+/**
+ * A decimal ("12800.00000000", "-1234.5") as a cell of the sheet: a number, which the owner can sum and filter, as
+ * long as a number holds it exactly. A figure of more than 15 significant digits would be rounded on the way (a sum
+ * above 2^53 minor units changes its last digits as a JavaScript number, and a sheet keeps no more itself): such a
+ * figure is written as text, digit for digit. The mirror is a second copy of the records, and a copy does not round.
+ */
+export function sheetNumber(decimal: string): number | string {
+  const match = /^(-?)0*([0-9]+)(?:\.([0-9]*?)0*)?$/.exec(decimal);
+  if (!match) return decimal;
+  const [, sign, whole, fraction = ""] = match;
+  const text = `${sign}${whole}${fraction === "" ? "" : `.${fraction}`}`;
+  const significant = `${whole}${fraction}`.replace(/^0+/, "");
+  return significant.length <= SHEET_EXACT_DIGITS ? Number(text) : text;
 }
 
-/** The row of a document: see the header. The amounts and the rate are numbers, so the owner can sum and filter them. */
+/** A whole amount of minor units as a cell of the sheet: 1234.5 for "123450" with two digits. See `sheetNumber`. */
+function asNumber(amountMinor: string, exponent: number): number | string {
+  const negative = amountMinor.startsWith("-");
+  const digits = (negative ? amountMinor.slice(1) : amountMinor).padStart(exponent + 1, "0");
+  return sheetNumber(`${negative ? "-" : ""}${digits.slice(0, digits.length - exponent)}${exponent > 0 ? `.${digits.slice(-exponent)}` : ""}`);
+}
+
+/** What the status cell of a record says: whether it stands, was cancelled, or was replaced by a correction. */
+export const sheetStatusOf = (doc: Pick<ReadableDocument, "hiddenAt" | "replacedBy">): SheetStatus => (doc.hiddenAt === null ? "live" : doc.replacedBy === null ? "cancelled" : "corrected");
+
+/**
+ * The row of a document: see the header. The amounts and the rate are numbers, so the owner can sum and filter them
+ * (`sheetNumber` says when a figure is too long for that). The status is what the document is at the moment the row
+ * is written, not "live" whatever happened since: a row that reaches the sheet after its cancellation was handled
+ * (it was given up and sent again by the admin) must not show a cancelled record as one that stands.
+ */
 export function documentRow(doc: ReadableDocument, lang: Lang, exponents: Exponents, timeZone: string): Array<string | number> {
   const words = wordsOf(lang);
   const fields = doc.fields;
@@ -418,9 +447,9 @@ export function documentRow(doc: ReadableDocument, lang: Lang, exponents: Expone
     fields.category ? categoryText(fields.category, lang) : "",
     amount ? asNumber(amount.amountMinor, exponents.get(amount.currency) ?? 2) : "",
     amount ? amount.currency : "",
-    amount && doc.rate !== null ? Number(doc.rate) : "",
+    amount && doc.rate !== null ? sheetNumber(doc.rate) : "",
     asNumber(doc.usdMinor, 2),
-    words.sheet.live,
+    sheetStatusText(sheetStatusOf(doc), lang),
     doc.id,
   ];
 }

@@ -7,7 +7,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  *   botClient({ token, apiBase?, fetch?, timeoutMs? }) -> BotClient
  *     Every call is one HTTPS request with a timeout and answers the `result` of the Bot API, or throws a
  *     `TelegramError` with a machine `code`:
- *       unreachable  no connection, or no answer in time (try again later)
+ *       unreachable  no connection, no answer in time, or an answer that is not the Bot API's JSON (try again later)
  *       forbidden    the person has not started the bot, or has blocked it (403, or 400 "chat not found")
  *       too_large    the file is more than a bot may download (20 MB)
  *       rate_limited 429 (`retryAfterSeconds` says how long Telegram asks to wait)
@@ -158,7 +158,10 @@ export function botClient(options: BotOptions): BotClient {
   const call = async <Result>(method: string, init: RequestInit, wait?: number): Promise<Result> => {
     const response = await request(`/bot${options.token}/${method}`, init, wait);
     const answer = (await response.json().catch(() => null)) as BotApiAnswer | null;
-    if (response.ok && answer?.ok) return answer.result as Result;
+    // The Bot API answers every request with a JSON object, a refusal too. Anything else (the page of a gateway, an
+    // answer that broke off half way) was not said by Telegram: the trouble is the network's, never the request's.
+    if (typeof answer !== "object" || answer === null) throw new TelegramError("unreachable", `Telegram cannot be reached (${method} was answered with something that is not its JSON)`, response.status);
+    if (response.ok && answer.ok) return answer.result as Result;
     throw refusal(method, response.status, answer);
   };
 

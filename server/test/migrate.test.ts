@@ -1651,4 +1651,106 @@ describe("migrations", () => {
 
     await expect(migrate(db)).rejects.toBeInstanceOf(DatabaseSetupError);
   });
+
+  it("add the mirrors to a database where somebody wrote by hand what no form wrote yet: rows of the queue marked sent or failed, a sheet typed as an address, a group named twice or as a private chat. The file applies, keeps what can be read, and nothing of before goes out to a group or a sheet named that way", async () => {
+    const db = await open();
+    await applyOnly(db, ALL.slice(0, 12));
+    const one = async (sql: string, params: unknown[] = []): Promise<string> => (await db.query<{ id: string }>(sql, params)).rows[0]!.id;
+    const SHEET = "1AbCdEfGhIjKlMnOpQrStUvWxYz_0123456789-abcd";
+    /** A company with an owner and three contributions, each with its rows of the queue for the two mirrors and for 1C. */
+    const company = async (name: string, telegramId: number): Promise<string> => {
+      const companyId = await one("INSERT INTO companies (name) VALUES ($1) RETURNING id", [name]);
+      await db.query("INSERT INTO company_settings (company_id, app_name) VALUES ($1, 'Logistics')", [companyId]);
+      await db.query("INSERT INTO company_currencies (company_id, currency_code) SELECT $1, code FROM currencies", [companyId]);
+      const ownerId = await one("INSERT INTO users (telegram_id) VALUES ($1) RETURNING id", [telegramId]);
+      await db.query("INSERT INTO memberships (company_id, user_id, name, role) VALUES ($1, $2, 'Owner', 'owner')", [companyId, ownerId]);
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('safar.user_id', $1, true)", [ownerId]);
+        await client.query("CREATE TEMP TABLE old_documents ON COMMIT DROP AS SELECT gen_random_uuid() AS id, n FROM generate_series(1, 3) AS n");
+        await client.query("INSERT INTO documents (id, company_id, kind, doc_date, created_at, created_by) SELECT id, $1, 'owner_contribution', '2026-10-01', '2026-10-01T05:00:00Z'::timestamptz + n * interval '1 minute', $2 FROM old_documents ORDER BY n", [companyId, ownerId]);
+        await client.query(
+          "INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor) SELECT $1, d.id, a.account, 'USD', a.sign * (1000 + d.n), 1, a.sign * (1000 + d.n) FROM old_documents d CROSS JOIN (VALUES ('cash', 1), ('owner_equity', -1)) AS a (account, sign) ORDER BY d.n, a.sign DESC",
+          [companyId],
+        );
+        await client.query(
+          "INSERT INTO outbox_messages (company_id, channel, event, document_id, next_try_at, created_at, created_by) SELECT $1, c.channel, 'created', d.id, '2026-10-01T05:00:00Z', '2026-10-01T05:00:00Z'::timestamptz + d.n * interval '1 minute', $2 FROM old_documents d CROSS JOIN (VALUES ('telegram'), ('sheets'), ('onec')) AS c (channel) ORDER BY d.n, c.channel",
+          [companyId, ownerId],
+        );
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+      return companyId;
+    };
+    const [first, second, third, untouched] = [await company("First", 6001), await company("Second", 6002), await company("Third", 6003), await company("Untouched", 6004)];
+    // What a person with psql and good intentions left behind, before there was a form or a worker.
+    await db.query("UPDATE company_settings SET telegram_group_id = -1001234567890, google_sheet_id = $2 WHERE company_id = $1", [first, `https://docs.google.com/spreadsheets/d/${SHEET}/edit#gid=0`]);
+    await db.query("UPDATE company_settings SET telegram_group_id = -1001234567890, google_sheet_id = 'таблица владельца' WHERE company_id = $1", [second]);
+    await db.query("UPDATE company_settings SET telegram_group_id = 123456789, google_sheet_id = $2 WHERE company_id = $1", [third, SHEET]);
+    const marked = async (companyId: string, channel: string, status: string, ref: string | null) =>
+      one("UPDATE outbox_messages SET status = $3, external_ref = $4 WHERE id = (SELECT min(id) FROM outbox_messages WHERE company_id = $1 AND channel = $2) RETURNING id", [companyId, channel, status, ref]);
+    const [sentRow, failedRow] = [await marked(untouched, "telegram", "sent", "17"), await marked(untouched, "sheets", "failed", null)];
+
+    expect(await migrate(db)).toEqual(["0013_mirrors.sql"]);
+
+    const settings = (await db.query<{ company_id: string; telegram_group_id: string | null; google_sheet_id: string | null; forum: boolean }>("SELECT company_id, telegram_group_id::text AS telegram_group_id, google_sheet_id, telegram_group_is_forum AS forum FROM company_settings ORDER BY company_id")).rows;
+    expect(settings).toEqual([
+      // The id out of the address; the group stays with the company that had it first.
+      { company_id: first, telegram_group_id: "-1001234567890", google_sheet_id: SHEET, forum: false },
+      { company_id: second, telegram_group_id: null, google_sheet_id: null, forum: false },
+      // A private chat is no group.
+      { company_id: third, telegram_group_id: null, google_sheet_id: SHEET, forum: false },
+      { company_id: untouched, telegram_group_id: null, google_sheet_id: null, forum: false },
+    ]);
+    // The repairs are in the history of each company, as every change of the settings is.
+    expect((await db.query<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE table_name = 'company_settings' AND before IS NOT NULL AND company_id = ANY($1::bigint[])", [[first, second, third]])).rows[0]!.n).toBeGreaterThanOrEqual(3);
+
+    const queue = async (companyId: string) =>
+      (await db.query<{ channel: string; status: string; last_error: string | null; n: number }>("SELECT channel, status, last_error, count(*)::int AS n FROM outbox_messages WHERE company_id = $1 GROUP BY 1, 2, 3 ORDER BY 1, 2", [companyId])).rows;
+    // A channel that is named from the first turn of the worker on has nothing of before left to send.
+    expect(await queue(first)).toEqual([
+      { channel: "onec", status: "pending", last_error: null, n: 3 },
+      { channel: "sheets", status: "skipped", last_error: "before_configured", n: 3 },
+      { channel: "telegram", status: "skipped", last_error: "before_configured", n: 3 },
+    ]);
+    expect(await queue(third)).toEqual([
+      { channel: "onec", status: "pending", last_error: null, n: 3 },
+      { channel: "sheets", status: "skipped", last_error: "before_configured", n: 3 },
+      { channel: "telegram", status: "pending", last_error: null, n: 3 },
+    ]);
+    // A channel that is not named keeps its rows as they were: the worker skips them when their turn comes.
+    expect(await queue(second)).toEqual([
+      { channel: "onec", status: "pending", last_error: null, n: 3 },
+      { channel: "sheets", status: "pending", last_error: null, n: 3 },
+      { channel: "telegram", status: "pending", last_error: null, n: 3 },
+    ]);
+    // The rows marked by hand satisfy the new rules: sent has a moment (the one it was written at), failed a reason.
+    const rows = (await db.query<{ id: string; status: string; sent: string | null; last_error: string | null; external_ref: string | null }>("SELECT id, status, to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS sent, last_error, external_ref FROM outbox_messages WHERE id = ANY($1::bigint[]) ORDER BY id", [[sentRow, failedRow]])).rows;
+    expect(rows.find((row) => row.id === sentRow)).toEqual({ id: sentRow, status: "sent", sent: "2026-10-01 05:01", last_error: null, external_ref: "17" });
+    expect(rows.find((row) => row.id === failedRow)).toEqual({ id: failedRow, status: "failed", sent: null, last_error: "unknown", external_ref: null });
+
+    // And the server of today, started on it, sends nothing of before to the group and the sheet that were named by hand.
+    const app = await startTestApp({ databaseUrl: database!.url });
+    try {
+      app.setNow(new Date("2026-11-24T07:00:00Z"));
+      app.telegram.addGroup(-1001234567890);
+      app.google.newSheet(SHEET);
+      expect(await app.outbox.tick()).toMatchObject({ sent: 0, failed: 0, retried: 0 });
+      expect(app.telegram.sent).toEqual([]);
+      expect(app.google.calls.filter((call) => call.what === "append")).toEqual([]);
+      // What is written from now on goes out.
+      const owner = await signInAs(app, 6001);
+      expect((await postJson(app, "/api/cash/contributions", { id: randomUUID(), docDate: "2026-11-24", currency: "USD", amountMinor: "500" }, owner)).status).toBe(201);
+      expect(await app.outbox.tick()).toMatchObject({ sent: 2, failed: 0 });
+      expect(app.telegram.sent).toHaveLength(1);
+      expect(app.google.rows(SHEET)).toHaveLength(2);
+    } finally {
+      await app.close();
+    }
+  });
 });

@@ -48,12 +48,18 @@ const SETTINGS_BODY = {
   },
 } as const;
 
-/** The id of a spreadsheet out of what a person pasted: the id itself, or the address it is part of. Null when it is neither. */
+/**
+ * The id of a spreadsheet out of what a person pasted: the id itself, or the address of the spreadsheet at Google
+ * (https://docs.google.com/spreadsheets/d/<id>/edit...), of which the id is taken. Null when it is neither: an address
+ * of another site, or anything that is no id. Only the id is ever kept, and it is all letters, digits, "_" and "-",
+ * so nothing a person pastes can become another address of the API.
+ */
 export function sheetIdOf(text: string): string | null {
   const typed = text.trim();
-  const fromAddress = /\/spreadsheets\/d\/([A-Za-z0-9_-]+)/.exec(typed)?.[1];
-  const id = fromAddress ?? typed;
-  return /^[A-Za-z0-9_-]{20,100}$/.test(id) ? id : null;
+  const ID = /^[A-Za-z0-9_-]{20,100}$/;
+  if (ID.test(typed)) return typed;
+  const address = /^(?:https?:\/\/)?docs\.google\.com(?::443)?\/spreadsheets(?:\/u\/[0-9]+)?\/d\/([A-Za-z0-9_-]+)(?:[/?#].*)?$/.exec(typed);
+  return address && ID.test(address[1]!) ? address[1]! : null;
 }
 
 /** The first moment of a business day in a time zone: what "since that day" means for the rows of the queue. */

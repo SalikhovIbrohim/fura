@@ -8,7 +8,7 @@ import { dollars, formatDay, money, summaryText, wordsOf } from "./mirror-texts.
 import { noteOverdueLoads, walletNetUsd, type NotificationKind } from "./notify.js";
 import { backoffMs, OUTBOX_LEASE_MS, OUTBOX_MAX_ROW_ATTEMPTS } from "./outbox.js";
 import { TelegramError, type BotClient } from "./telegram-bot.js";
-import { exponentsOf } from "./telegram-group.js";
+import { exponentsOf, pacer } from "./telegram-group.js";
 
 /**
  * Notifications to the owner (ticket 18): the bot writes to every owner privately about three events. See
@@ -34,6 +34,13 @@ import { exponentsOf } from "./telegram-group.js";
  *   A notification is dropped ("failed", with the error "obsolete") when it has nothing left to say by the time it
  *   can be sent: the person is no longer an active owner, or the load has been paid or cancelled.
  *
+ * PACING. Telegram takes about one message a second in a private chat. Each chat has a bucket of 5 tokens that
+ * refills one a second: the first check of overdue loads after an update, or an owner who starts the bot after a week
+ * of silence, may have dozens of messages for one person, and they go out five at once and then one a second. A row
+ * that must wait goes back, not counted as a try. When Telegram answers 429 nothing more is sent to anybody until the
+ * time it asks for (`retry_after`) has passed: the rest of the turn goes back untried instead of running into the
+ * same refusal one message after another.
+ *
  * THE DAILY CHECK of overdue loads runs from a timer at a fixed hour of the business time zone (NOTIFY_HOUR, 9 unless
  * set): from that hour on, once per business day. It writes a notification per overdue load and owner, once: run
  * again (after a restart, by the button, the next day) it writes only what is new. POST /api/notifications/overdue-check
@@ -44,6 +51,8 @@ import { exponentsOf } from "./telegram-group.js";
  */
 
 export const NOTIFY_HOUR_DEFAULT = 9;
+export const PRIVATE_BUCKET_CAPACITY = 5;
+export const PRIVATE_BUCKET_REFILL_MS = 1_000;
 /** How often the timer looks at the clock. */
 export const DAILY_CHECK_EVERY_MS = 5 * 60_000;
 /** How far back a notification that failed for want of /start is still sent once the person starts the bot. */
@@ -59,6 +68,8 @@ export type NotifierOptions = {
   now: () => Date;
   timeZone: string;
   log: FastifyBaseLogger;
+  /** The bucket of a private chat: 5 tokens, one more every second, unless a test says otherwise. */
+  pacing?: { capacity: number; refillMs: number };
 };
 
 /** The notifications of a company as the admin is shown them. `notStarted`: the owners the bot cannot write to. */
@@ -82,6 +93,12 @@ type Message = { text: string; target: string | null; button: string };
 
 export function createNotifier(options: NotifierOptions): Notifier {
   const { pool, bot, now, timeZone, log } = options;
+  const bucket = pacer(options.pacing?.capacity ?? PRIVATE_BUCKET_CAPACITY, options.pacing?.refillMs ?? PRIVATE_BUCKET_REFILL_MS);
+  /** Telegram asked the bot to wait (429): nothing is sent to anybody before this moment, in milliseconds. */
+  let heldUntil = 0;
+
+  /** A claimed row goes back as it was, not before `at`: this was no try. */
+  const release = (id: string, at: Date) => pool.query("UPDATE notifications SET next_try_at = $2, attempts = GREATEST(attempts - 1, 0) WHERE id = $1 AND status = 'pending'", [id, at]);
 
   /** What a notification says, in the language of its reader; null when it has nothing left to say. */
   const messageOf = async (row: Claimed, lang: Lang, today: string): Promise<Message | null> => {
@@ -170,6 +187,13 @@ export function createNotifier(options: NotifierOptions): Notifier {
         return false;
       }
       const link = options.botUsername && message.target ? { linkButton: { text: message.button, url: `https://t.me/${options.botUsername}?startapp=${message.target}` } } : {};
+      // The chat is paced: the row waits for its token, and this was no try.
+      const wait = bucket.waitMs(reader.rows[0].telegram_id, at.getTime());
+      if (wait > 0) {
+        await release(row.id, new Date(at.getTime() + wait));
+        return false;
+      }
+      bucket.take(reader.rows[0].telegram_id, at.getTime());
       const sent = await bot.sendMessage(reader.rows[0].telegram_id, message.text, link);
       await pool.query("UPDATE notifications SET status = 'sent', sent_at = $2, external_ref = $3, error = NULL WHERE id = $1 AND status = 'pending'", [row.id, now(), String(sent.message_id)]);
       return true;
@@ -189,6 +213,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
         return false;
       }
       const wait = telegram?.retryAfterSeconds !== undefined ? Math.max(1, telegram.retryAfterSeconds) * 1000 : backoffMs(row.attempts);
+      // Telegram asks the bot to slow down: nobody is written to until then (see `deliverDue`).
+      if (telegram?.code === "rate_limited") heldUntil = Math.max(heldUntil, at.getTime() + (telegram.retryAfterSeconds !== undefined ? wait : 30_000));
       log.warn({ notification: row.id, kind: row.kind, code, attempts: row.attempts, reason: error instanceof Error ? error.message : "unknown" }, "A notification was not sent; it will be tried again");
       await pool.query("UPDATE notifications SET next_try_at = $2, error = $3 WHERE id = $1 AND status = 'pending'", [row.id, new Date(at.getTime() + wait), code]);
       return false;
@@ -198,6 +224,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
   return {
     async deliverDue(at, limit = 20) {
       let sent = 0;
+      // Telegram asked for a pause that has not passed: nothing is claimed, nothing is tried.
+      if (now().getTime() < heldUntil) return sent;
       // Round after round, until nothing more is due: a row that failed is not due again in this turn.
       for (let round = 0; round < 50; round++) {
         const claimed = await pool.query<Claimed>(
@@ -211,7 +239,12 @@ export function createNotifier(options: NotifierOptions): Notifier {
         );
         if (claimed.rows.length === 0) break;
         // One after another, in the order they were written: a person reads them in the order things happened.
-        for (const row of claimed.rows.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))) if (await deliver(row)) sent += 1;
+        for (const row of claimed.rows.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))) {
+          // A 429 in this very turn: what was claimed and not yet tried goes back untried, until the pause is over.
+          if (now().getTime() < heldUntil) await release(row.id, new Date(heldUntil));
+          else if (await deliver(row)) sent += 1;
+        }
+        if (now().getTime() < heldUntil) break;
       }
       return sent;
     },

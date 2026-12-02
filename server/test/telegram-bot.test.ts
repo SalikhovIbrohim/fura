@@ -48,6 +48,27 @@ describe("the Bot API client", () => {
     expect(seen[1]!.body).toEqual({ chat_id: "5", text: "Просто текст", link_preview_options: { is_disabled: true } });
   });
 
+  it("takes an answer that is not the Bot API's JSON for a network in trouble, whatever its status, and never for a refusal of the request", async () => {
+    const answers: Array<() => Response> = [
+      () => new Response("<html>502 Bad Gateway</html>", { status: 200, headers: { "content-type": "text/html" } }),
+      () => new Response("<html>Access denied by the proxy</html>", { status: 403 }),
+      () => new Response("Bad Request", { status: 400 }),
+      () => new Response("", { status: 200 }),
+      () => new Response("null", { status: 200 }),
+      () => new Response('{"ok":true,"result":{"mess', { status: 200 }),
+    ];
+    for (const answer of answers) {
+      const bot = botClient({ token: TOKEN, fetch: async () => answer() });
+      const refusal = await refusalOf(bot.sendMessage(5, "Текст"));
+      expect(refusal.code, await answer().text()).toBe("unreachable");
+      expect(refusal.message).not.toContain(TOKEN);
+    }
+    // What Telegram itself says is still read as it was: a refusal is a refusal, a stranger is a stranger.
+    const said = (status: number, description: string) => botClient({ token: TOKEN, fetch: async () => new Response(JSON.stringify({ ok: false, error_code: status, description }), { status }) });
+    expect((await refusalOf(said(400, "Bad Request: message text is empty").sendMessage(5, ""))).code).toBe("refused");
+    expect((await refusalOf(said(403, "Forbidden: bot was blocked by the user").sendMessage(5, "Текст"))).code).toBe("forbidden");
+  });
+
   it("asks at the address it was given, with or without a slash at its end", async () => {
     const urls: string[] = [];
     const bot = botClient({

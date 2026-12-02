@@ -80,7 +80,7 @@ type StartOptions = {
   dailyNotifications?: boolean | { everyMs: number };
   notifyHour?: number;
   /** The pacing of the mirrors: none to speak of unless the test is about it (the clock of a test stands still). */
-  mirrorPacing?: { group?: { capacity: number; refillMs: number }; sheet?: { capacity: number; refillMs: number } };
+  mirrorPacing?: { group?: { capacity: number; refillMs: number }; sheet?: { capacity: number; refillMs: number }; private?: { capacity: number; refillMs: number } };
   /** Called between the send of a row of the mirrors and its mark: a test throws here to play a process that died there. */
   outboxAfterSend?: (row: OutboxRow) => void | Promise<void>;
 };
@@ -141,7 +141,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       outboxWorker: options.outboxWorker,
       dailyNotifications: options.dailyNotifications,
       notifyHour: options.notifyHour,
-      mirrorPacing: { group: options.mirrorPacing?.group ?? unpaced, sheet: options.mirrorPacing?.sheet ?? unpaced },
+      mirrorPacing: { group: options.mirrorPacing?.group ?? unpaced, sheet: options.mirrorPacing?.sheet ?? unpaced, private: options.mirrorPacing?.private ?? unpaced },
       outboxAfterSend: options.outboxAfterSend,
     });
     await app.listen({ port: 0, host: "127.0.0.1" });

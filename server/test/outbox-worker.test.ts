@@ -286,6 +286,47 @@ describe("the worker of the queue of the mirrors", () => {
       expect((await kit.outbox(company.id, "telegram")).at(-1)).toMatchObject({ document_id: third.id, status: "pending", error: "internal", attempts: 1 });
     });
 
+    it("an answer that is not the channel's own (the page of a gateway, an answer that broke off) is the channel's trouble: the row waits and is never given up", async () => {
+      const company = await kit.newCompany("Gateway");
+      await kit.bind(company);
+      await kit.nameSheet(company);
+      await kit.settle(company.id);
+      const move = await kit.cashMove(company, "contributions");
+      const [telegram, google] = [app.telegram.fetch, app.google.fetch];
+      // Something between the server and the channel answers in its place: a page, with a status that says success.
+      const page = async () => new Response("<html><body>502 Bad Gateway</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+      // And an answer whose body breaks off before its end.
+      const broken = async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"ok":true,"result":{"mess'));
+              controller.error(new TypeError("terminated"));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      try {
+        for (let attempt = 1; attempt <= 8; attempt++) {
+          app.telegram.fetch = attempt % 2 ? page : broken;
+          app.google.fetch = (input, init) => (String(input).includes("/token") ? google.call(app.google, input, init) : attempt % 2 ? page() : broken());
+          app.setNow(new Date(NOON.getTime() + attempt * 900_000));
+          expect(await app.outbox.tick()).toMatchObject({ sent: 0, failed: 0, retried: 2 });
+          expect((await kit.outbox(company.id)).filter((row) => row.document_id === move.id)).toMatchObject([
+            { channel: "telegram", status: "pending", error: "unreachable", attempts: attempt },
+            { channel: "sheets", status: "pending", error: "unreachable", attempts: attempt },
+          ]);
+        }
+      } finally {
+        app.telegram.fetch = telegram;
+        app.google.fetch = google;
+      }
+      // The way is clear again: both go out, and the sheet has the record once.
+      app.setNow(new Date(NOON.getTime() + 10 * 900_000));
+      expect(await app.outbox.tick()).toMatchObject({ sent: 2, failed: 0, retried: 0 });
+      expect((await kit.outbox(company.id)).filter((row) => row.document_id === move.id).map((row) => row.status)).toEqual(["sent", "sent"]);
+    });
+
     it("waits as long as the channel asks when it says how long (retry_after), not by the schedule", async () => {
       const company = await kit.newCompany("Retry after");
       await kit.settle(company.id);

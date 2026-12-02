@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
  *   sheetsClient({ account, fetch?, apiBase?, tokenUrl?, now? }) -> SheetsClient
  *
  * A failure is a `SheetsError` with a machine `code`:
- *   unreachable   no connection, no answer in time, or 5xx (try again later)
+ *   unreachable   no connection, no answer in time, 5xx, or a success that is not JSON (try again later)
  *   rate_limited  429 (try again later)
  *   unauthorized  401, or the token was refused: the key of the account is revoked or is not a key
  *   forbidden     403: the spreadsheet is not shared with the account as an editor (or the Sheets API is off)
@@ -112,12 +112,19 @@ export function sheetsClient(options: SheetsOptions): SheetsClient {
       const reason = (error as { name?: string }).name === "TimeoutError" ? "no answer in time" : "no connection";
       throw new SheetsError("unreachable", `Google cannot be reached (${reason})`);
     }
-    const text = await response.text().catch(() => "");
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      // The answer broke off half way: nothing says whether the request was taken.
+      throw new SheetsError("unreachable", "Google cannot be reached (the answer broke off)", response.status);
+    }
     if (response.ok) {
       try {
         return text === "" ? {} : (JSON.parse(text) as unknown);
       } catch {
-        throw new SheetsError("refused", `Google answered ${what} with something that is not JSON`, response.status);
+        // The page of a gateway, not Google's API: the trouble is the network's, not the request's.
+        throw new SheetsError("unreachable", `Google answered ${what} with something that is not JSON`, response.status);
       }
     }
     // Google says what is wrong in error.message (or error_description of the token endpoint); never more than that.

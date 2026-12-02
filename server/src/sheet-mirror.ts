@@ -22,7 +22,8 @@ import { attachmentOf, closedTripOf, exponentsOf, pacer } from "./telegram-group
  *   driver, the client, the category, the amount, the currency, the rate, the amount in dollars, the status, the id
  *   of the record.
  * One row per event of the queue:
- *   created      a row for the document; its id is the id of the document, its status "действует".
+ *   created      a row for the document; its id is the id of the document, its status what the document is at that
+ *                moment: "действует", or "отменена" / "исправлена" for a record that reaches the sheet after its end.
  *   hidden       no new row: the row of the document is found and its status cell says "отменена" (or "исправлена",
  *                when a correction replaced it; the corrected record is a new row of its own).
  *   trip_closed  a row for the closing, id "trip-<id>-closed".

@@ -22,8 +22,8 @@ import type pg from "pg";
  * finds the head locked, or leased. Only the head of a lane is ever claimed, so two workers cannot send two rows of
  * one lane side by side either.
  *
- * DELIVERY IS AT LEAST ONCE. A row is marked "sent" (with `external_ref`: the id of the Telegram message, the number
- * of the row of the sheet) after the channel took it. A process that dies between the two leaves the row "pending"
+ * DELIVERY IS AT LEAST ONCE. A row is marked "sent" (with `external_ref`: the chat and the id of the Telegram
+ * message, the number of the row of the sheet) after the channel took it. A process that dies between the two leaves the row "pending"
  * under its lease, and it is sent again when the lease runs out (two minutes). The sheet is asked for the id of the
  * record before a row is added on a second try, so it never gets a second row; Telegram has no such question to ask,
  * so a crash between the send and the mark may show ONE message twice in the group. Nothing is ever lost.
@@ -31,9 +31,10 @@ import type pg from "pg";
  * FAILURES. Every failure schedules another try: 15 seconds, then twice as long each time, 15 minutes at most; when
  * the channel says how long to wait (Telegram's 429 `retry_after`) that is the wait. What happens next depends on
  * whose failure it is (`MirrorError.scope`):
- *   "channel"  the channel is in trouble (out of reach, 429, 5xx, the bot removed from the group, the key revoked,
- *              the sheet not shared): the row stays "pending" and is tried again for ever, every 15 minutes at the
- *              slowest; the admin sees the code as the problem of the channel. The mirror catches up when it is over.
+ *   "channel"  the channel is in trouble (out of reach, 429, 5xx, an answer that is not the channel's own JSON, the
+ *              bot removed from the group, the key revoked, the sheet not shared): the row stays "pending" and is
+ *              tried again for ever, every 15 minutes at the slowest; the admin sees the code as the problem of the
+ *              channel. The mirror catches up when it is over.
  *   "row"      the channel refused this very row (Telegram's 400, Google's 400), or the server could not build it:
  *              after 5 tries it is given up ("failed", with the code in `last_error`) and the lane goes on. The
  *              admin sends the failed rows again from the settings (POST /api/mirrors/retry).

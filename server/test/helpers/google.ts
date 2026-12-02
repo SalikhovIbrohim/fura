@@ -12,7 +12,11 @@ export const SHEETS_API = "https://sheets.googleapis.com";
 export const TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const TEST_SERVICE_EMAIL = "safar-mirror@safar-test.iam.gserviceaccount.com";
 
-export type GoogleCall = { method: string; what: "token" | "tabs" | "addTab" | "read" | "write" | "append"; range?: string };
+/**
+ * A request the stub got. Of a write or an append: `input` is the valueInputOption of the address, and `values` the
+ * cells of the body as the JSON carried them (a number is a number, a text a text), before the sheet keeps them as text.
+ */
+export type GoogleCall = { method: string; what: "token" | "tabs" | "addTab" | "read" | "write" | "append"; range?: string; input?: string | null; values?: unknown[][] };
 
 export type GoogleStub = {
   fetch: typeof fetch;
@@ -155,7 +159,9 @@ export function googleStub(options: { audience?: string } = {}): GoogleStub {
       const values = /^\/values\/([^:]+?)(:append)?$/.exec(rest);
       const what: GoogleCall["what"] = rest === ":batchUpdate" ? "addTab" : values ? (values[2] ? "append" : method === "PUT" ? "write" : "read") : "tabs";
       const rangeText = values ? decodeURIComponent(values[1]!) : undefined;
-      calls.push({ method, what, range: rangeText });
+      const inputOption = what === "write" || what === "append" ? address.searchParams.get("valueInputOption") : undefined;
+      const sentValues = what === "write" || what === "append" ? ((JSON.parse(String(init?.body ?? "{}")) as { values?: unknown[][] }).values ?? []) : undefined;
+      calls.push({ method, what, range: rangeText, ...(inputOption === undefined ? {} : { input: inputOption }), ...(sentValues === undefined ? {} : { values: sentValues }) });
 
       const bearer = (new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer /, "");
       if (!issued.has(bearer)) return refusal(401, "Request had invalid authentication credentials.", "UNAUTHENTICATED");
@@ -180,6 +186,10 @@ export function googleStub(options: { audience?: string } = {}): GoogleStub {
       const range = parseRange(rangeText!);
       const grid = range ? sheet.tabs.get(range.tab) : undefined;
       if (!range || !grid) return refusal(400, `Unable to parse range: ${rangeText}`, "INVALID_ARGUMENT");
+      // As Google: values are written only when the request says how they are to be read, and only RAW keeps a text
+      // that looks like a formula a text. Anything else would let a name like "=IMPORTXML(...)" run in the sheet.
+      if (inputOption === null) return refusal(400, "'valueInputOption' is required but not specified", "INVALID_ARGUMENT");
+      const kept = (cell: unknown): string => (inputOption !== "RAW" && typeof cell === "string" && /^[=+@-]/.test(cell) ? "#EVALUATED!" : String(cell));
 
       if (what === "append") {
         const row = ((JSON.parse(String(init?.body ?? "{}")) as { values?: unknown[][] }).values ?? [])[0] ?? [];
@@ -187,7 +197,7 @@ export function googleStub(options: { audience?: string } = {}): GoogleStub {
         let last = grid.length;
         while (last > 0 && (grid[last - 1] ?? []).every((cell) => cell === "")) last -= 1;
         grid.length = last;
-        grid.push(row.map((cell) => String(cell)));
+        grid.push(row.map(kept));
         return json({ updates: { updatedRange: `'${range.tab}'!A${grid.length}:N${grid.length}`, updatedRows: 1 } });
       }
       if (what === "read") {
@@ -208,7 +218,7 @@ export function googleStub(options: { audience?: string } = {}): GoogleStub {
         const target = grid[at]!;
         cells.forEach((cell, offset) => {
           while (target.length <= range.fromColumn + offset) target.push("");
-          target[range.fromColumn + offset] = String(cell);
+          target[range.fromColumn + offset] = kept(cell);
         });
       });
       return json({ updatedRange: rangeText, updatedRows: rows.length });

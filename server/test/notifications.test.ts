@@ -224,6 +224,59 @@ describe("notifications to the owner", () => {
     });
   });
 
+  describe("a notification that cannot be written", () => {
+    it("never costs the entry: the expense is posted whole and the trip is closed, without the notification, and nothing is left half done", async () => {
+      // A database of its own: the fault is put into the table itself.
+      const faulty = await startTestApp({ telegramBotUsername: "safar_test_bot" });
+      const warnings: Array<{ code?: string; message: string }> = [];
+      const heard = (warning: Error & { code?: string }) => warnings.push({ code: warning.code, message: warning.message });
+      process.on("warning", heard);
+      try {
+        faulty.setNow(NOON);
+        const own = mirrorsKit(faulty);
+        const company = await own.newCompany("Faulty");
+        const driver = await own.onRoad(company, "Надёжный");
+        const food = await own.categoryId(company, "Питание");
+        await own.issued(company, driver, { tripId: driver.tripId, amountMinor: "1000" });
+        // Whatever goes wrong with a notification, here in its bluntest form: the table takes no row.
+        await faulty.query("CREATE FUNCTION notifications_broken() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the notifications are broken'; END $$");
+        await faulty.query("CREATE TRIGGER notifications_broken BEFORE INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION notifications_broken()");
+
+        // 15.00 dollars out of a wallet that holds 10.00: the owners would be told. The expense is recorded all the same.
+        const expense = await own.spend(driver, food, { amountMinor: "1500" });
+        expect((await own.myWallet(driver.cookie)).wallet).toMatchObject({ netUsdMinor: "-500", overdrawn: true });
+        const lines = await faulty.query<{ usd: string }>("SELECT sum(usd_minor)::text AS usd FROM entry_lines WHERE document_id = $1", [expense.documentId]);
+        expect(lines).toEqual([{ usd: "0" }]);
+        expect(await faulty.query("SELECT status FROM outbox_messages WHERE document_id = $1 ORDER BY id", [expense.documentId])).toHaveLength(2);
+        // A correction and a cancellation, which weigh the wallet too.
+        const up = own.expenseEdit(expense, { amountMinor: "2500" });
+        await own.ok(await own.putExpense(driver.cookie, expense.id, up));
+        const second = await own.spend(driver, food, { amountMinor: "300" });
+        await own.ok(await own.cancelExpense(driver.cookie, second.id, second.documentId));
+        // The trip is closed, and the mirrors are told of it.
+        await own.ok(await own.closeMine(driver.cookie));
+        expect((await own.tripRow(driver.tripId)).status).toBe("closed_by_driver");
+        expect(await faulty.query("SELECT 1 FROM outbox_messages WHERE trip_id = $1 AND event = 'trip_closed'", [driver.tripId])).toHaveLength(2);
+
+        expect(await own.notifications(company.id)).toEqual([]);
+        expect(await own.journalSum(company.id)).toBe("0");
+        // Said where the person who runs the server reads it, with what was wrong and nothing of the entry.
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(warnings.filter((warning) => warning.code === "SAFAR_NOTIFY").map((warning) => warning.message.replace(/\(.*?\)/, "()"))).toEqual(Array.from({ length: 4 }, () => "A notification () could not be written; the entry it is about was recorded without it: the notifications are broken"));
+
+        // The fault repaired: the next entry tells the owners as always.
+        await faulty.query("DROP TRIGGER notifications_broken ON notifications");
+        const third = await own.newDriver(company, "Следующий");
+        const trip = await own.tripOnRoad(company, third);
+        await own.ok(await own.closeMine(third.cookie));
+        expect((await own.notifications(company.id)).map((row) => [row.kind, row.trip_id])).toEqual([["trip_closed", String(trip.id)]]);
+      } finally {
+        process.off("warning", heard);
+        await faulty.close();
+      }
+    });
+  });
+
   describe("a load a client has not paid in time", () => {
     const BEFORE_MIDNIGHT = new Date("2026-11-26T18:59:59Z");
     const MIDNIGHT = new Date("2026-11-26T19:00:00Z");
@@ -449,6 +502,66 @@ describe("notifications to the owner", () => {
       expect(got.some((text) => text.includes(`Рейс №${driver.tripNumber} закрыт водителем`))).toBe(true);
       expect((await told(company)).map((row) => row.status)).toEqual(["sent", "sent"]);
       expect((await kit.ok<{ notifications: { notStarted: string[] } }>(await get(app, "/api/mirrors/status", company.admin))).notifications.notStarted).toEqual([]);
+    });
+
+    it("sends a backlog for one person five at once and then one a second, and after a 429 writes to nobody until the time Telegram asks for has passed", async () => {
+      // An app with the pacing of a real server: the others of this file have none to speak of.
+      const paced = await startTestApp({ telegramBotUsername: "safar_test_bot", mirrorPacing: { private: { capacity: 5, refillMs: 1_000 } } });
+      try {
+        const at = (seconds: number) => paced.setNow(new Date(NOON.getTime() + seconds * 1_000));
+        at(0);
+        const own = mirrorsKit(paced);
+        const company = await own.newCompany("Paced");
+        const driver = await own.onRoad(company, "Должники");
+        // The first check after an update: twelve loads nobody has paid since September.
+        for (let load = 0; load < 12; load++) await own.newLoad(company, driver.tripId, { loadDate: "2026-09-01" });
+        expect(await own.ok<{ written: number }>(await postJson(paced, "/api/notifications/overdue-check", undefined, company.admin))).toEqual({ written: 12 });
+        const owner = await own.telegramIdOf(company.ownerUserId);
+        const got = () => own.privateTo(owner).length;
+        const sends = () => paced.telegram.calls.filter((call) => call.method === "sendMessage").length;
+
+        await paced.outbox.tick();
+        expect(got()).toBe(5);
+        // The same moment again: nothing more, and nothing asked of Telegram.
+        await paced.outbox.tick();
+        expect([got(), sends()]).toEqual([5, 5]);
+        at(1);
+        await paced.outbox.tick();
+        expect(got()).toBe(6);
+        at(3);
+        await paced.outbox.tick();
+        expect(got()).toBe(8);
+        // Waiting for a token is no try.
+        expect((await own.notifications(company.id)).filter((row) => row.status === "pending").map((row) => row.attempts)).toEqual([0, 0, 0, 0]);
+
+        // Telegram says "slow down, 30 seconds" to the next message: the three behind it are not even tried.
+        at(10);
+        paced.telegram.reset();
+        paced.telegram.failNext(429, 1, "Too Many Requests: retry after 30", 30);
+        await paced.outbox.tick();
+        expect([got(), sends()]).toEqual([0, 1]);
+        expect((await own.notifications(company.id)).filter((row) => row.status === "pending").map((row) => [row.attempts, row.error])).toEqual([
+          [1, "rate_limited"],
+          [0, null],
+          [0, null],
+          [0, null],
+        ]);
+        // Before the 30 seconds are over nothing is asked of Telegram, for this owner or any other.
+        const other = await own.newCompany("Paced other");
+        const otherDriver = await own.onRoad(other, "Сосед");
+        await own.ok(await own.closeMine(otherDriver.cookie));
+        at(39);
+        await paced.outbox.tick();
+        expect(sends()).toBe(1);
+        // After them everything goes out, the neighbour's too.
+        at(40);
+        await paced.outbox.tick();
+        expect(got()).toBe(4);
+        expect(own.privateTo(await own.telegramIdOf(other.ownerUserId))).toHaveLength(1);
+        expect((await own.notifications(company.id)).map((row) => row.status)).toEqual(Array.from({ length: 12 }, () => "sent"));
+      } finally {
+        await paced.close();
+      }
     });
 
     it("waits for a Telegram that is out of reach, by the schedule of the waits, and never fails the request that caused it", async () => {

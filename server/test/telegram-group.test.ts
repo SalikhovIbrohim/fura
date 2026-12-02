@@ -65,6 +65,27 @@ describe("the mirror in the Telegram group", () => {
       expect((await kit.settings(company.id)).group).toBe(String(other));
     });
 
+    it("leaves the command of another bot alone also when the installation does not say what its own bot is called: Telegram is asked", async () => {
+      // No TELEGRAM_BOT_USERNAME: the stub says the bot is called safar_test_bot.
+      const nameless = await startTestApp();
+      try {
+        nameless.setNow(NOON);
+        const own = mirrorsKit(nameless);
+        const company = await own.newCompany("Nameless bot");
+        const admin = await own.telegramIdOf(company.adminUserId);
+        const chatId = own.newGroup();
+        await own.say(chatId, admin, "/bind@another_bot");
+        expect((await own.settings(company.id)).group).toBeNull();
+        expect(nameless.telegram.messages).toEqual([]);
+        // Its own name, in whatever case it is typed, is its own.
+        await own.say(chatId, admin, "/bind@Safar_Test_Bot");
+        expect((await own.settings(company.id)).group).toBe(String(chatId));
+        expect(nameless.telegram.calls.filter((call) => call.method === "getMe").length).toBeGreaterThanOrEqual(1);
+      } finally {
+        await nameless.close();
+      }
+    });
+
     it("does nothing and says nothing when an owner, a driver, the office or a stranger sends it", async () => {
       const company = await kit.newCompany("Bind others");
       const driver = await kit.newDriver(company, "Водитель");
@@ -237,10 +258,10 @@ describe("the mirror in the Telegram group", () => {
       expect(sent.filter((item) => item.threadId === firstThread).map((item) => item.text!.split("\n")[0])).toEqual(["Аванс выдан", "Аванс подтверждён водителем", "Расход водителя", "Расход водителя"]);
       expect(sent.filter((item) => item.threadId === secondThread)).toHaveLength(2);
       expect(sent.filter((item) => item.threadId === cashThread).map((item) => item.text!.split("\n")[0])).toEqual(["Взнос владельца", "Изъятие владельца"]);
-      // Every row is sent, and keeps the id of its message.
+      // Every row is sent, and keeps the chat and the id of its message.
       const rows = await kit.outbox(company.id, "telegram");
       expect(rows.filter((row) => row.status === "pending")).toEqual([]);
-      expect(rows.filter((row) => row.status === "sent").map((row) => row.ref)).toEqual(sent.map((item) => String(item.messageId)));
+      expect(rows.filter((row) => row.status === "sent").map((row) => row.ref)).toEqual(sent.map((item) => `${chatId}:${item.messageId}`));
     });
 
     it("sends everything to the main chat of a group without topics", async () => {
@@ -338,7 +359,7 @@ describe("the mirror in the Telegram group", () => {
     const textOf = async (company: Company, chatId: number, documentId: string, event = "created"): Promise<string> => {
       const row = (await kit.outbox(company.id, "telegram")).find((item) => item.document_id === documentId && item.event === event)!;
       expect(row, `${event} of ${documentId}`).toMatchObject({ status: "sent" });
-      return kit.groupSent(chatId).find((item) => String(item.messageId) === row.ref)!.text!;
+      return kit.groupSent(chatId).find((item) => `${chatId}:${item.messageId}` === row.ref)!.text!;
     };
 
     for (const language of ["ru", "uz"] as const) {
@@ -431,7 +452,7 @@ describe("the mirror in the Telegram group", () => {
 
         // The trip closed: one message in the topic of the truck, with the kilometres and the count of expenses.
         const closing = (await kit.outbox(company.id, "telegram")).find((row) => row.event === "trip_closed")!;
-        const closed = kit.groupSent(chatId).find((item) => String(item.messageId) === closing.ref)!;
+        const closed = kit.groupSent(chatId).find((item) => `${chatId}:${item.messageId}` === closing.ref)!;
         expect(closed.threadId).toBe(await kit.threadOf(driver.truckId));
         expect(closed.text!.split("\n")).toEqual([
           ru ? `Рейс №${driver.tripNumber} закрыт водителем` : `№${driver.tripNumber} reysni haydovchi yopdi`,
@@ -446,6 +467,56 @@ describe("the mirror in the Telegram group", () => {
         if (language === "uz") for (const item of kit.groupSent(chatId)) expect(item.text!.replace(/Алишер|Владелец|ООО Клиент|Клиент \d+|Касса/g, ""), item.text).not.toMatch(/[А-Яа-яЁё]/);
       });
     }
+
+    it("values the money of a document in dollars by the money itself, not by what the document adds up to with its exchange difference", async () => {
+      const company = await kit.newCompany("Valued");
+      const chatId = await kit.bind(company);
+      const sheetId = await kit.nameSheet(company);
+      const clientId = await kit.newClient(company, "ООО Курс");
+      await kit.settle(company.id);
+      // 1 280 000.00 sums are 100.00 dollars today. The client is forgiven a dollar: they close 101.00 of his debt.
+      const more = await kit.pay(company, clientId, { receivedCurrency: "UZS", receivedAmountMinor: "128000000", settledCurrency: "USD", settledAmountMinor: "10100" });
+      // And the other way: they close 99.00.
+      const less = await kit.pay(company, clientId, { receivedCurrency: "UZS", receivedAmountMinor: "128000000", settledCurrency: "USD", settledAmountMinor: "9900" });
+      await app.outbox.tick();
+      for (const [payment, settled] of [
+        [more, "101.00"],
+        [less, "99.00"],
+      ] as const) {
+        const said = (await textOf(company, chatId, payment.documentId)).split("\n");
+        expect(said).toContain("Получено: 1 280 000.00 UZS (≈ 100.00 USD)");
+        expect(said).toContain(`Закрыто долга: ${settled} USD`);
+        const row = app.google.rows(sheetId)!.find((cells) => cells.at(-1) === payment.documentId)!;
+        expect([row[8], row[9], row[10], row[11]]).toEqual(["1280000", "UZS", "12800", "100"]);
+      }
+    });
+
+    it("a revaluation says what the balances gained or lost as one figure with its sign, in the group and in the sheet", async () => {
+      const company = await kit.newCompany("Revalued");
+      const chatId = await kit.bind(company);
+      const sheetId = await kit.nameSheet(company);
+      const driver = await kit.onRoad(company, "Курсы");
+      // 12 500 000.00 sums handed at 12 500 (1 000.00 dollars) are worth 976.56 at today's 12 800: 23.44 lost.
+      await kit.issued(company, driver, { tripId: driver.tripId, currency: "UZS", amountMinor: "1250000000", docDate: "2026-11-20" });
+      // 10 000.00 roubles handed at 100 (100.00 dollars) are worth 105.26 at today's 95: 5.26 gained.
+      await kit.issued(company, driver, { tripId: driver.tripId, currency: "RUB", amountMinor: "1000000", docDate: "2026-10-01" });
+      await kit.ok(await kit.closeMine(driver.cookie));
+      await kit.settle(company.id);
+      const { answer } = await kit.confirmed(company, driver.tripId);
+      await app.outbox.tick();
+      // One figure: the two together, 18.18 lost. Not the 23.44 that the debits of the document add up to.
+      expect((await textOf(company, chatId, answer.revaluationDocumentId!)).split("\n")).toEqual(["Переоценка остатка", "Курсовая разница: -18.18 USD", "Водитель: Курсы", "Внёс: Владелец"]);
+      const row = app.google.rows(sheetId)!.find((cells) => cells.at(-1) === answer.revaluationDocumentId)!;
+      expect([row[2], row[5], row[8], row[11], row[12]]).toEqual(["Переоценка остатка", "Курсы", "", "-18.18", "действует"]);
+
+      // A gain alone is told as a gain.
+      const lucky = await kit.onRoad(company, "Удача");
+      await kit.issued(company, lucky, { tripId: lucky.tripId, currency: "RUB", amountMinor: "1000000", docDate: "2026-10-01" });
+      await kit.ok(await kit.closeMine(lucky.cookie));
+      const gained = await kit.confirmed(company, lucky.tripId);
+      await app.outbox.tick();
+      expect((await textOf(company, chatId, gained.answer.revaluationDocumentId!)).split("\n")[1]).toBe("Курсовая разница: +5.26 USD");
+    });
 
     it("a correction is a reply to the message of the version it replaced, and says what changed; a cancellation is a reply that names the entry in full", async () => {
       const company = await kit.newCompany("Replies");
@@ -525,6 +596,78 @@ describe("the mirror in the Telegram group", () => {
       }
     });
 
+    it("answers a message only in the group it was sent to: after another group is bound, a cancellation, a correction and a proof are no replies to messages of the old one", async () => {
+      const company = await kit.newCompany("Reply rebound");
+      const first = await kit.bind(company);
+      const driver = await kit.onRoad(company, "Переезд");
+      const [office, food] = [await kit.categoryId(company, "Связь и офис"), await kit.newCategory(company, { allowDriver: true, scopeTrip: true, proof: "photo" }, "С фото")];
+      await kit.issued(company, driver, { tripId: driver.tripId });
+      await kit.settle(company.id);
+      const cancelled = await kit.cashExpense(company, office, { amountMinor: "2500" });
+      const corrected = await kit.cashExpense(company, office, { amountMinor: "3100" });
+      const proven = await kit.spend(driver, food);
+      await app.outbox.tick();
+      const old = kit.groupSent(first).slice(-3);
+      expect(old.map((item) => item.text!.split("\n")[0])).toEqual(["Расход из кассы", "Расход из кассы", "Расход водителя"]);
+      // The rows say where their messages went.
+      expect((await kit.outbox(company.id, "telegram")).filter((row) => row.status === "sent").map((row) => row.ref)).toEqual(old.map((item) => `${first}:${item.messageId}`));
+
+      // Another group, which has messages of its own under the very same ids (the ids of a group start anew).
+      const second = await kit.bind(company, kit.newGroup());
+      app.telegram.reset();
+      await kit.ok(await fetch(`${app.baseUrl}/api/cash/documents/${cancelled.id}/cancel`, { method: "POST", headers: { cookie: company.owner } }));
+      const { expenseId, ...fields } = corrected;
+      await kit.ok(await putJson(app, `/api/cash/expenses/${expenseId}`, { ...fields, id: uuid(), amountMinor: "3200" }, company.owner));
+      expect((await deliver(app, update({ from: driver.telegramId }, photo("rebound-photo")))).status).toBe(200);
+      expect(await app.outbox.tick()).toMatchObject({ failed: 0, retried: 0 });
+      const now = kit.groupSent(second);
+      expect(now.map((item) => item.text?.split("\n")[0] ?? item.file?.kind)).toEqual(["Отменено: Расход из кассы", "Исправлено: Расход из кассы", "photo"]);
+      // Nothing answers a message of the first group; each stands alone, and reads alone.
+      expect(now.map((item) => item.replyTo)).toEqual([undefined, undefined, undefined]);
+      expect(kit.groupSent(first)).toEqual([]);
+      expect(proven.documentId).not.toBe(cancelled.id);
+
+      // What was sent to the second group is answered there as always.
+      const next = await kit.cashExpense(company, office, { amountMinor: "4100" });
+      await app.outbox.tick();
+      await kit.ok(await fetch(`${app.baseUrl}/api/cash/documents/${next.id}/cancel`, { method: "POST", headers: { cookie: company.owner } }));
+      await app.outbox.tick();
+      const [entry, cancellation] = kit.groupSent(second).slice(-2);
+      expect(cancellation).toMatchObject({ replyTo: entry!.messageId });
+    });
+
+    it("says nothing of an entry whose turn comes after the group has read of its cancellation or its correction", async () => {
+      const company = await kit.newCompany("Late entry");
+      const chatId = await kit.bind(company);
+      const office = await kit.categoryId(company, "Связь и офис");
+      await kit.settle(company.id);
+      app.telegram.reset();
+      const cancelled = await kit.cashExpense(company, office, { amountMinor: "2500" });
+      const corrected = await kit.cashExpense(company, office, { amountMinor: "3100" });
+      const standing = await kit.cashExpense(company, office, { amountMinor: "4100" });
+      // Telegram refused the three for what they are until they were given up: the lane went on without them.
+      await app.query("UPDATE outbox_messages SET status = 'failed', last_error = 'refused', attempts = 5 WHERE company_id = $1 AND channel = 'telegram' AND status = 'pending'", [company.id]);
+      await kit.ok(await fetch(`${app.baseUrl}/api/cash/documents/${cancelled.id}/cancel`, { method: "POST", headers: { cookie: company.owner } }));
+      const { expenseId, ...fields } = corrected;
+      await kit.ok(await putJson(app, `/api/cash/expenses/${expenseId}`, { ...fields, id: uuid(), amountMinor: "3200" }, company.owner));
+      await app.outbox.tick();
+      // The cancellation names the entry in full, and the correction says what it was and what it is.
+      expect(kit.groupSent(chatId).map((item) => item.text!.split("\n").slice(0, 2).join(" | "))).toEqual(["Отменено: Расход из кассы | Сумма: 25.00 USD", "Исправлено: Расход из кассы | Сумма: 31.00 USD → 32.00 USD"]);
+
+      // The admin sends what was given up. The two entries the group has read the end of are not told as new ones
+      // that stand; the one that stands is told.
+      await kit.ok(await postJson(app, "/api/mirrors/retry", { channel: "telegram" }, company.admin));
+      expect(await app.outbox.tick()).toMatchObject({ failed: 0, retried: 0 });
+      expect(kit.groupSent(chatId).slice(2).map((item) => item.text!.split("\n").slice(0, 2).join(" | "))).toEqual(["Расход из кассы | Сумма: 41.00 USD"]);
+      const rows = (await kit.outbox(company.id, "telegram")).filter((row) => row.event === "created" && row.error !== "before_test");
+      expect(rows.map((row) => [row.document_id === standing.id, row.status, row.ref === null])).toEqual([
+        [false, "sent", true],
+        [false, "sent", true],
+        [true, "sent", false],
+        [false, "sent", false],
+      ]);
+    });
+
     it("a confirmation of an advance taken back, and an advance cancelled, are told as cancellations", async () => {
       const company = await kit.newCompany("Unconfirm");
       const chatId = await kit.bind(company);
@@ -579,7 +722,7 @@ describe("the mirror in the Telegram group", () => {
       expect(app.telegram.calls.map((call) => call.method).filter((method) => method !== "sendMessage")).toEqual(["sendPhoto", "sendVideo", "sendVideoNote"]);
       expect(app.telegram.photos).toEqual([]);
       const proofs = (await kit.outbox(company.id, "telegram")).filter((row) => row.event === "proof_added");
-      expect(proofs.map((row) => [row.status, row.ref, row.document_id])).toEqual(files.map((file) => ["sent", String(file.messageId), expense.documentId]));
+      expect(proofs.map((row) => [row.status, row.ref, row.document_id])).toEqual(files.map((file) => ["sent", `${file.chatId}:${file.messageId}`, expense.documentId]));
     });
   });
 
