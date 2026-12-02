@@ -21,9 +21,10 @@ type TabKey = "desk" | "drivers" | "other";
  */
 export function CashSection() {
   const t = useT();
-  const { me } = useSession();
+  const { me, target } = useSession();
   const admin = me.role === "admin";
-  const [tab, setTab] = useState<TabKey>("desk");
+  // A link of the bot to a driver opens the tab of the drivers; that tab opens his page.
+  const [tab, setTab] = useState<TabKey>(() => (target?.kind === "driver" ? "drivers" : "desk"));
   return (
     // One column that may shrink: nothing inside widens the page.
     <div className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5">

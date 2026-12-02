@@ -22,6 +22,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  *
  * Limits of the Bot API that shape the product: a bot uploads at most 50 MB and downloads at most 20 MB. So a file is
  * never downloaded and sent again: its `file_id` is kept, and forwarding by `file_id` has no limit.
+ *
+ * The mirror in the company's group (telegram-group.ts) uses the same client: a message into a topic of a group
+ * (`threadId`), a file sent again by its `file_id` (`sendFile`: nothing is downloaded or uploaded), the questions the
+ * binding of a group asks (`getChat`, `getChatMember`) and the making of a topic (`createForumTopic`).
  */
 
 export const DEFAULT_API_BASE = "https://api.telegram.org";
@@ -86,7 +90,16 @@ export type SendOptions = {
   replyToMessageId?: number;
   /** A button under the message that opens an address. */
   linkButton?: { text: string; url: string };
+  /** The topic of a group with topics the message goes to (`message_thread_id`); the main chat without it. */
+  threadId?: number;
 };
+
+/** A chat as getChat describes it, as much of it as is read here. */
+export type TelegramChat = { id: number; type: string; title?: string; is_forum?: boolean };
+/** A member of a chat as getChatMember describes one: the status, and the rights that matter to the mirror. */
+export type TelegramChatMember = { status: string; can_manage_topics?: boolean; can_send_messages?: boolean };
+/** The kinds of files the bot sends again by their `file_id`. */
+export type ForwardedKind = "photo" | "video" | "video_note";
 
 export type WebhookInfo = { url: string; pendingUpdateCount: number; lastErrorMessage: string | null; lastErrorAt: Date | null; allowedUpdates: string[] | null };
 
@@ -99,6 +112,15 @@ export type BotClient = {
   getWebhookInfo(): Promise<WebhookInfo>;
   /** The bytes of a file the bot was sent, read whole, never more than `MAX_DOWNLOAD_BYTES` (`too_large` otherwise). */
   downloadFile(fileId: string): Promise<{ bytes: Buffer; filePath: string }>;
+  /**
+   * Sends a file Telegram already keeps, by its `file_id`: a photo, a video or a video note. Nothing is downloaded or
+   * uploaded, so the size of the file does not matter. A video note takes no caption (the Bot API has none for it).
+   */
+  sendFile(chatId: string | number, kind: ForwardedKind, fileId: string, options?: SendOptions & { caption?: string }): Promise<TelegramMessage>;
+  getChat(chatId: string | number): Promise<TelegramChat>;
+  getChatMember(chatId: string | number, userId: number): Promise<TelegramChatMember>;
+  /** Makes a topic in a group with topics; answers its id (`message_thread_id`). The bot must be an admin who may manage topics. */
+  createForumTopic(chatId: string | number, name: string): Promise<{ threadId: number }>;
 };
 
 type BotApiAnswer = { ok?: boolean; error_code?: number; description?: string; parameters?: { retry_after?: number }; result?: unknown };
@@ -142,6 +164,13 @@ export function botClient(options: BotOptions): BotClient {
 
   const json = <Result>(method: string, body: unknown): Promise<Result> => call<Result>(method, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
+  /** Where a message goes and what hangs on it: the topic, the message it answers, the button under it. */
+  const placed = (send: SendOptions) => ({
+    ...(send.threadId === undefined ? {} : { message_thread_id: send.threadId }),
+    ...(send.replyToMessageId === undefined ? {} : { reply_parameters: { message_id: send.replyToMessageId, allow_sending_without_reply: true } }),
+    ...(send.linkButton === undefined ? {} : { reply_markup: { inline_keyboard: [[{ text: send.linkButton.text, url: send.linkButton.url }]] } }),
+  });
+
   return {
     async getMe() {
       const me = await json<{ id: number; username?: string }>("getMe", {});
@@ -149,13 +178,27 @@ export function botClient(options: BotOptions): BotClient {
     },
 
     sendMessage(chatId, text, send = {}) {
-      return json<TelegramMessage>("sendMessage", {
-        chat_id: chatId,
-        text,
-        link_preview_options: { is_disabled: true },
-        ...(send.replyToMessageId === undefined ? {} : { reply_parameters: { message_id: send.replyToMessageId, allow_sending_without_reply: true } }),
-        ...(send.linkButton === undefined ? {} : { reply_markup: { inline_keyboard: [[{ text: send.linkButton.text, url: send.linkButton.url }]] } }),
-      });
+      return json<TelegramMessage>("sendMessage", { chat_id: chatId, text, link_preview_options: { is_disabled: true }, ...placed(send) });
+    },
+
+    sendFile(chatId, kind, fileId, send = {}) {
+      const method = kind === "photo" ? "sendPhoto" : kind === "video" ? "sendVideo" : "sendVideoNote";
+      const caption = kind === "video_note" || send.caption === undefined ? {} : { caption: send.caption };
+      return json<TelegramMessage>(method, { chat_id: chatId, [kind]: fileId, ...caption, ...placed(send) });
+    },
+
+    getChat(chatId) {
+      return json<TelegramChat>("getChat", { chat_id: chatId });
+    },
+
+    getChatMember(chatId, userId) {
+      return json<TelegramChatMember>("getChatMember", { chat_id: chatId, user_id: userId });
+    },
+
+    async createForumTopic(chatId, name) {
+      const topic = await json<{ message_thread_id?: number }>("createForumTopic", { chat_id: chatId, name });
+      if (typeof topic.message_thread_id !== "number") throw new TelegramError("refused", "Telegram made no topic");
+      return { threadId: topic.message_thread_id };
     },
 
     sendPhoto(chatId, photo, caption) {

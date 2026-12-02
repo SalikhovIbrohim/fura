@@ -38,7 +38,9 @@ import { requireDriver, sessionDriver } from "./wallet.js";
  *   POST /api/telegram/webhook
  *     Where Telegram delivers the updates of the bot. No session and no Origin check: the header
  *     X-Telegram-Bot-Api-Secret-Token must carry the secret (telegram-bot.ts), compared in constant time before the
- *     body is read: 401 without it, 403 with a wrong one. Anything the bot does not understand is answered 200, or
+ *     body is read: 401 without it, 403 with a wrong one. An update from a group is not a proof's business: there the
+ *     bot hears one command, /bind from an admin of a company (telegram-group.ts), and is silent about everything else.
+ *     Anything the bot does not understand is answered 200, or
  *     Telegram would deliver it again and again; that includes an update whose numbers are not whole numbers the
  *     database keeps exactly, or whose names of files are not texts it can store (Telegram sends no such thing). An
  *     update is handled once: its id is stored in `telegram_updates` in the transaction that handles it, and a
@@ -611,7 +613,20 @@ export async function attachmentsOf(db: Queryable, companyId: string, expenseId:
   return rows.rows.map(toAttachment);
 }
 
-export type ProofRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string; proofs: Proofs; webhookSecret: string | undefined; webhook: WebhookWatch };
+export type ProofRoutesOptions = {
+  pool: pg.Pool;
+  now: () => Date;
+  timeZone: string;
+  proofs: Proofs;
+  webhookSecret: string | undefined;
+  webhook: WebhookWatch;
+  /**
+   * Who else reads the updates of the bot, before the proofs do: the command /bind of the mirror group
+   * (telegram-group.ts) and the /start of an owner the bot could not write to (notifications.ts). Answers true when
+   * the update was theirs alone (one from a group); the proofs then do not look at it. Throws only when the database fails.
+   */
+  otherUpdates?: (update: unknown) => Promise<boolean>;
+};
 
 export async function registerProofs(app: FastifyInstance, options: ProofRoutesOptions) {
   const { pool, now, timeZone, proofs, webhookSecret, webhook } = options;
@@ -642,7 +657,8 @@ export async function registerProofs(app: FastifyInstance, options: ProofRoutesO
     // Telegram delivers here: whatever was remembered of the webhook, it is this installation's.
     webhook.delivered();
     try {
-      await proofs.handleUpdate(request.body);
+      // A group is the mirror's: of everything said there only the command /bind is heard (telegram-group.ts).
+      if (!(await options.otherUpdates?.(request.body))) await proofs.handleUpdate(request.body);
     } catch (error) {
       // A value the database cannot take (SQLSTATE class 22: a number out of range, a text it keeps in no column)
       // will not be taken the next time either: answered, or Telegram would deliver this one update for ever and

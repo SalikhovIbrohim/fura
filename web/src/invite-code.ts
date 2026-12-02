@@ -1,3 +1,4 @@
+import { parseStartTarget } from "./start-param";
 import { telegramLaunchData } from "./telegram";
 
 /**
@@ -5,6 +6,9 @@ import { telegramLaunchData } from "./telegram";
  * of three ways: Telegram opens the Mini App by "t.me/<bot>?startapp=<code>" and puts the code into its signed launch
  * data (the field `start_param`) and into the address (`tgWebAppStartParam`); a browser opens "/?invite=<code>".
  * The code goes to the server with the sign-in, and the server says whether it is any good.
+ *
+ * Telegram's start parameter has a second use: the bot's notifications open the app on a screen ("trip-41", see
+ * start-param.ts). Such a code is not an invite and is passed over here, as anything else that is no invite code is.
  */
 
 /** What a code looks like (the server's rule): anything else in those places is not an invite. */
@@ -25,7 +29,7 @@ export function inviteCodeFrom(url: string, launchData: string | null): string |
   } catch {
     // an address that cannot be read carries no invite
   }
-  return found.find((code) => code !== null && CODE.test(code)) ?? null;
+  return found.find((code) => code !== null && CODE.test(code) && parseStartTarget(code) === null) ?? null;
 }
 
 /**

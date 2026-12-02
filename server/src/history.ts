@@ -111,6 +111,9 @@ type LineJson = {
   account: string;
   currency: string;
   amount: string;
+  /** The value of the line in US cents, signed, and the rate it was valued at: what the mirrors show beside the amount. */
+  usd: string;
+  rate: string;
   driver: string | null;
   client: string | null;
   trip: number | null;
@@ -141,6 +144,7 @@ const DOCUMENTS_SQL = `
          d.replaced_by_document_id,
          (SELECT json_agg(json_build_object(
                    'account', l.account, 'currency', l.currency_code, 'amount', l.amount_minor::text,
+                   'usd', l.usd_minor::text, 'rate', l.units_per_usd::text,
                    'driver', dr.name, 'client', cl.name, 'trip', lt.number, 'truck', lk.plate,
                    'category', CASE WHEN c.id IS NULL THEN NULL ELSE json_build_object('nameRu', c.name_ru, 'nameUz', c.name_uz,
                                  'parent', CASE WHEN p.id IS NULL THEN NULL ELSE json_build_object('nameRu', p.name_ru, 'nameUz', p.name_uz) END) END
@@ -254,6 +258,93 @@ const documentOf = (row: DocumentRow): HistoryDocument => ({
 async function documentsById(db: Queryable, companyId: string, ids: readonly string[]): Promise<DocumentRow[]> {
   if (ids.length === 0) return [];
   return (await db.query<DocumentRow>(DOCUMENTS_SQL, [companyId, [...ids]])).rows;
+}
+
+/**
+ * A document as the mirrors tell it (telegram-group.ts, sheet-mirror.ts): the same readable fields the history shows
+ * (`fields`), with who wrote and who cancelled it, and beside them what only the mirrors need: `usdMinor`, what the
+ * document moved in US cents (the sum of its debits: of an expense its amount, of an exchange what was given), and of
+ * the line that carries the amount its `rate` (units of the currency per dollar; null when the document has no such
+ * line, as a revaluation has none).
+ */
+export type ReadableDocument = {
+  id: string;
+  seq: string;
+  kind: DocumentKind;
+  docDate: string;
+  createdAt: Date;
+  createdBy: string | null;
+  hiddenAt: Date | null;
+  hiddenBy: string | null;
+  replacedBy: string | null;
+  /** The number of the trip and the plate of the truck the document is about, whatever its kind; null when it names none. */
+  trip: number | null;
+  truck: string | null;
+  fields: HistoryFields;
+  usdMinor: string;
+  rate: string | null;
+};
+
+/** The line that carries the amount of a document, by its kind: the one `fieldsOfDocument` reads the amount from. */
+function amountLine(row: DocumentRow): LineJson | undefined {
+  const lines = row.lines ?? [];
+  const line = (account: string) => lines.find((item) => item.account === account);
+  switch (row.kind) {
+    case "driver_expense":
+    case "cash_expense":
+      return line("expense");
+    case "load_accrual":
+    case "opening_balance":
+      return line("client_receivable") ?? line("cash");
+    case "advance_issue":
+      return line("advance_pending");
+    case "exchange":
+      return lines.find((item) => item.account === "driver_wallet" && item.amount.startsWith("-"));
+    case "salary_accrual":
+      return line("driver_payable");
+    case "salary_offset":
+    case "advance_confirm":
+      return line("driver_wallet");
+    case "client_payment":
+    case "salary_payout":
+    case "wallet_return":
+    case "owner_contribution":
+    case "owner_withdrawal":
+      return line("cash");
+    default:
+      return undefined;
+  }
+}
+
+/** Documents of a company by their ids, as the mirrors tell them, in the order they were written. See `ReadableDocument`. */
+export async function readableDocuments(db: Queryable, companyId: string, ids: readonly string[]): Promise<ReadableDocument[]> {
+  return (await documentsById(db, companyId, ids)).map((row) => {
+    const debits = (row.lines ?? []).reduce((sum, line) => (line.usd.startsWith("-") ? sum : sum + BigInt(line.usd)), 0n);
+    const fields = fieldsOfDocument(row);
+    // A revaluation has no amount: the driver whose wallet it revalued is all there is to name.
+    if (row.kind === "revaluation") {
+      const wallet = (row.lines ?? []).find((line) => line.account === "driver_wallet" && line.driver !== null);
+      const debt = (row.lines ?? []).find((line) => line.account === "client_receivable" && line.client !== null);
+      if (wallet?.driver) fields.driver = wallet.driver;
+      if (debt?.client) fields.client = debt.client;
+    }
+    return {
+      id: row.id,
+      seq: row.seq,
+      kind: row.kind,
+      docDate: row.doc_date,
+      createdAt: row.created_at,
+      createdBy: row.created_by_name,
+      hiddenAt: row.hidden_at,
+      hiddenBy: row.hidden_by_name,
+      replacedBy: row.replaced_by_document_id,
+      trip: row.trip_number ?? fields.trip ?? null,
+      truck: row.plate ?? fields.truck ?? null,
+      fields,
+      usdMinor: debits.toString(),
+      rate: amountLine(row)?.rate ?? null,
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

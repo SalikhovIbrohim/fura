@@ -7,6 +7,7 @@ import { chosenLang, forgetChosenLang, langAfterSignIn, rememberChosenLang } fro
 import { SECTION_SCREENS } from "./section-screens";
 import { sectionsOf, tabsOf, type SectionKey } from "./sections";
 import { SessionProvider, type Session } from "./session";
+import { forgetTarget, pendingTarget, sectionOfTarget, type StartTarget } from "./start-param";
 import { Shell } from "./Shell";
 import { AuthFrame } from "./screens/AuthFrame";
 import { NoAccess } from "./screens/NoAccess";
@@ -52,6 +53,10 @@ export function App() {
   const [lang, setLang] = useState<Lang>(firstLang);
 
   useEffect(startTelegram, []);
+  // A link of the bot names a screen (start-param.ts): read when the page starts, opened once the person is in.
+  useEffect(() => {
+    pendingTarget();
+  }, []);
 
   const showLang = useCallback((next: Lang) => {
     setLang(next);
@@ -190,8 +195,19 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
   const t = useT();
   const sections = useMemo(() => sectionsOf(me.role), [me.role]);
   const tabs = useMemo(() => tabsOf(sections), [sections]);
-  // The app opens at the first section of the person: the home screen, or the wallet of a driver.
-  const [opened, setOpened] = useState<SectionKey>(() => sections[0]!);
+  // The screen a link of the bot asked for, until its section has opened it.
+  const [target, setTarget] = useState<StartTarget | null>(pendingTarget);
+  const clearTarget = useCallback(() => {
+    forgetTarget();
+    setTarget(null);
+  }, []);
+  // The app opens at the first section of the person: the home screen, or the wallet of a driver. With a link of the
+  // bot, at the section of the screen the link names, when the person has that section.
+  const [opened, setOpened] = useState<SectionKey>(() => sectionOfTarget(pendingTarget(), sections) ?? sections[0]!);
+  useEffect(() => {
+    // A link to a screen the person has no section for opens nothing, now or at the next visit.
+    if (target !== null && sectionOfTarget(target, sections) === null) clearTarget();
+  }, [target, sections, clearTarget]);
   // A role changed while the app was open may take the open section away.
   const active = sections.includes(opened) ? opened : sections[0]!;
 
@@ -230,8 +246,8 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
   const refused = useCallback((error: unknown) => (isApiError(error, "forbidden") ? reloadMe() : false), [reloadMe]);
 
   const session = useMemo<Session>(
-    () => ({ me, sections, tabs, open, changeLang, reloadMe, lost, refused, signOut: onSignOut }),
-    [me, sections, tabs, open, changeLang, reloadMe, lost, refused, onSignOut],
+    () => ({ me, sections, tabs, open, changeLang, reloadMe, lost, refused, signOut: onSignOut, target, clearTarget }),
+    [me, sections, tabs, open, changeLang, reloadMe, lost, refused, onSignOut, target, clearTarget],
   );
 
   // A section that is not on the bottom bar was opened from the settings: the way back leads there.

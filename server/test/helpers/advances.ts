@@ -51,7 +51,7 @@ export type Movement = {
   createdAt: string;
   createdBy: string | null;
 };
-export type WalletDriver = { id: number; name: string; isActive: boolean; hasAccount: boolean; trip: { id: number; number: number } | null };
+export type WalletDriver = { id: number; name: string; isActive: boolean; hasAccount: boolean; canConfirm: boolean; trip: { id: number; number: number } | null };
 export type Wallets = { today: string; closedThrough: string | null; drivers: Array<{ driver: WalletDriver; wallet: Wallet }>; totals: { netUsdMinor: string; pendingUsdMinor: string } };
 export type DriverPage = { today: string; closedThrough: string | null; driver: WalletDriver; wallet: Wallet; advances: Advance[]; movements: Movement[]; nextBefore: string | null };
 export type MyWallet = { today: string; wallet: Wallet; advances: MyAdvance[]; movements: Movement[]; nextBefore: string | null };

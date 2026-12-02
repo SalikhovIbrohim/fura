@@ -48,7 +48,12 @@ import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./
  * first) is not what happened. Nothing is typed as free text: a client, a date, an income type, currencies and amounts.
  */
 export function Debts() {
-  const [openId, setOpenId] = useState<number | null>(null);
+  // A link of the bot opens the page it names (client-<id>); the way back leads to the list, as from any other page.
+  const { target, clearTarget } = useSession();
+  const [openId, setOpenId] = useState<number | null>(() => (target?.kind === "client" ? target.id : null));
+  useEffect(() => {
+    if (target?.kind === "client") clearTarget();
+  }, [target, clearTarget]);
   const back = useCallback(() => {
     setOpenId(null);
     window.scrollTo(0, 0);

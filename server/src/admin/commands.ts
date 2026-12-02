@@ -11,13 +11,19 @@ import {
   lockCompanyMembers,
   type Role,
 } from "../accounts.js";
-import { botUsernameOf, publicOriginOf, telegramApiBaseOf, webhookSecretSettingOf } from "../config.js";
+import { botUsernameOf, googleAddressOf, publicOriginOf, telegramApiBaseOf, webhookSecretSettingOf } from "../config.js";
 import { withTransaction } from "../db.js";
 import { createInvite, inviteLinks } from "../invites.js";
 import { migrate } from "../migrate.js";
+import { setSheet, sheetIdOf } from "../mirrors.js";
+import { sheetHeader } from "../mirror-texts.js";
 import { cleanName } from "../names.js";
+import { queueStatus } from "../outbox.js";
+import { SHEET_TAB } from "../sheet-mirror.js";
+import { SheetsError, readServiceAccountFile, sheetsClient } from "../sheets-api.js";
 import { parseTelegramId } from "../telegram-auth.js";
 import { TelegramError, botClient, webhookSecretOf, webhookUrlOf } from "../telegram-bot.js";
+import { bindGroup, inspectGroup, unbindGroup, type GroupRefusal } from "../telegram-group.js";
 
 /** A mistake of the person at the command line: shown as one line, without a stack trace. */
 export class AdminError extends Error {}
@@ -49,6 +55,21 @@ Commands:
   webhook-info                        what Telegram says of the bot: where it delivers and whether that is this
                                       server, how many updates wait, the last error of a delivery. Changes
                                       nothing. Needs TELEGRAM_BOT_TOKEN
+  set-group      --company <id> --chat-id <id>
+                                      make a Telegram group the mirror of the company: every money event is
+                                      then sent there by the bot. The same as the command /bind an admin sends
+                                      in the group itself; the id of a supergroup looks like -1001234567890.
+                                      Asks Telegram about the group first (a supergroup; with topics, the bot
+                                      must be an admin who may manage them). Needs TELEGRAM_BOT_TOKEN
+  unset-group    --company <id>       the company has no mirror group any more
+  set-sheet      --company <id> --sheet-id <id or address>
+                                      name the Google spreadsheet the money events of the company are copied
+                                      to. The spreadsheet must be shared, as an editor, with the service account
+                                      whose key file GOOGLE_SERVICE_ACCOUNT_FILE names
+  unset-sheet    --company <id>       the company has no Google sheet any more
+  check-mirrors  --company <id>       whether the two mirrors of the company work now: asks Telegram about the
+                                      group and Google about the sheet, and prints how many events wait, failed
+                                      or were skipped. Changes nothing but the header of an empty sheet
 
 The database is DATABASE_URL (see .env.example).`;
 
@@ -85,7 +106,46 @@ export const POLLING_WARNING =
   "Warning: a bot delivers its updates to one place only. If another program reads this bot by polling (getUpdates), it stops receiving updates as soon as the webhook is set. Use a separate bot for Safar in that case.";
 
 /** The settings the invite links are made of, as the server reads them. */
-export type AdminEnv = { TELEGRAM_BOT_USERNAME?: string; PUBLIC_ORIGIN?: string; TELEGRAM_BOT_TOKEN?: string; TELEGRAM_WEBHOOK_SECRET?: string; TELEGRAM_API_BASE?: string };
+export type AdminEnv = {
+  TELEGRAM_BOT_USERNAME?: string;
+  PUBLIC_ORIGIN?: string;
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
+  TELEGRAM_API_BASE?: string;
+  GOOGLE_SERVICE_ACCOUNT_FILE?: string;
+  GOOGLE_SHEETS_API_BASE?: string;
+  GOOGLE_TOKEN_URL?: string;
+};
+
+/** Why a group cannot be the mirror, in words for the person at the command line. */
+const GROUP_REFUSALS: Record<GroupRefusal, string> = {
+  not_supergroup: "The chat is not a supergroup. Switch on Topics in the settings of the group (it becomes a supergroup), then try again",
+  bot_not_admin: "The group has topics, and the bot is not an admin of it. Make the bot an admin with the right to manage topics, then try again",
+  no_topic_rights: "The bot is an admin of the group but may not manage topics. Give it that right, then try again",
+  cannot_send: "The bot cannot write to the group. Let it send messages, then try again",
+  group_taken: "The group is the mirror of another company already",
+};
+
+/** The Sheets API as the service account of the installation; an `AdminError` when the settings name no key that can be read. */
+function sheetsOf(env: AdminEnv, fetchImpl: typeof fetch) {
+  const file = env.GOOGLE_SERVICE_ACCOUNT_FILE?.trim();
+  if (!file) throw new AdminError("Set GOOGLE_SERVICE_ACCOUNT_FILE (see .env.example): the path of the key file of the Google service account");
+  try {
+    return sheetsClient({ account: readServiceAccountFile(file), fetch: fetchImpl, apiBase: googleAddressOf("GOOGLE_SHEETS_API_BASE", env.GOOGLE_SHEETS_API_BASE), tokenUrl: googleAddressOf("GOOGLE_TOKEN_URL", env.GOOGLE_TOKEN_URL) });
+  } catch (error) {
+    throw new AdminError((error as Error).message);
+  }
+}
+
+/** What is wrong with a sheet, by the code of the failure, in words for the person at the command line. */
+const sheetProblem = (code: string, email: string): string =>
+  ({
+    unauthorized: "Google does not take the key of the service account: it was revoked or the file is not its key. Make a new key and put its file where GOOGLE_SERVICE_ACCOUNT_FILE says",
+    forbidden: `the spreadsheet is not shared with ${email} as an editor (or the Google Sheets API is not enabled for the project of the account)`,
+    not_found: "there is no spreadsheet by this id",
+    rate_limited: "Google asks to slow down; try again in a minute",
+    unreachable: "Google cannot be reached from this server",
+  })[code] ?? `Google refused the request (${code})`;
 
 /** The bot of the installation as the commands about it need it; an `AdminError` when the settings do not name one. */
 function botOf(env: AdminEnv, fetchImpl: typeof fetch) {
@@ -119,8 +179,11 @@ export async function runAdminCommand(
   env: AdminEnv = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
+  // The id of a group is a number below zero, which the parser of the options would take for an option of its own:
+  // "--chat-id -1001234567890" is read as "--chat-id=-1001234567890".
+  const args = argv.flatMap((arg, index) => (arg === "--chat-id" && /^-[0-9]+$/.test(argv[index + 1] ?? "") ? [`--chat-id=${argv[index + 1]}`] : argv[index - 1] === "--chat-id" && /^-[0-9]+$/.test(arg) ? [] : [arg]));
   const { values, positionals } = parseArgs({
-    args: argv,
+    args,
     allowPositionals: true,
     options: {
       name: { type: "string" },
@@ -129,9 +192,19 @@ export async function runAdminCommand(
       "telegram-id": { type: "string" },
       role: { type: "string" },
       force: { type: "boolean" },
+      "chat-id": { type: "string" },
+      "sheet-id": { type: "string" },
     },
   });
   const command = positionals[0];
+
+  /** The company a command is about, which must be there. */
+  const existingCompany = async (): Promise<string> => {
+    const companyId = companyOption(values.company);
+    const company = await pool.query("SELECT 1 FROM companies WHERE id = $1", [companyId]);
+    if (company.rowCount !== 1) throw new AdminError(`There is no company ${companyId}`);
+    return companyId;
+  };
 
   switch (command) {
     case "migrate": {
@@ -248,6 +321,86 @@ export async function runAdminCommand(
       print(`Updates waiting: ${info.pendingUpdateCount}`);
       print(`Last error: ${info.lastErrorMessage === null ? "none" : `${info.lastErrorMessage}${info.lastErrorAt ? ` (${info.lastErrorAt.toISOString()})` : ""}`}`);
       if (info.allowedUpdates) print(`Updates asked for: ${info.allowedUpdates.join(", ")}`);
+      break;
+    }
+    case "set-group": {
+      const companyId = await existingCompany();
+      const chatId = required(values["chat-id"], "--chat-id");
+      if (!/^-[1-9][0-9]{0,18}$/.test(chatId)) throw new AdminError(`--chat-id must be the id of a group, a number below zero like -1001234567890, got "${values["chat-id"]}"`);
+      const { bot } = botOf(env, fetchImpl);
+      const inspection = await askTelegram(() => inspectGroup(bot, chatId));
+      if (!inspection.ok) throw new AdminError(`${GROUP_REFUSALS[inspection.reason]}. Nothing was changed`);
+      const bound = await bindGroup(pool, { companyId, chatId, isForum: inspection.isForum, actor: null });
+      if (!bound.bound) throw new AdminError(`${bound.reason === "group_taken" ? GROUP_REFUSALS.group_taken : `There is no company ${companyId}`}. Nothing was changed`);
+      print(`Company ${companyId} is mirrored to the group ${chatId}${inspection.title ? ` (${inspection.title})` : ""}`);
+      print(inspection.isForum ? "Topics: yes, each truck gets a topic of its own" : "Topics: no, everything goes to the main chat (switch on Topics and run set-group again to get a topic per truck)");
+      if (bound.skipped > 0) print(`Events from before were not sent to the group: ${bound.skipped}. The admin sends them from the app (Settings, Mirrors) when they are wanted`);
+      break;
+    }
+    case "unset-group": {
+      const companyId = await existingCompany();
+      print((await unbindGroup(pool, companyId, null)) ? `Company ${companyId} has no mirror group any more` : `Company ${companyId} had no mirror group`);
+      break;
+    }
+    case "set-sheet": {
+      const companyId = await existingCompany();
+      const sheetId = sheetIdOf(required(values["sheet-id"], "--sheet-id"));
+      if (sheetId === null) throw new AdminError(`--sheet-id must be the id of a Google spreadsheet (the long part of its address between /d/ and /edit) or the address itself, got "${values["sheet-id"]}"`);
+      const set = await setSheet(pool, companyId, sheetId, null);
+      print(`Company ${companyId} is mirrored to the Google spreadsheet ${sheetId}`);
+      if (set && set.skipped > 0) print(`Events from before were not sent to the sheet: ${set.skipped}. The admin sends them from the app (Settings, Mirrors) when they are wanted`);
+      if (!env.GOOGLE_SERVICE_ACCOUNT_FILE?.trim()) print("GOOGLE_SERVICE_ACCOUNT_FILE is not set: nothing is written to the sheet until the server has the key of a service account");
+      else print("Check it with: check-mirrors --company " + companyId);
+      break;
+    }
+    case "unset-sheet": {
+      const companyId = await existingCompany();
+      await setSheet(pool, companyId, null, null);
+      print(`Company ${companyId} has no Google sheet any more`);
+      break;
+    }
+    case "check-mirrors": {
+      const companyId = await existingCompany();
+      const settings = (await pool.query<{ group_id: string | null; is_forum: boolean; google_sheet_id: string | null; lang: "ru" | "uz" }>("SELECT telegram_group_id::text AS group_id, telegram_group_is_forum AS is_forum, google_sheet_id, lang FROM company_settings WHERE company_id = $1", [companyId])).rows[0]!;
+      const queue = async (channel: "telegram" | "sheets") => {
+        const status = await queueStatus(pool, companyId, channel);
+        return `waiting ${status.pending}, failed ${status.failed}, skipped ${status.skipped}; last sent ${status.lastSuccessAt ?? "never"}${status.problem ? `; held up by: ${status.problem}` : ""}`;
+      };
+      // The group: what the settings say, and what Telegram says of it now.
+      if (settings.group_id === null) print("Telegram group: not bound (an admin sends /bind in the group, or run set-group)");
+      else if (!env.TELEGRAM_BOT_TOKEN?.trim()) print(`Telegram group: ${settings.group_id}, but TELEGRAM_BOT_TOKEN is not set: nothing is sent`);
+      else {
+        const { bot } = botOf(env, fetchImpl);
+        try {
+          const inspection = await inspectGroup(bot, settings.group_id);
+          if (!inspection.ok) print(`Telegram group: ${settings.group_id}: NOT WORKING. ${GROUP_REFUSALS[inspection.reason]}`);
+          else if (inspection.isForum !== settings.is_forum) print(`Telegram group: ${settings.group_id}: works, but its topics were switched ${inspection.isForum ? "on" : "off"} since it was bound: send /bind in the group again`);
+          else print(`Telegram group: ${settings.group_id}${inspection.title ? ` (${inspection.title})` : ""}: OK, ${inspection.isForum ? "with topics" : "without topics"}`);
+        } catch (error) {
+          if (!(error instanceof TelegramError)) throw error;
+          print(`Telegram group: ${settings.group_id}: NOT WORKING. ${error.code === "forbidden" ? "The bot is not in the group, or the group is gone" : error.message}`);
+        }
+      }
+      print(`Telegram queue: ${await queue("telegram")}`);
+      // The sheet: the key, the id, and whether Google lets the account read the tab.
+      if (settings.google_sheet_id === null) print("Google sheet: not named (run set-sheet, or the admin names it in the app)");
+      else if (!env.GOOGLE_SERVICE_ACCOUNT_FILE?.trim()) print(`Google sheet: ${settings.google_sheet_id}, but GOOGLE_SERVICE_ACCOUNT_FILE is not set: nothing is written`);
+      else {
+        const sheets = sheetsOf(env, fetchImpl);
+        try {
+          const tabs = await sheets.tabs(settings.google_sheet_id);
+          // Reading says the sheet is shared; only writing says it is shared as an editor.
+          if (!tabs.includes(SHEET_TAB)) await sheets.addTab(settings.google_sheet_id, SHEET_TAB);
+          const [first] = await sheets.read(settings.google_sheet_id, SHEET_TAB, "A1:N1");
+          // An empty tab gets its header, as the first event would give it; a first row that is there is written back as it is.
+          await sheets.write(settings.google_sheet_id, SHEET_TAB, "A1:N1", [first === undefined || first.every((cell) => String(cell ?? "") === "") ? sheetHeader(settings.lang) : first]);
+          print(`Google sheet: ${settings.google_sheet_id}: OK, the service account ${sheets.clientEmail} can write to the tab "${SHEET_TAB}"`);
+        } catch (error) {
+          if (!(error instanceof SheetsError)) throw error;
+          print(`Google sheet: ${settings.google_sheet_id}: NOT WORKING, ${sheetProblem(error.code, sheets.clientEmail)}`);
+        }
+      }
+      print(`Sheet queue: ${await queue("sheets")}`);
       break;
     }
     default:

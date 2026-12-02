@@ -8,7 +8,23 @@ import { deliver, update, videoNote } from "./helpers/bot.js";
 import { get, patchJson, postJson, putJson, signInAs } from "./helpers/http.js";
 import { createBlankDatabase, startTestApp } from "./helpers/test-app.js";
 
-const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql", "0011_trip_closing.sql", "0012_attachments.sql"];
+const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql", "0011_trip_closing.sql", "0012_attachments.sql", "0013_mirrors.sql"];
+
+/**
+ * What migration 0013 (the mirrors and the notifications) brought, for the tests of the migrations before it: each of
+ * them migrates to today and then looks at what its own migration added and at the rows that were there. The names of
+ * the new tables, triggers, indexes and constraints are left out of what those tests count, and the columns 0013 added
+ * to tables that were there already are left out of their snapshots (a row of before does not have them).
+ */
+const OF_0013 = /^(notifications|notification_settings)(_|$)|^company_settings_telegram_group_key$|^outbox_messages_(lane|open|sent)_idx$|^outbox_messages_(reason|sent)_check$/;
+const COLUMNS_OF_0013: Record<string, string[]> = { company_settings: ["lang", "telegram_group_is_forum", "telegram_cash_thread_id"], outbox_messages: ["last_error", "sent_at"] };
+
+/** The rows of a table in the order of its first two columns, as a snapshot keeps them: see `COLUMNS_OF_0013`. */
+async function rowsOf(db: pg.Pool, table: string): Promise<Array<Record<string, unknown>>> {
+  const rows = (await db.query<Record<string, unknown>>(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows;
+  for (const row of rows) for (const column of COLUMNS_OF_0013[table] ?? []) delete row[column];
+  return rows;
+}
 
 /**
  * Brings an empty database to where a server stood after the migrations named: each file run as the server runs it
@@ -108,6 +124,9 @@ describe("migrations", () => {
       "live_payments",
       "loads",
       "memberships",
+      // The owner's switches and what the bot tells him privately (the mirrors and the notifications).
+      "notification_settings",
+      "notifications",
       "outbox_messages",
       "payment_allocations",
       "payments",
@@ -335,7 +354,7 @@ describe("migrations", () => {
     // A period that somebody has closed already, by hand, before the journal was there.
     await db.query("UPDATE company_settings SET closed_through = '2026-10-31' WHERE company_id = $1", [companyId]);
     const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "income_types", "rates", "rate_fetches", "audit_log", "invites", "sessions"];
-    const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, await rowsOf(db, table)] as const)));
     const before = await snapshot();
     expect(before.trucks).toHaveLength(3);
     expect(before.expense_categories).toHaveLength(22);
@@ -438,7 +457,7 @@ describe("migrations", () => {
     await db.query("COMMIT");
 
     const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "income_types", "rates", "audit_log", "documents", "entry_lines", "expenses", "outbox_messages"];
-    const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, await rowsOf(db, table)] as const)));
     const constraints = async () => (await db.query<{ conname: string }>("SELECT conname FROM pg_constraint WHERE conrelid::regclass::text IN ('documents', 'entry_lines', 'expenses', 'outbox_messages') ORDER BY conname")).rows.map((row) => row.conname);
     const before = await snapshot();
     expect(before.documents).toHaveLength(6);
@@ -600,7 +619,7 @@ describe("migrations", () => {
     await db.query("COMMIT");
 
     const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "income_types", "rates", "audit_log", "documents", "entry_lines", "expenses", "outbox_messages", "trips", "loads"];
-    const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const snapshot = async () => Object.fromEntries(await Promise.all(TABLES.map(async (table) => [table, await rowsOf(db, table)] as const)));
     const before = await snapshot();
     expect(before.loads).toHaveLength(4);
     expect(before.documents).toHaveLength(8);
@@ -798,7 +817,7 @@ describe("migrations", () => {
       "payments",
       "payment_allocations",
     ];
-    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, await rowsOf(db, table)] as const)));
     const before = await snapshot();
     expect(before.documents).toHaveLength(6);
     expect(before.entry_lines).toHaveLength(12);
@@ -987,7 +1006,7 @@ describe("migrations", () => {
     await db.query("COMMIT");
 
     const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "income_types", "rates", "audit_log", "documents", "entry_lines", "expenses", "outbox_messages", "trips", "loads", "payments", "payment_allocations", "advances"];
-    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, await rowsOf(db, table)] as const)));
     const before = await snapshot();
     expect(before.documents).toHaveLength(9);
     expect(before.entry_lines).toHaveLength(20);
@@ -1004,7 +1023,7 @@ describe("migrations", () => {
     const triggers = (await db.query<{ tgname: string }>("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname")).rows.map((row) => row.tgname);
     // (And the three guards of the pointer at the accrual of a salary, which the migration after this one brings;
     // the guards of the attachments, which the one after that brings, are left to its own test.)
-    expect(triggers.filter((name) => !triggersBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name))).toEqual([
+    expect(triggers.filter((name) => !triggersBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name) && !OF_0013.test(name))).toEqual([
       "documents_salary_hidden",
       "exchanges_audit",
       "exchanges_guard",
@@ -1174,7 +1193,7 @@ describe("migrations", () => {
     await writeFuelExpense(db, { companyId, userId: driverUserId, driverId, tripId, truckId, categoryId: diesel, day: "2026-11-21", currency: "RUB", amountMinor: 475000, rate: 95, usdMinor: 5000, litersMilli: 70000, odometerKm: 412900 });
 
     const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "income_types", "rates", "audit_log", "documents", "entry_lines", "expenses", "fuel_details", "exchanges", "outbox_messages", "trips", "loads", "payments", "payment_allocations", "advances"];
-    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, await rowsOf(db, table)] as const)));
     const before = await snapshot();
     expect(before.trips).toMatchObject([{ status: "in_transit", salary_minor: "30000", salary_document_id: null, closed_at: null }]);
     expect(before.documents).toHaveLength(9);
@@ -1188,17 +1207,17 @@ describe("migrations", () => {
 
     // The guards of the salary, and after them the attachments of ticket 12 (the test below is about those): the
     // server of today reads the files of every expense, so it runs on nothing older.
-    expect(await migrate(db)).toEqual(["0011_trip_closing.sql", "0012_attachments.sql"]);
+    expect(await migrate(db)).toEqual(ALL.slice(10));
 
     // Nothing that was there has changed: the trip, its documents, the wallet, the queue, the history.
     expect(await snapshot()).toEqual(before);
     // What came: three guards of the pointer at the accrual of a salary, and the index of the trips of a driver. No table.
     const [triggers, indexes] = [await names(TRIGGERS), await names(INDEXES)];
-    expect(triggers.filter((name) => !triggersBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name))).toEqual(["documents_salary_hidden", "trips_salary_pointer", "trips_salary_released"]);
+    expect(triggers.filter((name) => !triggersBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name) && !OF_0013.test(name))).toEqual(["documents_salary_hidden", "trips_salary_pointer", "trips_salary_released"]);
     expect(triggersBefore.filter((name) => !triggers.includes(name))).toEqual([]);
-    expect(indexes.filter((name) => !indexesBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name))).toEqual(["trips_driver_idx"]);
+    expect(indexes.filter((name) => !indexesBefore.includes(name) && !/^(attachments|telegram_updates)_/.test(name) && !OF_0013.test(name))).toEqual(["trips_driver_idx"]);
     expect(indexesBefore.filter((name) => !indexes.includes(name))).toEqual([]);
-    expect((await names(TABLE_NAMES)).filter((name) => !["attachments", "telegram_updates"].includes(name))).toEqual(tablesBefore);
+    expect((await names(TABLE_NAMES)).filter((name) => !["attachments", "telegram_updates"].includes(name) && !OF_0013.test(name))).toEqual(tablesBefore);
 
     // The server of this ticket on top of it: the driver that was on the road closes the trip that was there, the
     // owner confirms it, pays a part of the salary from the cash desk and offsets the rest with the driver's soums.
@@ -1302,7 +1321,7 @@ describe("migrations", () => {
     const fuel = await writeFuelExpense(db, { companyId, userId: driverUserId, driverId, tripId, truckId, categoryId: diesel, day: "2026-11-21", currency: "RUB", amountMinor: 475000, rate: 95, usdMinor: 5000, litersMilli: 70000, odometerKm: 412900 });
 
     const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "expense_categories", "rates", "audit_log", "documents", "entry_lines", "expenses", "fuel_details", "outbox_messages", "trips", "advances"];
-    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, await rowsOf(db, table)] as const)));
     const before = await snapshot();
     expect(before.expenses).toHaveLength(2);
     expect(before.expenses).toEqual(expect.arrayContaining([expect.objectContaining({ id: fuel.id, proof_status: "waiting", bot_prompt_message_id: null })]));
@@ -1315,12 +1334,14 @@ describe("migrations", () => {
     const CONSTRAINTS = "SELECT conname AS name FROM pg_constraint WHERE conrelid = 'outbox_messages'::regclass ORDER BY conname";
     const [triggersBefore, indexesBefore, tablesBefore, constraintsBefore] = [await names(TRIGGERS), await names(INDEXES), await names(TABLE_NAMES), await names(CONSTRAINTS)];
 
-    expect(await migrate(db)).toEqual(["0012_attachments.sql"]);
+    // And after it the mirrors of tickets 14, 15 and 18 (the last test is about those): the server of today runs on nothing older.
+    expect(await migrate(db)).toEqual(ALL.slice(11));
 
     // Nothing that was there has changed: the trip, its documents, its expenses, the queue, the history.
     expect(await snapshot()).toEqual(before);
     // What came: two tables with nothing in them, the guards of one, and the queue of the mirrors lets attachments in.
-    const [triggers, indexes, tables, constraints] = [await names(TRIGGERS), await names(INDEXES), await names(TABLE_NAMES), await names(CONSTRAINTS)];
+    const withoutLater = async (sql: string) => (await names(sql)).filter((name) => !OF_0013.test(name));
+    const [triggers, indexes, tables, constraints] = [await withoutLater(TRIGGERS), await withoutLater(INDEXES), await withoutLater(TABLE_NAMES), await withoutLater(CONSTRAINTS)];
     expect(tables.filter((name) => !tablesBefore.includes(name))).toEqual(["attachments", "telegram_updates"]);
     expect(tablesBefore.filter((name) => !tables.includes(name))).toEqual([]);
     expect(triggers.filter((name) => !triggersBefore.includes(name))).toEqual(["attachments_audit", "attachments_guard", "attachments_no_truncate", "telegram_updates_guard", "telegram_updates_no_truncate"]);
@@ -1370,6 +1391,217 @@ describe("migrations", () => {
     expect(await snapshot([...TABLES, "attachments", "telegram_updates"])).toEqual(settled);
     expect((await db.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((row) => row.name)).toEqual(ALL);
   });
+
+  it("add the mirrors and the notifications to a database that already holds thousands of rows of the queue nobody ever sent, and keep every row; nothing of before floods a group or a sheet, and a second start changes nothing", async () => {
+    const db = await open();
+    // The production server as it stands before this migration: the first twelve, a company in the middle of a trip.
+    await applyOnly(db, ALL.slice(0, 12));
+    const one = async (sql: string, params: unknown[] = []): Promise<string> => (await db.query<{ id: string }>(sql, params)).rows[0]!.id;
+    const companyId = await one("INSERT INTO companies (name) VALUES ('Deployed') RETURNING id");
+    await db.query("INSERT INTO company_settings (company_id, app_name, closed_through, payment_due_days) VALUES ($1, 'Logistics', '2026-09-30', 30)", [companyId]);
+    await db.query("INSERT INTO company_currencies (company_id, currency_code) SELECT $1, code FROM currencies", [companyId]);
+    await db.query("SELECT seed_company_defaults($1)", [companyId]);
+    const [adminId, ownerId, driverUserId] = [await one("INSERT INTO users (telegram_id) VALUES (5001) RETURNING id"), await one("INSERT INTO users (telegram_id) VALUES (5002) RETURNING id"), await one("INSERT INTO users (telegram_id, lang) VALUES (5003, 'uz') RETURNING id")];
+    await db.query("INSERT INTO memberships (company_id, user_id, name, role) VALUES ($1, $2, 'Admin', 'admin'), ($1, $3, 'Owner', 'owner'), ($1, $4, 'Sardor', 'driver')", [companyId, adminId, ownerId, driverUserId]);
+    const truckId = await one("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '01 A 123 BC', 'tent') RETURNING id", [companyId]);
+    const driverId = await one("INSERT INTO drivers (company_id, name, default_salary_minor, user_id) VALUES ($1, 'Sardor', 30000, $2) RETURNING id", [companyId, driverUserId]);
+    await db.query("INSERT INTO rates (company_id, currency_code, day, units_per_usd, source) VALUES ($1, 'UZS', '2026-10-01', 12500, 'manual'), ($1, 'RUB', '2026-10-01', 95, 'manual')", [companyId]);
+    const food = Number(await one("SELECT id FROM expense_categories WHERE company_id = $1 AND name_ru = 'Питание'", [companyId]));
+    const clientId = await one("INSERT INTO clients (company_id, name) VALUES ($1, 'Старый клиент') RETURNING id", [companyId]);
+    const [fromCity, toCity] = [await one("INSERT INTO cities (company_id, name_ru, name_uz) VALUES ($1, 'Ташкент', 'Toshkent') RETURNING id", [companyId]), await one("INSERT INTO cities (company_id, name_ru, name_uz) VALUES ($1, 'Москва', 'Moskva') RETURNING id", [companyId])];
+    const sent = async (response: Response, status: number) => {
+      expect(response.status, JSON.stringify(await response.clone().json())).toBe(status);
+      return response.json();
+    };
+
+    // What the deployed server wrote before the update, through its own forms: money of the owner, a trip on the road
+    // with a load of October that nobody has paid, an advance confirmed, an expense. Each told the two mirrors of
+    // itself, and nothing ever sent those rows.
+    let tripId = 0;
+    const deployed = await startTestApp({ databaseUrl: database!.url });
+    try {
+      deployed.setNow(new Date("2026-11-24T07:00:00Z"));
+      const [owner, driver] = [await signInAs(deployed, 5002), await signInAs(deployed, 5003)];
+      await sent(await postJson(deployed, "/api/cash/contributions", { id: randomUUID(), docDate: "2026-10-05", currency: "USD", amountMinor: "500000" }, owner), 201);
+      tripId = (await sent(await postJson(deployed, "/api/trips", { truckId: Number(truckId), driverId: Number(driverId), number: 51 }, owner), 201)).trip.id;
+      await sent(await postJson(deployed, `/api/trips/${tripId}/start`, { startedOn: "2026-10-10", odometerStartKm: 412000 }, owner), 200);
+      await sent(await postJson(deployed, `/api/trips/${tripId}/loads`, { id: randomUUID(), documentId: randomUUID(), clientId: Number(clientId), fromCityId: Number(fromCity), toCityId: Number(toCity), loadDate: "2026-10-12", currency: "USD", amountMinor: "200000" }, owner), 201);
+      const advance = { id: randomUUID(), documentId: randomUUID(), driverId: Number(driverId), tripId, docDate: "2026-10-15", currency: "USD", amountMinor: "100000" };
+      await sent(await postJson(deployed, "/api/advances", advance, owner), 201);
+      await sent(await postJson(deployed, `/api/me/advances/${advance.id}/confirm`, { documentId: randomUUID(), issueDocumentId: advance.documentId }, driver), 201);
+      await sent(await postJson(deployed, "/api/me/expenses", { id: randomUUID(), documentId: randomUUID(), categoryId: food, docDate: "2026-11-20", currency: "USD", amountMinor: "2500" }, driver), 201);
+    } finally {
+      await deployed.close();
+    }
+    // And the weeks of work before that, as the same forms wrote them: 1 500 contributions to the cash desk, each a
+    // document with its two lines and its two rows of the queue.
+    const bulk = await db.connect();
+    try {
+      await bulk.query("BEGIN");
+      await bulk.query("SELECT set_config('safar.user_id', $1, true)", [ownerId]);
+      await bulk.query("CREATE TEMP TABLE old_documents ON COMMIT DROP AS SELECT gen_random_uuid() AS id, n, '2026-10-01'::date + (n % 50) AS day, '2026-10-01T05:00:00Z'::timestamptz + (n % 50) * interval '1 day' + n * interval '1 second' AS at FROM generate_series(1, 1500) AS n");
+      await bulk.query("INSERT INTO documents (id, company_id, kind, doc_date, created_at, created_by) SELECT id, $1, 'owner_contribution', day, at, $2 FROM old_documents ORDER BY at", [companyId, ownerId]);
+      await bulk.query(
+        "INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor) SELECT $1, d.id, a.account, 'USD', a.sign * (1000 + d.n), 1, a.sign * (1000 + d.n) FROM old_documents d CROSS JOIN (VALUES ('cash', 1), ('owner_equity', -1)) AS a (account, sign) ORDER BY d.at, a.sign DESC",
+        [companyId],
+      );
+      await bulk.query("INSERT INTO outbox_messages (company_id, channel, event, document_id, next_try_at, created_at, created_by) SELECT $1, c.channel, 'created', d.id, d.at, d.at, $2 FROM old_documents d CROSS JOIN (VALUES ('telegram'), ('sheets')) AS c (channel) ORDER BY d.at, c.channel DESC", [companyId, ownerId]);
+      await bulk.query("COMMIT");
+    } catch (error) {
+      await bulk.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      bulk.release();
+    }
+
+    const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "rates", "audit_log", "documents", "entry_lines", "expenses", "outbox_messages", "trips", "loads", "advances", "attachments", "telegram_updates"];
+    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, await rowsOf(db, table)] as const)));
+    const before = await snapshot();
+    // Every document of before told the two mirrors of itself, and every row is still pending: 3 010 of them.
+    expect(before.documents).toHaveLength(1505);
+    expect(before.outbox_messages).toHaveLength(3010);
+    expect((before.outbox_messages as Array<{ status: string; attempts: number }>).every((row) => row.status === "pending" && row.attempts === 0)).toBe(true);
+    const names = async (sql: string): Promise<string[]> => (await db.query<{ name: string }>(sql)).rows.map((row) => row.name);
+    const TRIGGERS = "SELECT tgname AS name FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname";
+    const INDEXES = "SELECT indexname AS name FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname";
+    const TABLE_NAMES = "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1";
+    const CONSTRAINTS = "SELECT conrelid::regclass::text || '.' || conname AS name FROM pg_constraint WHERE conrelid IN ('outbox_messages'::regclass, 'company_settings'::regclass) ORDER BY 1";
+    const COLUMNS = "SELECT table_name || '.' || column_name AS name FROM information_schema.columns WHERE table_schema = 'public' ORDER BY 1";
+    const [triggersBefore, indexesBefore, tablesBefore, constraintsBefore, columnsBefore] = [await names(TRIGGERS), await names(INDEXES), await names(TABLE_NAMES), await names(CONSTRAINTS), await names(COLUMNS)];
+
+    expect(await migrate(db)).toEqual(["0013_mirrors.sql"]);
+
+    // Nothing that was there has changed: not a document, not a line, and not one row of the queue.
+    expect(await snapshot()).toEqual(before);
+    // What came. Two tables with nothing in them and the guard of one; the columns the worker and the mirrors need,
+    // every one with the value it has when nothing was ever configured or sent.
+    const [triggers, indexes, tables, constraints, columns] = [await names(TRIGGERS), await names(INDEXES), await names(TABLE_NAMES), await names(CONSTRAINTS), await names(COLUMNS)];
+    expect(tables.filter((name) => !tablesBefore.includes(name))).toEqual(["notification_settings", "notifications"]);
+    expect(tablesBefore.filter((name) => !tables.includes(name))).toEqual([]);
+    expect(triggers.filter((name) => !triggersBefore.includes(name))).toEqual(["notification_settings_audit"]);
+    expect(triggersBefore.filter((name) => !triggers.includes(name))).toEqual([]);
+    expect(indexes.filter((name) => !indexesBefore.includes(name))).toEqual([
+      "company_settings_telegram_group_key",
+      "notification_settings_pkey",
+      "notifications_document_key",
+      "notifications_load_key",
+      "notifications_pkey",
+      "notifications_queue_idx",
+      "notifications_trip_key",
+      "outbox_messages_lane_idx",
+      "outbox_messages_open_idx",
+      "outbox_messages_sent_idx",
+    ]);
+    expect(indexesBefore.filter((name) => !indexes.includes(name))).toEqual([]);
+    expect(constraints.filter((name) => !constraintsBefore.includes(name))).toEqual([
+      "company_settings.company_settings_google_sheet_check",
+      "company_settings.company_settings_lang_check",
+      "company_settings.company_settings_telegram_group_check",
+      "outbox_messages.outbox_messages_reason_check",
+      "outbox_messages.outbox_messages_sent_check",
+    ]);
+    // The check of the statuses was replaced by one of the same name that knows "skipped".
+    expect(constraintsBefore.filter((name) => !constraints.includes(name))).toEqual([]);
+    expect(columns.filter((name) => !columnsBefore.includes(name) && !/^(notifications|notification_settings)\./.test(name))).toEqual([
+      "company_settings.lang",
+      "company_settings.telegram_cash_thread_id",
+      "company_settings.telegram_group_is_forum",
+      "outbox_messages.last_error",
+      "outbox_messages.sent_at",
+    ]);
+    expect((await db.query("SELECT lang, telegram_group_is_forum AS forum, telegram_cash_thread_id AS cash, telegram_group_id AS group_id, google_sheet_id AS sheet FROM company_settings")).rows).toEqual([{ lang: "ru", forum: false, cash: null, group_id: null, sheet: null }]);
+    expect((await db.query("SELECT status, count(*)::int AS rows, count(last_error)::int AS errors, count(sent_at)::int AS sent FROM outbox_messages GROUP BY status")).rows).toEqual([{ status: "pending", rows: 3010, errors: 0, sent: 0 }]);
+    expect((await db.query("SELECT (SELECT count(*) FROM notifications)::int AS notifications, (SELECT count(*) FROM notification_settings)::int AS settings")).rows).toEqual([{ notifications: 0, settings: 0 }]);
+
+    // The server of these tickets on top of it. Nothing is configured yet, and the worker has not turned once.
+    const queue = async (channel: string) =>
+      (await db.query<{ status: string; reason: string | null; rows: number }>("SELECT status, last_error AS reason, count(*)::int AS rows FROM outbox_messages WHERE channel = $1 GROUP BY status, last_error ORDER BY status, last_error", [channel])).rows.map((row) => [row.status, row.reason, row.rows]);
+    const GROUP = -1005550001;
+    const app = await startTestApp({ databaseUrl: database!.url, telegramBotUsername: "safar_test_bot" });
+    try {
+      app.setNow(new Date("2026-11-26T07:00:00Z"));
+      const [admin, owner, driver] = [await signInAs(app, 5001), await signInAs(app, 5002), await signInAs(app, 5003)];
+      // The admin binds the group BEFORE the worker has looked at the queue: the 1 505 events that were waiting for
+      // Telegram are skipped at that very moment, and the bot says so. Not one of them goes to the group.
+      app.telegram.addGroup(GROUP);
+      expect((await deliver(app, update({ from: 5001, chat: { id: GROUP, type: "supergroup" } }, { text: "/bind" }))).status).toBe(200);
+      expect(app.telegram.messages.at(-1)!.text).toContain("Прежние события сюда не отправлены (1505)");
+      expect(await queue("telegram")).toEqual([["skipped", "before_configured", 1505]]);
+      app.telegram.reset();
+      // The worker turns: the sheet is not configured, so the 1 505 rows that waited for it are skipped as well.
+      expect(await app.outbox.tick()).toMatchObject({ sent: 0, failed: 0, retried: 0 });
+      expect(await queue("sheets")).toEqual([["skipped", "not_configured", 1505]]);
+      expect(app.telegram.calls).toEqual([]);
+      expect(app.google.calls).toEqual([]);
+      const status = await sent(await get(app, "/api/mirrors/status", admin), 200);
+      expect(status.telegram).toMatchObject({ configured: true, pending: 0, failed: 0, skipped: 1505, skippedSince: "2026-10-01T05:00:50.000Z", lastSuccessAt: null });
+      expect(status.sheets).toMatchObject({ configured: false, pending: 0, skipped: 1505 });
+
+      // From now on the group gets what happens: the expense the driver records today, and nothing else.
+      await sent(await postJson(app, "/api/me/expenses", { id: randomUUID(), documentId: randomUUID(), categoryId: food, docDate: "2026-11-26", currency: "USD", amountMinor: "1200" }, driver), 201);
+      expect(await app.outbox.tick()).toMatchObject({ sent: 1 });
+      const group = app.telegram.sent.filter((item) => item.chatId === String(GROUP));
+      expect(group).toHaveLength(1);
+      expect(group[0]!.text!.split("\n").slice(0, 2)).toEqual(["Расход водителя", "Сумма: 12.00 USD"]);
+      expect([...app.telegram.group(GROUP)!.topics.values()].map((topic) => topic.name)).toEqual(["01 A 123 BC"]);
+
+      // The same with the sheet: named now, it gets the next event and no row of before.
+      const sheetId = app.google.newSheet();
+      expect(await sent(await patchJson(app, "/api/company-settings", { googleSheetId: sheetId }, admin), 200)).toMatchObject({ skipped: 0 });
+      await sent(await postJson(app, "/api/cash/contributions", { id: randomUUID(), docDate: "2026-11-26", currency: "USD", amountMinor: "70000" }, owner), 201);
+      await app.outbox.tick();
+      expect(app.google.rows(sheetId)!.slice(1).map((row) => [row[2], row[8]])).toEqual([["Взнос владельца", "700"]]);
+
+      // What was skipped is sent only when the admin asks, from the day he names: the 30 contributions written on
+      // the 19th of November and the five documents the forms wrote on the 24th, in the order they were written.
+      expect(await sent(await postJson(app, "/api/mirrors/send-skipped", { channel: "telegram", since: "2026-11-19" }, admin), 200)).toEqual({ requeued: 35 });
+      app.telegram.reset();
+      expect(await app.outbox.tick()).toMatchObject({ sent: 35, failed: 0 });
+      const backlog = app.telegram.sent.filter((item) => item.chatId === String(GROUP)).map((item) => item.text!.split("\n")[0]);
+      // (The rows of the forms were written down first here, so they go first: the queue goes by the order of its rows.)
+      expect(backlog).toEqual(["Взнос владельца", "Начислен груз", "Аванс выдан", "Аванс подтверждён водителем", "Расход водителя", ...Array.from({ length: 30 }, () => "Взнос владельца")]);
+      expect(await queue("telegram")).toEqual([
+        ["sent", null, 37],
+        ["skipped", "before_configured", 1470],
+      ]);
+
+      // The driver that was on the road closes the trip that was there: the owner is told privately, the group in the
+      // topic of the truck; and the daily check finds the load of October that nobody has paid.
+      await sent(await postJson(app, "/api/me/trip/close", { odometerEndKm: 413500 }, driver), 200);
+      expect((await sent(await postJson(app, "/api/notifications/overdue-check", {}, owner), 200)).written).toBe(1);
+      app.telegram.reset();
+      expect(await app.outbox.tick()).toMatchObject({ notified: 2 });
+      const told = app.telegram.messages.filter((message) => message.chatId === "5002").map((message) => message.text.split("\n")[0]);
+      expect(told).toEqual(["Рейс №51 закрыт водителем и ждёт подтверждения.", "Клиент «Старый клиент» не оплатил груз дольше 30 дн."]);
+      expect(app.telegram.sent.filter((item) => item.chatId === String(GROUP)).map((item) => item.text!.split("\n")[0])).toEqual(["Рейс №51 закрыт водителем"]);
+    } finally {
+      await app.close();
+    }
+    expect((await db.query("SELECT sum(usd_minor)::int AS total FROM entry_lines")).rows).toEqual([{ total: 0 }]);
+    // What was there before the migration is still there as it was: every document and every line.
+    const kept = ["companies", "users", "memberships", "drivers", "clients", "cities", "expense_categories", "rates", "loads", "advances"];
+    expect(await snapshot(kept)).toEqual(Object.fromEntries(Object.entries(before).filter(([table]) => kept.includes(table))));
+    const ids = (rows: unknown) => new Set((rows as Array<{ id: string }>).map((row) => row.id));
+    const after = await snapshot(["documents", "entry_lines"]);
+    for (const table of ["documents", "entry_lines"]) for (const id of ids(before[table])) expect(ids(after[table]).has(id), `${table} ${id}`).toBe(true);
+
+    // A second start of the server changes nothing: no migration runs, and every row is where it was.
+    const settled = await snapshot([...TABLES, "notifications", "notification_settings"]);
+    expect(await migrate(db)).toEqual([]);
+    expect(await snapshot([...TABLES, "notifications", "notification_settings"])).toEqual(settled);
+    const again = await startTestApp({ databaseUrl: database!.url });
+    try {
+      again.setNow(new Date("2026-11-26T08:00:00Z"));
+      expect(await again.outbox.tick()).toEqual({ sent: 0, failed: 0, retried: 0, skipped: 0, deferred: 0, notified: 0 });
+      // The server asks where the bot delivers, as at every start; it sends nothing to anybody.
+      expect(again.telegram.calls.filter((call) => call.method !== "getWebhookInfo")).toEqual([]);
+      expect(again.google.calls).toEqual([]);
+    } finally {
+      await again.close();
+    }
+    expect(await snapshot([...TABLES, "notifications", "notification_settings"])).toEqual(settled);
+    expect((await db.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((row) => row.name)).toEqual(ALL);
+  }, 120_000);
 
   it("add the categories to a database without a company: there is nothing to seed, and a company made later gets the set", async () => {
     const db = await open();

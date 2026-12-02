@@ -1252,8 +1252,10 @@ describe("the database of the journal", () => {
       expect(await rejected(pool, OUTBOX, [second, "telegram", "created", document])).toEqual({ code: FOREIGN_KEY, constraint: "outbox_messages_document_fkey" });
       expect(await rejected(pool, "UPDATE outbox_messages SET status = 'lost' WHERE document_id = $1", [document])).toEqual({ code: CHECK, constraint: "outbox_messages_status_check" });
       expect(await rejected(pool, "UPDATE outbox_messages SET attempts = -1 WHERE document_id = $1", [document])).toEqual({ code: CHECK, constraint: "outbox_messages_attempts_check" });
-      // The sender of a later ticket marks its rows; that is no change to the journal.
-      expect(await rejected(pool, "UPDATE outbox_messages SET status = 'sent', attempts = 1, external_ref = '4711' WHERE document_id = $1 AND channel = 'telegram'", [document])).toEqual(ACCEPTED);
+      // The worker of the mirrors (tickets 14 and 15) marks its rows; that is no change to the journal. A row is sent
+      // exactly when it says when (mirrors-database.test.ts has the rest of what the queue keeps since then).
+      expect(await rejected(pool, "UPDATE outbox_messages SET status = 'sent', attempts = 1, external_ref = '4711' WHERE document_id = $1 AND channel = 'telegram'", [document])).toEqual({ code: CHECK, constraint: "outbox_messages_sent_check" });
+      expect(await rejected(pool, "UPDATE outbox_messages SET status = 'sent', sent_at = now(), attempts = 1, external_ref = '4711' WHERE document_id = $1 AND channel = 'telegram'", [document])).toEqual(ACCEPTED);
       const row = await one("SELECT status, attempts FROM outbox_messages WHERE document_id = $1 AND channel = 'sheets'", [document]);
       expect(row).toEqual({ status: "pending", attempts: 0 });
     });

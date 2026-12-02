@@ -4,6 +4,7 @@ import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
 import { JournalError, MIRROR_CHANNELS, accountTotalsBy, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, usdMinorOf, type Acting, type LineInput, type PostedDocument } from "./journal.js";
+import { noteTripClosed } from "./notify.js";
 import { NoRateError, rateOn } from "./rates.js";
 import { ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { ODOMETER, SALARY, tripOf, type TripStatus } from "./trips.js";
@@ -20,8 +21,9 @@ import { ODOMETER, SALARY, tripOf, type TripStatus } from "./trips.js";
  *     (the owner or the admin, for a driver who cannot: the phone is lost). The odometer at the end is asked, and is
  *     not below the one at the start; a trip whose start is still empty is not closed (409 `odometer_start_missing`:
  *     the start is entered first). `closed_by` says who did it. Nothing is posted: the event "trip_closed" goes to
- *     the queue of the mirrors with the trip, in the same transaction. The trip no longer counts as the one in
- *     transit, so the driver and the truck can leave on a new trip at once.
+ *     the queue of the mirrors with the trip, and a notification for every owner to `notifications`, in the same
+ *     transaction. The trip no longer counts as the one in transit, so the driver and the truck can leave on a new
+ *     trip at once.
  *
  *   closed_by_driver -> confirmed    POST /api/trips/:id/confirm (the owner or the admin), ONE transaction:
  *     1. `salaryMinor` of the request, when given, replaces the salary of the trip: the owner may change it as he confirms.
@@ -135,6 +137,8 @@ async function close(client: pg.PoolClient, acting: Acting, trip: OnTheRoad, odo
      SELECT $1, channel, 'trip_closed', $2, $3, $3, $4 FROM unnest($5::text[]) AS channel`,
     [acting.companyId, trip.id, acting.at, acting.actor, [...MIRROR_CHANNELS]],
   );
+  // The owners are told that the trip waits for them: a row each, delivered by the worker after the commit (notify.ts).
+  await noteTripClosed(client, acting, trip.id);
 }
 
 /**

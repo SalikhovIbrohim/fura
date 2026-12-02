@@ -1,4 +1,4 @@
-import { useCallback, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   cancelAdvance,
   cancelCashDocument,
@@ -41,6 +41,7 @@ import { toast } from "@/components/ui/toast";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
+import { confirmProblemOf } from "@/mirrors";
 import { isZero } from "@/payments";
 import { dayText } from "@/rates";
 import { localName } from "@/reference";
@@ -63,7 +64,12 @@ import { MovementRow } from "./Wallet";
  * amount.
  */
 export function Drivers() {
-  const [openId, setOpenId] = useState<number | null>(null);
+  // A link of the bot opens the page it names (driver-<id>); the way back leads to the list, as from any other page.
+  const { target, clearTarget } = useSession();
+  const [openId, setOpenId] = useState<number | null>(() => (target?.kind === "driver" ? target.id : null));
+  useEffect(() => {
+    if (target?.kind === "driver") clearTarget();
+  }, [target, clearTarget]);
   const back = useCallback(() => {
     setOpenId(null);
     window.scrollTo(0, 0);
@@ -155,14 +161,16 @@ function SalaryLine({ salary }: { salary: Salary | undefined }) {
   );
 }
 
-/** What is worth a glance about a driver: the wallet below zero, no account to confirm with, a card that is switched off. */
+/** What is worth a glance about a driver: the wallet below zero, no account (or no access) to confirm with, a card that is switched off. */
 function DriverBadges({ driver, wallet }: { driver: WalletDriver; wallet: Wallet }) {
   const t = useT();
-  if (!wallet.overdrawn && driver.hasAccount && driver.isActive) return null;
+  const problem = confirmProblemOf(driver);
+  if (!wallet.overdrawn && problem === null && driver.isActive) return null;
   return (
     <span className="flex flex-wrap items-center gap-1.5">
       {wallet.overdrawn && <Badge variant="destructive">{t("drivers.badge.overdrawn")}</Badge>}
-      {!driver.hasAccount && <Badge variant="outline">{t("drivers.badge.noAccount")}</Badge>}
+      {problem === "noAccount" && <Badge variant="outline">{t("drivers.badge.noAccount")}</Badge>}
+      {problem === "noAccess" && <Badge variant="outline">{t("drivers.badge.noAccess")}</Badge>}
       {!driver.isActive && <Badge variant="outline">{t("drivers.badge.off")}</Badge>}
     </span>
   );
@@ -258,8 +266,14 @@ function DriverPage({ id, onBack }: { id: number; onBack: () => void }) {
             </p>
           )}
           {detail.driver.isActive && !detail.driver.hasAccount && (
-            <p className={alertVariants({ variant: "warning" })} role="status">
+            <p className={alertVariants({ variant: "warning" })} role="status" data-confirm-problem="noAccount">
               {t("drivers.noAccountHint")}
+            </p>
+          )}
+          {/* The account is linked, but its access is closed: an advance would wait for a confirmation nobody can give. */}
+          {detail.driver.isActive && confirmProblemOf(detail.driver) === "noAccess" && (
+            <p className={alertVariants({ variant: "warning" })} role="status" data-confirm-problem="noAccess">
+              {t("drivers.noAccessHint")}
             </p>
           )}
 
@@ -698,8 +712,11 @@ type AdvanceFormProps = {
   /** The server's "today" and the day the periods are closed through. */
   settings: { today: string; closedThrough: string | null };
   currencies: readonly Currency[];
-  /** Whom the advance is for: the form is always opened for one driver. */
-  driver: { id: number; name: string };
+  /**
+   * Whom the advance is for: the form is always opened for one driver. `hasAccount` and `canConfirm` say whether he
+   * can confirm it; a page that does not know (the page of a trip) leaves them out, and the form reads them.
+   */
+  driver: { id: number; name: string; hasAccount?: boolean; canConfirm?: boolean };
   /** What the driver holds, when the page behind the form knows it; read by the form otherwise. */
   wallet?: Wallet;
   /** The form was opened from the page of this trip: the advance is for it, and for nothing else. */
@@ -720,9 +737,16 @@ export function AdvanceForm({ settings, currencies, driver, wallet: known, prese
   const state = useSubmit();
   const [ids] = useState(() => ({ id: newId(), documentId: newId() }));
   const [trips] = useLoaded(presetTrip ? noTrips : fetchOpenTrips);
-  const holdings = useCallback((): Promise<Wallet | null> => (known ? Promise.resolve(null) : fetchDriverWallet(driver.id).then((page) => page.wallet)), [known, driver.id]);
+  // What the page behind the form does not know of the driver is read here: what he holds, and whether he can confirm.
+  const accessKnown = driver.hasAccount !== undefined && driver.canConfirm !== undefined;
+  const holdings = useCallback((): Promise<{ wallet: Wallet; driver: WalletDriver } | null> => (known && accessKnown ? Promise.resolve(null) : fetchDriverWallet(driver.id).then((page) => ({ wallet: page.wallet, driver: page.driver }))), [known, accessKnown, driver.id]);
   const [read] = useLoaded(holdings);
-  const wallet = known ?? (read !== null && typeof read === "object" ? read : null);
+  const fetched = read !== null && typeof read === "object" ? read : null;
+  const wallet = known ?? fetched?.wallet ?? null;
+  // An advance to a driver who cannot confirm it is still issued (the money leaves the cash desk); the owner is told
+  // that it will wait until the admin gives the driver a working access. Only for a new advance: a correction changes nothing of that.
+  const access = accessKnown ? { hasAccount: driver.hasAccount!, canConfirm: driver.canConfirm! } : fetched?.driver;
+  const confirmProblem = editing || !access ? null : confirmProblemOf(access);
   // An advance of a closed period keeps its day on the screen; its correction is dated today by the server.
   const fromClosedPeriod = editing !== undefined && dayProblem(editing.docDate, settings.today, settings.closedThrough) === "closed";
 
@@ -763,6 +787,11 @@ export function AdvanceForm({ settings, currencies, driver, wallet: known, prese
           {driver.name}
         </p>
       </Field>
+      {confirmProblem !== null && (
+        <p className={alertVariants({ variant: "warning" })} role="status" data-confirm-problem={confirmProblem}>
+          {t(confirmProblem === "noAccount" ? "advance.noAccountWarning" : "advance.noAccessWarning")}
+        </p>
+      )}
       {wallet !== null && <OnHand wallet={wallet} currencies={currencies} />}
       <Field label={t("advance.field.trip")}>
         {presetTrip ? (

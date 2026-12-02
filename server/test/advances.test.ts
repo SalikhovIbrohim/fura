@@ -850,7 +850,7 @@ describe("advances and the driver's wallet", () => {
 
       // The list of the owner says the same of him.
       const listed = (await kit.wallets(company)).drivers.find((item) => item.driver.id === driver.id)!;
-      expect(listed).toEqual({ driver: { id: driver.id, name: "Счётный", isActive: true, hasAccount: true, trip: null }, wallet: expected });
+      expect(listed).toEqual({ driver: { id: driver.id, name: "Счётный", isActive: true, hasAccount: true, canConfirm: true, trip: null }, wallet: expected });
 
       // All the soums come back today, at 12 800: 625.00. The currency is not held any more, though the journal still
       // carries 640.00 - 625.00 = 15.00 on it until the wallet is revalued; and the wallet as a whole is below zero.

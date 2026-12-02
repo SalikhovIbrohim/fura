@@ -5,8 +5,10 @@ import { buildApp } from "../../src/app.js";
 import { withTransaction } from "../../src/db.js";
 import { migrate } from "../../src/migrate.js";
 import { bankStub, type BankStub } from "./bank.js";
+import type { OutboxRow, OutboxWorker } from "../../src/outbox.js";
 import { webhookSecretOf, webhookUrlOf } from "../../src/telegram-bot.js";
 import { TEST_BOT_TOKEN, botStub, type BotStub } from "./bot.js";
+import { googleStub, type GoogleStub } from "./google.js";
 
 const adminUrl = process.env.TEST_DATABASE_URL ?? "postgres://safar_test:safar_test@localhost:5432/postgres";
 
@@ -34,6 +36,10 @@ export type TestApp = {
   readonly bank: BankStub;
   /** The Bot API of Telegram as this app sees it: a stub that takes what the bot sends. No test reaches the real one. */
   readonly telegram: BotStub;
+  /** Google as this app sees it: a stub that keeps spreadsheets in memory. No test reaches the real one. */
+  readonly google: GoogleStub;
+  /** The worker of the queue of the mirrors and of the notifications. No timer runs unless the test asked: a test calls `outbox.tick()`. */
+  readonly outbox: OutboxWorker;
   /** Every route the application has registered: its method and its path as declared ("/api/trips/:id"). */
   readonly routes: ReadonlyArray<{ method: string; url: string }>;
   close(): Promise<void>;
@@ -66,6 +72,17 @@ type StartOptions = {
   timeZone?: string;
   /** The background refresh of the rates: off unless said, so no timer runs under a test that did not ask for one. */
   ratesAutoRefresh?: boolean | { firstAfterMs: number; everyMs: number };
+  /** `false`: the installation has no key of a Google service account, so no company has a Google sheet. */
+  google?: boolean;
+  /** The timer of the worker of the queue: off unless said. */
+  outboxWorker?: boolean | { everyMs: number };
+  /** The timer of the daily check of overdue loads: off unless said. */
+  dailyNotifications?: boolean | { everyMs: number };
+  notifyHour?: number;
+  /** The pacing of the mirrors: none to speak of unless the test is about it (the clock of a test stands still). */
+  mirrorPacing?: { group?: { capacity: number; refillMs: number }; sheet?: { capacity: number; refillMs: number } };
+  /** Called between the send of a row of the mirrors and its mark: a test throws here to play a process that died there. */
+  outboxAfterSend?: (row: OutboxRow) => void | Promise<void>;
 };
 
 /**
@@ -90,6 +107,8 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
 
   const bank = bankStub();
   const telegram = botStub();
+  const google = googleStub();
+  const unpaced = { capacity: 1_000_000, refillMs: 1 };
   const registered = options.telegramWebhook ?? "ours";
   const ownWebhookUrl = options.publicOrigin ? webhookUrlOf(options.publicOrigin) : TEST_WEBHOOK_URL;
   if (registered !== "none") telegram.webhook = { url: registered === "ours" ? ownWebhookUrl : "https://kassa.example.com/bot/hook", secret: webhookSecretOf(TEST_BOT_TOKEN), allowedUpdates: ["message"] };
@@ -112,12 +131,18 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       telegramWebhookSecret: options.telegramWebhookSecret,
       // The server of a test has no public address: this is the one Telegram is expected to deliver to.
       telegramWebhookUrl: options.publicOrigin ? undefined : TEST_WEBHOOK_URL,
-      // One way out of the process, and two stubs behind it: Telegram's addresses go to its stub, anything else to the bank's.
+      // One way out of the process, and three stubs behind it: Telegram's addresses go to its stub, Google's to its own, anything else to the bank's.
       fetch: (input, init) => {
         const address = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        return telegram.handles(address) ? telegram.fetch(input, init) : bank.fetch(input, init);
+        return telegram.handles(address) ? telegram.fetch(input, init) : google.handles(address) ? google.fetch(input, init) : bank.fetch(input, init);
       },
       ratesAutoRefresh: options.ratesAutoRefresh,
+      googleServiceAccount: options.google === false ? undefined : google.account,
+      outboxWorker: options.outboxWorker,
+      dailyNotifications: options.dailyNotifications,
+      notifyHour: options.notifyHour,
+      mirrorPacing: { group: options.mirrorPacing?.group ?? unpaced, sheet: options.mirrorPacing?.sheet ?? unpaced },
+      outboxAfterSend: options.outboxAfterSend,
     });
     await app.listen({ port: 0, host: "127.0.0.1" });
     const address = app.server.address();
@@ -150,6 +175,8 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
     },
     bank,
     telegram,
+    google,
+    outbox: app.outbox,
     routes: app.routeList,
     close: stopAll,
   };

@@ -119,8 +119,13 @@ export type Advance = {
   cancelledAt: string | null;
 };
 
-/** A driver as the pages of the wallets show him: the card, whether a Telegram account signs in as him, his trip on the road. */
-export type WalletDriver = { id: number; name: string; isActive: boolean; hasAccount: boolean; trip: { id: number; number: number } | null };
+/**
+ * A driver as the pages of the wallets show him: the card, whether a Telegram account signs in as him, his trip on the
+ * road. `canConfirm`: the account linked to the card can confirm an advance now, that is, it is an active member with
+ * the role "driver". False for a card nobody is linked to, and for one whose member was switched off: an advance
+ * issued to such a driver waits until the admin gives him a working access.
+ */
+export type WalletDriver = { id: number; name: string; isActive: boolean; hasAccount: boolean; canConfirm: boolean; trip: { id: number; number: number } | null };
 
 type Queryable = pg.Pool | pg.PoolClient;
 
@@ -559,12 +564,14 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
   // -------------------------------------------------------------------------------------------------------------
   // Wallets
 
-  type DriverRow = { id: string; name: string; is_active: boolean; has_account: boolean; trip_id: string | null; trip_number: number | null };
+  type DriverRow = { id: string; name: string; is_active: boolean; has_account: boolean; can_confirm: boolean; trip_id: string | null; trip_number: number | null };
 
   /** The cards of the drivers of a company ($1), each with the trip it is on the road with. */
   const DRIVERS_SQL = `
-    SELECT d.id, d.name, d.is_active, d.user_id IS NOT NULL AS has_account, t.id AS trip_id, t.number AS trip_number
+    SELECT d.id, d.name, d.is_active, d.user_id IS NOT NULL AS has_account, COALESCE(m.is_active AND m.role = 'driver', false) AS can_confirm,
+           t.id AS trip_id, t.number AS trip_number
       FROM drivers d
+      LEFT JOIN memberships m ON m.company_id = d.company_id AND m.user_id = d.user_id
       LEFT JOIN trips t ON t.company_id = d.company_id AND t.driver_id = d.id AND t.status = 'in_transit'
      WHERE d.company_id = $1`;
 
@@ -573,6 +580,7 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
     name: row.name,
     isActive: row.is_active,
     hasAccount: row.has_account,
+    canConfirm: row.can_confirm,
     trip: row.trip_id === null ? null : { id: idOf(row.trip_id), number: row.trip_number! },
   });
 

@@ -531,7 +531,7 @@ export type WalletMovement = {
 };
 
 /** A driver on the pages of the wallets: the card, whether a Telegram account signs in as him, his trip on the road. */
-export type WalletDriver = { id: number; name: string; isActive: boolean; hasAccount: boolean; trip: { id: number; number: number } | null };
+export type WalletDriver = { id: number; name: string; isActive: boolean; hasAccount: boolean; canConfirm: boolean; trip: { id: number; number: number } | null };
 
 /** Every driver with the money on his hands, with the server's "today" and the day the periods are closed through. */
 export type DriverWallets = {
@@ -764,6 +764,7 @@ const ERROR_TEXT = {
   unsupported_media_type: "error.unsupported_media_type",
   payload_too_large: "error.payload_too_large",
   file_used: "error.file_used",
+  bad_sheet_id: "error.bad_sheet_id",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -1106,6 +1107,56 @@ export async function uploadExpensePhoto(expenseId: string, file: Blob): Promise
 
 /** The admin records an expense a driver forgot, on a trip of his: from his wallet, as his own form would. */
 export const addForgottenExpense = (tripId: number, input: MyExpenseInput & { id: string }) => request<{ expense: Expense }>("POST", `/api/trips/${tripId}/driver-expenses`, input).then((answer) => answer.expense);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Mirrors and notifications
+
+export type MirrorChannel = "telegram" | "sheets";
+
+/**
+ * The queue of a channel as the admin is shown it: when it last sent something, how many events wait, were given up
+ * or were skipped (and since when), what holds it up now (`problem`: a machine code, or null), and the oldest failure.
+ */
+export type QueueStatus = {
+  lastSuccessAt: string | null;
+  pending: number;
+  failed: number;
+  skipped: number;
+  skippedSince: string | null;
+  problem: string | null;
+  oldestFailure: { at: string; code: string; status: "pending" | "failed" } | null;
+};
+
+/**
+ * The two mirrors and the notifications of the company. A channel is `configured` when everything it needs is there:
+ * for Telegram the bot of the installation and a group bound with /bind; for the sheet the key of a Google service
+ * account on the server and a spreadsheet named here (shared with `serviceAccountEmail` as an editor).
+ * `notifications.notStarted` are the owners the bot cannot write to until they start it.
+ */
+export type MirrorsStatus = {
+  telegram: QueueStatus & { configured: boolean; botConfigured: boolean; groupBound: boolean; topics: boolean };
+  sheets: QueueStatus & { configured: boolean; keyConfigured: boolean; sheetNamed: boolean; serviceAccountEmail: string | null };
+  notifications: { pending: number; failed: number; lastSuccessAt: string | null; notStarted: string[] };
+};
+
+/** What the admin sets for the company: the language of the mirrors, the Google sheet, the days a client has to pay a load. */
+export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number };
+
+export const fetchMirrorsStatus = () => request<MirrorsStatus>("GET", "/api/mirrors/status");
+/** The rows of a channel that were given up are tried again. Answers how many. */
+export const retryMirror = (channel: MirrorChannel | "notifications") => request<{ requeued: number }>("POST", "/api/mirrors/retry", { channel }).then((answer) => answer.requeued);
+/** The skipped events of a channel written on the day `since` or later are sent after all. Answers how many. */
+export const sendSkipped = (channel: MirrorChannel, since: string) => request<{ requeued: number }>("POST", "/api/mirrors/send-skipped", { channel, since }).then((answer) => answer.requeued);
+export const fetchCompanySettings = () => request<{ settings: CompanySettings }>("GET", "/api/company-settings").then((answer) => answer.settings);
+/** `googleSheetId` may be the id of the spreadsheet or its whole address; null takes the sheet away. `skipped`: the events of before that were not sent to a sheet just named. */
+export const saveCompanySettings = (change: Partial<CompanySettings>) => request<{ settings: CompanySettings; skipped: number }>("PATCH", "/api/company-settings", change);
+
+/** Which of the three notifications an owner wants; `botLink` is the chat with the bot, which he must have started to be written to (null when the server does not know the bot's name). */
+export type NotificationSettings = { tripClosed: boolean; walletOverdrawn: boolean; paymentOverdue: boolean };
+export type MyNotifications = { settings: NotificationSettings; botLink: string | null };
+
+export const fetchNotificationSettings = () => request<MyNotifications>("GET", "/api/notifications/settings");
+export const saveNotificationSettings = (settings: NotificationSettings) => request<MyNotifications>("PUT", "/api/notifications/settings", settings);
 
 // ---------------------------------------------------------------------------------------------------------------
 // History

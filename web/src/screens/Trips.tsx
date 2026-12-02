@@ -1,4 +1,4 @@
-import { useCallback, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   addLoad,
   cancelLoad,
@@ -62,7 +62,12 @@ import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./
  * everything a person picks comes from the reference lists.
  */
 export function Trips() {
-  const [openId, setOpenId] = useState<number | null>(null);
+  // A link of the bot opens the page it names (trip-<id>); the way back leads to the list, as from any other page.
+  const { target, clearTarget } = useSession();
+  const [openId, setOpenId] = useState<number | null>(() => (target?.kind === "trip" ? target.id : null));
+  useEffect(() => {
+    if (target?.kind === "trip") clearTarget();
+  }, [target, clearTarget]);
   const back = useCallback(() => {
     setOpenId(null);
     window.scrollTo(0, 0);

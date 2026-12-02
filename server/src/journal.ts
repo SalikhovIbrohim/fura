@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { businessDay, isDay } from "./days.js";
+import { noteWalletChange } from "./notify.js";
 import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
 
 /**
@@ -49,6 +50,10 @@ import { NoRateError, parseDecimal, parseRate, rateOn } from "./rates.js";
  *   lockPeriod(client, companyId) -> the day through which the periods are closed, or null
  *     For a form with a rule of its own about a closed period (a load of a closed period keeps its day). The row of
  *     the settings is held FOR SHARE until the transaction ends, as every write of the journal holds it.
+ *
+ * THE OWNERS ARE TOLD OF AN OVERDRAWN WALLET FROM HERE. Every document the three functions above write is shown to
+ * `noteWalletChange` (notify.ts) in the same transaction: when it took money out of a driver's wallet and left the
+ * wallet worth less than nothing, a row of `notifications` is written for the owners. Nothing is sent from here.
  *
  *   getDocument, documentVersions: reading a document, and the chain of its versions.
  *   accountTotals, cashBalances: the sums every balance is: by account, dimensions and period, per currency.
@@ -844,7 +849,9 @@ export async function postDocument(client: pg.PoolClient, input: DocumentInput):
   const closedThrough = await lockPeriod(client, input.companyId);
   if (asked.docDate > businessDay(input.at, input.timeZone)) throw new JournalError("future_date", `${asked.docDate} is after today`);
   if (isClosed(asked.docDate, closedThrough)) throw new JournalError("period_closed", `${asked.docDate} is in a period closed through ${closedThrough}`);
-  return write(client, input, asked, input.mirror !== false);
+  const posted = await write(client, input, asked, input.mirror !== false);
+  if (posted.created) await noteWalletChange(client, input, posted.document);
+  return posted;
 }
 
 export type ReverseInput = Acting & { documentId: string };
@@ -908,7 +915,10 @@ export async function reverseDocument(client: pg.PoolClient, input: ReverseInput
   const closedThrough = await lockPeriod(client, input.companyId);
   const original = await lockForReversal(client, input.companyId, input.documentId);
   if (original.hiddenAt !== null) throw new JournalError("already_hidden", `document ${original.id} is reversed already`);
-  return reverse(client, input, original, closedThrough);
+  const reversed = await reverse(client, input, original, closedThrough);
+  // The reversal carries the lines of the original with the signs turned: a confirmation taken back takes money out of a wallet.
+  await noteWalletChange(client, input, reversed.reversal);
+  return reversed;
 }
 
 export type ReplaceInput = Acting & {
@@ -987,6 +997,8 @@ export async function replaceDocument(client: pg.PoolClient, input: ReplaceInput
   const posted = await write(client, input, asked, input.document.mirror !== false);
   if (!posted.created) throw new JournalError("id_conflict", `document ${asked.id} is there already`);
   await guarded(() => client.query("UPDATE documents SET replaced_by_document_id = $3 WHERE company_id = $1 AND id = $2", [input.companyId, original.id, asked.id]));
+  // One step for the wallets: the new version against the one it replaced.
+  await noteWalletChange(client, input, posted.document, original);
   return { original: (await getDocument(client, input.companyId, original.id))!, reversal, document: posted.document, created: true };
 }
 

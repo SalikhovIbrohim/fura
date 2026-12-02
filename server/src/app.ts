@@ -17,11 +17,17 @@ import { registerFleet } from "./fleet.js";
 import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
 import { registerHistory } from "./history.js";
+import { registerMirrors } from "./mirrors.js";
+import { createNotifier, registerNotifications, startDailyCheck } from "./notifications.js";
+import { createOutboxWorker, type OutboxRow, type OutboxWorker } from "./outbox.js";
 import { isApiPath, pathnameOf, withoutInviteCode } from "./paths.js";
 import { registerPayments } from "./payments.js";
 import { createProofs, registerProofs } from "./proofs.js";
 import { registerRates, startRatesRefresh } from "./rates.js";
+import { createSheetMirror } from "./sheet-mirror.js";
+import { sheetsClient, type ServiceAccount } from "./sheets-api.js";
 import { WEBHOOK_PATH, botClient, webhookSecretOf, webhookUrlOf } from "./telegram-bot.js";
+import { createGroupMirror, groupCommands } from "./telegram-group.js";
 import { watchWebhook } from "./telegram-webhook.js";
 import { registerTrips } from "./trips.js";
 
@@ -83,12 +89,31 @@ export type AppOptions = {
    * for a test that cannot sit through them.
    */
   ratesAutoRefresh?: boolean | { firstAfterMs: number; everyMs: number };
+  /** The Google service account that writes the mirror sheets (the key file of GOOGLE_SERVICE_ACCOUNT_FILE, read by main.ts). Unset: no sheet is written. */
+  googleServiceAccount?: ServiceAccount;
+  /** Where the Sheets API is, and where the tokens are asked for: Google's own unless a test or a local stand-in is named. */
+  googleApiBase?: string;
+  googleTokenUrl?: string;
+  /**
+   * The worker of the queue of the mirrors and of the notifications (outbox.ts): looks at the queue every few
+   * seconds. Off unless asked for (the real server asks, see main.ts): a test calls `app.outbox.tick()` itself.
+   */
+  outboxWorker?: boolean | { everyMs: number };
+  /** The daily check of overdue loads (notifications.ts), from `notifyHour` of the business time zone on. Off unless asked for. */
+  dailyNotifications?: boolean | { everyMs: number };
+  notifyHour?: number;
+  /** The pacing of the mirrors, for a test that cannot sit through it: the bucket of a group and of a sheet. */
+  mirrorPacing?: { group?: { capacity: number; refillMs: number }; sheet?: { capacity: number; refillMs: number } };
+  /** For tests only: called between the send of a row of the mirrors and its mark (see `afterSend` in outbox.ts). */
+  outboxAfterSend?: (row: OutboxRow) => void | Promise<void>;
 };
 
 declare module "fastify" {
   interface FastifyInstance {
     /** Every route of the application, in the order of registration: its method and its path as it was declared ("/api/trips/:id"). */
     routeList: ReadonlyArray<{ method: string; url: string }>;
+    /** The worker of the queue of the mirrors and of the notifications. Its timer runs only when the app was asked for it. */
+    outbox: OutboxWorker;
   }
 }
 
@@ -212,10 +237,49 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   }
 
+  // The mirrors and the notifications (outbox.ts): the forms only write rows, in their own transactions; the worker
+  // sends them afterwards. Its requests may take longer than a driver's request may wait, so it has a client of its own.
+  const mirrorBot = botToken === undefined ? null : botClient({ token: botToken, apiBase: options.telegramApiBase, fetch: fetchImpl, timeoutMs: 15_000 });
+  const sheets = options.googleServiceAccount === undefined ? null : sheetsClient({ account: options.googleServiceAccount, fetch: fetchImpl, apiBase: options.googleApiBase, tokenUrl: options.googleTokenUrl, now });
+  const groupMirror = createGroupMirror({ pool: database.pool, bot: mirrorBot, timeZone, log: app.log, pacing: options.mirrorPacing?.group });
+  const sheetMirror = createSheetMirror({ pool: database.pool, sheets, timeZone, log: app.log, pacing: options.mirrorPacing?.sheet });
+  const notifier = createNotifier({ pool: database.pool, bot: mirrorBot, botUsername: options.telegramBotUsername, now, timeZone, log: app.log });
+  const outbox = createOutboxWorker({
+    pool: database.pool,
+    now,
+    log: app.log,
+    channels: { telegram: groupMirror, sheets: sheetMirror },
+    deliverNotifications: (at) => notifier.deliverDue(at),
+    afterSend: options.outboxAfterSend,
+  });
+  app.decorate("outbox", outbox);
+  const bindCommands = groupCommands({ pool: database.pool, bot: mirrorBot, botUsername: options.telegramBotUsername, now, log: app.log });
+  /** What the mirrors and the notifications read of the updates of the bot, before the proofs do. */
+  const otherUpdates = async (update: unknown): Promise<boolean> => {
+    if (await bindCommands(update)) return true;
+    // An owner the bot could not write to has started it: what he missed is due again. The proofs go on to answer him.
+    const message = (update as { message?: { text?: unknown; chat?: { type?: unknown }; from?: { id?: unknown } } } | null)?.message;
+    if (message?.chat?.type === "private" && typeof message.text === "string" && /^\/start\b/.test(message.text) && typeof message.from?.id === "number" && Number.isSafeInteger(message.from.id) && message.from.id > 0) {
+      await notifier.started(message.from.id);
+    }
+    return false;
+  };
+  let dailyCheck: ReturnType<typeof startDailyCheck> | undefined;
+  const workerOption = options.outboxWorker ?? false;
+  const dailyOption = options.dailyNotifications ?? false;
+  if (workerOption !== false || dailyOption !== false) {
+    app.addHook("onReady", async () => {
+      if (workerOption !== false) outbox.start(workerOption === true ? undefined : workerOption.everyMs);
+      if (dailyOption !== false) dailyCheck = startDailyCheck({ notifier, now, timeZone, hour: options.notifyHour, log: app.log, ...(dailyOption === true ? {} : dailyOption) });
+    });
+  }
+
   app.addHook("onClose", async () => {
     await firstWebhookCheck;
-    // First the refresh, which uses the database; a turn that is under way gives up and is waited for.
+    // First what uses the database: a turn that is under way gives up or is waited for.
     await ratesRefresh?.stop();
+    await dailyCheck?.stop();
+    await outbox.stop();
     await database.close();
   });
 
@@ -265,8 +329,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerExpenses(app, { pool: database.pool, now, timeZone, proofs });
   await registerExchanges(app, { pool: database.pool, now, timeZone });
   await registerDriver(app, { pool: database.pool, now, timeZone, proofs });
-  await registerProofs(app, { pool: database.pool, now, timeZone, proofs, webhookSecret, webhook });
+  await registerProofs(app, { pool: database.pool, now, timeZone, proofs, webhookSecret, webhook, otherUpdates });
   await registerHistory(app, { pool: database.pool });
+  await registerMirrors(app, { pool: database.pool, now, timeZone, group: groupMirror, sheet: sheetMirror, notifier, botConfigured: mirrorBot !== null });
+  await registerNotifications(app, { pool: database.pool, notifier, botLink: proofs.botLink });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({

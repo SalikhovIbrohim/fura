@@ -118,6 +118,15 @@ describe("what a driver is let into", () => {
         "POST /api/drivers/:id/salary/payouts",
         "POST /api/drivers/:id/salary/offsets",
         "POST /api/drivers/:id/salary/offsets/:documentId/cancel",
+        // The mirrors and the settings of the company are the admin's; the switches of the notifications are an owner's.
+        "GET /api/mirrors/status",
+        "POST /api/mirrors/retry",
+        "POST /api/mirrors/send-skipped",
+        "GET /api/company-settings",
+        "PATCH /api/company-settings",
+        "GET /api/notifications/settings",
+        "PUT /api/notifications/settings",
+        "POST /api/notifications/overdue-check",
       ]) {
         expect(routes.map(nameOf), closed).toContain(closed);
       }

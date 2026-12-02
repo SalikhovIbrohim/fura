@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_TIME_ZONE, isTimeZone } from "./days.js";
+import { DEFAULT_SHEETS_API_BASE } from "./sheets-api.js";
 import { DEFAULT_API_BASE, isWebhookSecret } from "./telegram-bot.js";
 
 export type Config = {
@@ -42,6 +43,17 @@ export type Config = {
   timeZone: string;
   /** Whether the server refreshes the rates from the bank on its own (RATES_AUTO_REFRESH=0 switches it off). */
   ratesAutoRefresh: boolean;
+  /**
+   * The key file of the Google service account that writes the mirror sheet (GOOGLE_SERVICE_ACCOUNT_FILE), a path
+   * outside the repository. Unset: no company has a Google sheet, whatever its settings name.
+   */
+  googleServiceAccountFile: string | undefined;
+  /** Where the Sheets API is: https://sheets.googleapis.com unless GOOGLE_SHEETS_API_BASE names a stand-in. For tests only. */
+  googleApiBase: string;
+  /** Where the tokens of the service account are asked for instead of what its key file says (GOOGLE_TOKEN_URL). For tests only. */
+  googleTokenUrl: string | undefined;
+  /** The hour of the business time zone from which the daily check of overdue loads runs (NOTIFY_HOUR, 0 to 23; 9 unless set). */
+  notifyHour: number;
 };
 
 // server/src/config.ts and server/dist/config.js both sit two levels below the repo root.
@@ -118,6 +130,28 @@ export function telegramApiBaseOf(env: { TELEGRAM_API_BASE?: string }): string {
   return text;
 }
 
+/** An http(s) address of a stand-in of one of Google's services, without a slash at the end; undefined when the variable is not set. */
+export function googleAddressOf(name: "GOOGLE_SHEETS_API_BASE" | "GOOGLE_TOKEN_URL", value: string | undefined): string | undefined {
+  const text = value?.trim().replace(/\/+$/, "") || undefined;
+  if (text === undefined) return undefined;
+  let url: URL | null = null;
+  try {
+    url = new URL(text);
+  } catch {
+    url = null;
+  }
+  if (url === null || (url.protocol !== "http:" && url.protocol !== "https:") || url.username !== "" || url.hash !== "") throw new Error(`${name} must be an http(s) address, got "${value}"`);
+  return text;
+}
+
+/** NOTIFY_HOUR as an hour of the day; 9 when it is not set. Throws when it is not one. */
+export function notifyHourOf(env: { NOTIFY_HOUR?: string }): number {
+  const text = env.NOTIFY_HOUR?.trim();
+  if (!text) return 9;
+  if (!/^(?:[0-9]|1[0-9]|2[0-3])$/.test(text)) throw new Error(`NOTIFY_HOUR must be an hour of the day, 0 to 23, got "${env.NOTIFY_HOUR}"`);
+  return Number(text);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) {
@@ -171,5 +205,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     devLogin: devLoginAllowed(env),
     timeZone,
     ratesAutoRefresh: autoRefresh === "1",
+    googleServiceAccountFile: env.GOOGLE_SERVICE_ACCOUNT_FILE?.trim() || undefined,
+    googleApiBase: googleAddressOf("GOOGLE_SHEETS_API_BASE", env.GOOGLE_SHEETS_API_BASE) ?? DEFAULT_SHEETS_API_BASE,
+    googleTokenUrl: googleAddressOf("GOOGLE_TOKEN_URL", env.GOOGLE_TOKEN_URL),
+    notifyHour: notifyHourOf(env),
   };
 }

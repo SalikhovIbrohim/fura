@@ -877,6 +877,9 @@ describe("the database of trips and loads", () => {
         "expenses_trip_fkey",
         "expenses_trip_truck_fkey",
         "loads_trip_fkey",
+        // A notification of an owner names the trip that was closed, or the load that is not paid (ticket 18).
+        "notifications_load_fkey",
+        "notifications_trip_fkey",
         "outbox_messages_trip_fkey",
         // The allocation of a payment names its load together with the client and the currency of that load (ticket 7).
         "payment_allocations_load_fkey",

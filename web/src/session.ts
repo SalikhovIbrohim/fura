@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import type { Me } from "./api";
 import type { Lang } from "./i18n";
 import type { SectionKey } from "./sections";
+import type { StartTarget } from "./start-param";
 
 /** What every screen of a signed-in person may ask for. */
 export type Session = {
@@ -27,6 +28,13 @@ export type Session = {
    */
   refused: (error: unknown) => Promise<void> | false;
   signOut: () => void;
+  /**
+   * The screen the app was opened for by a link of the bot (a trip, a driver, a client: start-param.ts), until the
+   * screen that shows it has taken it; null otherwise. The section of the target is opened by the frame; the screen
+   * of that section opens the page and calls `clearTarget`, so the way back leads to the list as always.
+   */
+  target: StartTarget | null;
+  clearTarget: () => void;
 };
 
 const SessionContext = createContext<Session | null>(null);
