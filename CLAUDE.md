@@ -15,6 +15,7 @@ Management accounting for a small trucking fleet: trucks, round trips with loads
 ## Commands (from the repository root)
 
 - `npm run typecheck`, `npm test`, `npm run build`: all three must pass before a change is done.
+- `npm run test:restricted -w server` runs the whole server suite with the application connected as the restricted database role (see `server/src/admin/app-role.ts`); run it after a migration or any new `DELETE`/DDL in application code. A new table the application must delete from goes into `APP_DELETE_TABLES` there.
 - Tests need PostgreSQL: role `safar_test` / `safar_test` on localhost. If it is down: `pg_ctlcluster 16 main start`.
 - Local run: `NODE_ENV=development DEV_LOGIN=1 DATABASE_URL=... node server/dist/main.js` after a build; the admin command line is `node server/dist/admin/cli.js`.
 

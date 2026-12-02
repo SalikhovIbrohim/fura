@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { addMember, createCompany, lockCompanyMembers, type Company, type Member, type Role } from "../../src/accounts.js";
+import { AppRoleError, grantAppRole } from "../../src/admin/app-role.js";
 import { buildApp } from "../../src/app.js";
 import { withTransaction } from "../../src/db.js";
 import { migrate } from "../../src/migrate.js";
@@ -12,6 +13,44 @@ import { TEST_BOT_TOKEN, botStub, type BotStub } from "./bot.js";
 import { googleStub, type GoogleStub } from "./google.js";
 
 const adminUrl = process.env.TEST_DATABASE_URL ?? "postgres://safar_test:safar_test@localhost:5432/postgres";
+
+/**
+ * SAFAR_TEST_APP_ROLE=1 (`npm run test:restricted -w server`): every application a test starts connects as the
+ * restricted application role of an installation with two roles (src/admin/app-role.ts), not as the owner of the
+ * tables. The role is made once for the run by test/helpers/restricted-setup.ts; here it gets its rights in each
+ * throwaway database. What a test does to the database behind the application's back (`query`, a pool of its own on
+ * `databaseUrl`) stays the owner's.
+ */
+export const RESTRICTED = process.env.SAFAR_TEST_APP_ROLE === "1";
+export const TEST_APP_ROLE = "safar_test_app";
+
+/** The same database as the application role reaches it. */
+function asAppRole(ownerUrl: string): string {
+  const parsed = new URL(ownerUrl);
+  parsed.username = TEST_APP_ROLE;
+  parsed.password = TEST_APP_ROLE;
+  return parsed.toString();
+}
+
+/**
+ * The connection an application under test uses for the database `ownerUrl` names: the owner's own, or, in a
+ * restricted run, the application role's, which first gets its rights there (as `migrate` of the command line gives
+ * them). A database that cannot be reached is left to the application to find out about.
+ */
+export async function appConnection(ownerUrl: string): Promise<string> {
+  if (!RESTRICTED) return ownerUrl;
+  const owner = new pg.Pool({ connectionString: ownerUrl, max: 1, connectionTimeoutMillis: 2_000 });
+  owner.on("error", () => {});
+  try {
+    await grantAppRole(owner, TEST_APP_ROLE);
+  } catch (error) {
+    if (error instanceof AppRoleError) throw error;
+    return ownerUrl;
+  } finally {
+    await owner.end().catch(() => {});
+  }
+  return asAppRole(ownerUrl);
+}
 
 export { TEST_BOT_TOKEN };
 
@@ -27,8 +66,13 @@ export type TestAdmin = {
 export type TestApp = {
   readonly baseUrl: string;
   readonly admin: TestAdmin;
-  /** The throwaway database, for tests that need a connection of their own. */
+  /** The throwaway database, for tests that need a connection of their own: the connection of the owner of the tables. */
   readonly databaseUrl: string;
+  /**
+   * The connection the application itself uses, for a test that starts a second application (or the command line) on
+   * the same database. The same as `databaseUrl` unless the run is restricted (RESTRICTED): then the application role's.
+   */
+  readonly appDatabaseUrl: string;
   /** Runs SQL directly. Only for what the API cannot produce or show (storage-level properties). */
   query<Row = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<Row[]>;
   /** Moves the application's clock (sessions expire by it, Telegram's data is dated by it). */
@@ -51,6 +95,11 @@ export type TestApp = {
 type StartOptions = {
   /** Use this database instead of creating a fresh one (e.g. an unreachable one). */
   databaseUrl?: string;
+  /**
+   * With `databaseUrl`: the connection of the application itself, when the test made the two roles of the database
+   * on its own (`databaseUrl` is then the owner's, for `query`). Nothing is granted here.
+   */
+  appDatabaseUrl?: string;
   webDistDir?: string;
   /** Run as a real server does (NODE_ENV=production): the cross-site session cookie, and no development sign-in. */
   production?: boolean;
@@ -107,9 +156,13 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
   const pool = new pg.Pool({ connectionString: url });
   // An idle connection cut by the server must not crash the test run.
   pool.on("error", () => {});
+  let appUrl = url;
+  // What the developer does with the admin commands is done as the application too: only `migrate` is the owner's.
+  let appPool = pool;
 
   const stopAll = async () => {
     await app?.close().catch(() => {});
+    if (appPool !== pool) await appPool.end().catch(() => {});
     await pool.end().catch(() => {});
     await blank?.drop().catch(() => {});
   };
@@ -124,8 +177,13 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
   let baseUrl = "";
   try {
     if (blank) await migrate(pool);
+    appUrl = options.appDatabaseUrl ?? (await appConnection(url));
+    if (appUrl !== url) {
+      appPool = new pg.Pool({ connectionString: appUrl });
+      appPool.on("error", () => {});
+    }
     app = await buildApp({
-      databaseUrl: url,
+      databaseUrl: appUrl,
       webDistDir: options.webDistDir,
       production: options.production,
       publicOrigin: options.publicOrigin,
@@ -171,13 +229,14 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
   return {
     baseUrl,
     databaseUrl: url,
+    appDatabaseUrl: appUrl,
     async query<Row>(sql: string, params?: unknown[]) {
       return (await pool.query(sql, params)).rows as Row[];
     },
     admin: {
-      createCompany: (name, appName) => createCompany(pool, { name, appName }),
+      createCompany: (name, appName) => createCompany(appPool, { name, appName }),
       addMember: (companyId, telegramId, name, role) =>
-        withTransaction(pool, null, async (client) => {
+        withTransaction(appPool, null, async (client) => {
           await lockCompanyMembers(client, companyId);
           return addMember(client, { companyId, telegramId: String(telegramId), name, role, createdBy: null });
         }),

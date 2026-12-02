@@ -9,6 +9,13 @@ export type Config = {
   host: string;
   port: number;
   databaseUrl: string;
+  /**
+   * The connection of the owner of the tables (MIGRATION_DATABASE_URL), in an installation with two roles: only the
+   * migrations run as it. Unset: DATABASE_URL names the owner, and the server applies the migrations as that role.
+   * A server kept apart from the owner's password does not have this either; it then refuses to start on a database
+   * that waits for a migration (admin/app-role.ts).
+   */
+  migrationDatabaseUrl: string | undefined;
   /** NODE_ENV is "production": the session cookie is `SameSite=None; Secure; Partitioned` (HTTPS only). */
   production: boolean;
   /**
@@ -217,6 +224,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: env.HOST ?? "127.0.0.1",
     port,
     databaseUrl,
+    migrationDatabaseUrl: env.MIGRATION_DATABASE_URL?.trim() || undefined,
     production,
     publicOrigin,
     webDistDir: existsSync(webDistDir) ? webDistDir : undefined,

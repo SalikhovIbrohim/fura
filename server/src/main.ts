@@ -1,13 +1,23 @@
 import { buildApp } from "./app.js";
 import { loadConfig, loadLocalEnvFile } from "./config.js";
-import { migrateDatabase } from "./migrate.js";
+import { migrateAtStart } from "./admin/app-role.js";
+import { DatabaseSetupError, MigrationFailedError } from "./migrate.js";
 import { readServiceAccountFile, type ServiceAccount } from "./sheets-api.js";
 
 loadLocalEnvFile();
 const config = loadConfig();
 
-// Fail fast if the database is down or a migration breaks: the process manager restarts us.
-const applied = await migrateDatabase(config.databaseUrl);
+// Fail fast if the database is down or a migration breaks: the process manager restarts us. The same when migrations
+// wait and this role may not apply them (an installation with two roles, admin/app-role.ts): never on an old schema.
+let applied: string[];
+try {
+  applied = await migrateAtStart(config.databaseUrl, config.migrationDatabaseUrl);
+} catch (error) {
+  if (!(error instanceof DatabaseSetupError) && !(error instanceof MigrationFailedError)) throw error;
+  // Said in one line, for the log of the service: a stack trace would bury it.
+  console.error(`The server does not start: ${error.message}`);
+  process.exit(1);
+}
 if (applied.length > 0) {
   console.log(`Applied migrations: ${applied.join(", ")}`);
 }

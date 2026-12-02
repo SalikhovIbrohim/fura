@@ -1,0 +1,24 @@
+<!-- Caddy, the HTTPS front of Safar, as a Windows service run by WinSW. Only for a machine that has no proxy yet:
+     install.ps1 fills in the names written in capitals and writes this next to a copy of WinSW named __ID__.exe. -->
+<service>
+  <id>__ID__</id>
+  <name>__ID__</name>
+  <description>HTTPS in front of the Safar application (Caddy).</description>
+  <executable>__CADDY__</executable>
+  <arguments>run --config "__CADDYFILE__" --adapter caddyfile</arguments>
+  <workingdirectory>__CADDYDATA__</workingdirectory>
+  <!-- Where Caddy keeps its certificates: a place of our own, so that nothing depends on who runs the service. -->
+  <env name="XDG_DATA_HOME" value="__CADDYDATA__\data"/>
+  <env name="XDG_CONFIG_HOME" value="__CADDYDATA__\config"/>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <logpath>__LOGS__</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

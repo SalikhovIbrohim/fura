@@ -2,13 +2,15 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AdminError, runAdminCommand, type AdminEnv } from "../src/admin/commands.js";
+import { AdminError, OWNER_COMMANDS, runAdminCommand, type AdminEnv } from "../src/admin/commands.js";
 import { get, postJson, signInAs } from "./helpers/http.js";
 import { startTestApp, type TestApp } from "./helpers/test-app.js";
 
 describe("the admin command line", () => {
   let app: TestApp;
   let pool: pg.Pool;
+  /** What the commands run as: the application (the owner only for the commands of the owner), as src/admin/cli.ts does. */
+  let appPool: pg.Pool;
 
   /** The settings the invite links are made of, as a server has them. */
   const LINKS = { TELEGRAM_BOT_USERNAME: "safar_cli_bot", PUBLIC_ORIGIN: "https://safar.example.uz" };
@@ -16,7 +18,7 @@ describe("the admin command line", () => {
   /** Runs a command the way src/admin/cli.ts does and returns what it printed. */
   const runWith = async (env: AdminEnv, ...argv: string[]): Promise<string> => {
     const lines: string[] = [];
-    await runAdminCommand(pool, argv, (line) => lines.push(line), env);
+    await runAdminCommand(OWNER_COMMANDS.has(argv[0] ?? "") ? pool : appPool, argv, (line) => lines.push(line), env);
     return lines.join("\n");
   };
   const run = (...argv: string[]) => runWith(LINKS, ...argv);
@@ -25,9 +27,11 @@ describe("the admin command line", () => {
   beforeAll(async () => {
     app = await startTestApp();
     pool = new pg.Pool({ connectionString: app.databaseUrl });
+    appPool = new pg.Pool({ connectionString: app.appDatabaseUrl });
   });
 
   afterAll(async () => {
+    await appPool?.end();
     await pool?.end();
     await app?.close();
   });
@@ -171,7 +175,7 @@ describe("the admin command line", () => {
     const cli = (args: string[], env: Record<string, string | undefined>) =>
       spawnSync(process.execPath, ["--import", "tsx", "src/admin/cli.ts", ...args], {
         cwd: serverDir,
-        env: { ...process.env, DATABASE_URL: app.databaseUrl, ...env },
+        env: { ...process.env, DATABASE_URL: app.appDatabaseUrl, ...env },
         encoding: "utf8",
       });
 
