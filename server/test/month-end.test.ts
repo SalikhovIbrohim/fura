@@ -789,7 +789,8 @@ describe("the closing of the month", () => {
         await kit.refused(await kit.postRepeat(cookie, END), status, error);
       }
       for (const [cookie, status] of [[undefined, 401], [driver.cookie, 403], [company.office, 403]] as const) expect((await get(app, "/api/period", cookie)).status).toBe(status);
-      for (const cookie of [company.owner, company.admin]) expect(await kit.period(cookie)).toEqual({ today: "2026-11-02", closedThrough: null });
+      // (The server of a test does not close months by itself: no day is named for the month that is next.)
+      for (const cookie of [company.owner, company.admin]) expect(await kit.period(cookie)).toEqual({ today: "2026-11-02", closedThrough: null, next: { day: END, due: true, autoCloseOn: null } });
       expect(await everything()).toEqual(untouched);
 
       // The admin of another company closes his own month: ours stays as it was, and he is shown nothing of ours.
@@ -798,8 +799,8 @@ describe("the closing of the month", () => {
       expect(JSON.stringify(theirs.status)).not.toContain(`Клиент Rights"`);
       expect(theirs.status.last!.document!.lines.map((line) => line.driver?.id ?? line.client?.id ?? null)).toEqual([null, null, other.driver.id, other.clientId]);
       expect(await everything()).toEqual(untouched);
-      expect(await kit.period(other.company.owner)).toEqual({ today: "2026-11-02", closedThrough: END });
-      expect(await kit.period(company.owner)).toEqual({ today: "2026-11-02", closedThrough: null });
+      expect(await kit.period(other.company.owner)).toEqual({ today: "2026-11-02", closedThrough: END, next: { day: "2026-11-30", due: false, autoCloseOn: null } });
+      expect(await kit.period(company.owner)).toEqual({ today: "2026-11-02", closedThrough: null, next: { day: END, due: true, autoCloseOn: null } });
       // His repeat is of his own closed day, never of ours.
       kit.at("2026-11-03");
       await kit.ok(await putJson(app, "/api/rates", { currency: "UZS", day: END, unitsPerUsd: "12000" }, other.company.admin));

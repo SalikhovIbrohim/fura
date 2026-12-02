@@ -1,4 +1,4 @@
-import type { MonthEndLine, MonthEndStatus } from "./api";
+import type { MonthEndLine, MonthEndStatus, Period } from "./api";
 import { formatAmount } from "./cash";
 import type { TextKey } from "./i18n";
 
@@ -15,18 +15,21 @@ import type { TextKey } from "./i18n";
  *  - "none": the company has no documents, there is no month to close;
  *  - "running": the month is still running, its last day has not come;
  *  - "lastDay": today is its last day: the server closes it once the day is over, the admin may close it now;
+ *  - "grace": the month has ended and is in its days of grace: the server closes it on the day it names, and until
+ *    then takes what is dated in it;
  *  - "soon": the month has ended and the server closes it at its next turn (within minutes);
  *  - "noRate": the month has ended and waits for a rate of its last day;
  *  - "admin": the month ended before the books of the company began: the server leaves it to the admin;
  *  - "autoOff": the server is told not to close months by itself.
  */
-export type NextState = "none" | "running" | "lastDay" | "soon" | "noRate" | "admin" | "autoOff";
+export type NextState = "none" | "running" | "lastDay" | "grace" | "soon" | "noRate" | "admin" | "autoOff";
 
 export function nextStateOf(status: Pick<MonthEndStatus, "next">): NextState {
   const next = status.next;
   if (next === null) return "none";
   if (!next.canRun) return "running";
   if (!next.due) return "lastDay";
+  if (next.waitsFor === "grace") return "grace";
   if (next.waitsFor === "no_rate") return "noRate";
   if (next.waitsFor === "admin") return "admin";
   if (next.waitsFor === "auto_off") return "autoOff";
@@ -38,6 +41,7 @@ export const NEXT_TEXT = {
   none: "closing.next.none",
   running: "closing.next.running",
   lastDay: "closing.next.lastDay",
+  grace: "closing.next.grace",
   soon: "closing.next.soon",
   noRate: "closing.next.noRate",
   admin: "closing.next.admin",
@@ -50,6 +54,19 @@ export function nextTextOf(status: Pick<MonthEndStatus, "next" | "auto">): TextK
   if (!status.auto && state === "running") return "closing.next.running.byHand";
   if (!status.auto && state === "lastDay") return "closing.next.lastDay.byHand";
   return NEXT_TEXT[state];
+}
+
+/**
+ * What the settings say of the month that is closed next, under the day the periods are closed through: the day the
+ * server closes it by itself (the server names that day), that the day has come, or that the month has ended and is
+ * the admin's to close. Nothing for a company without documents, and nothing for a month that is still running on a
+ * server that does not close months by itself.
+ */
+export function periodNextTextOf(period: Pick<Period, "today" | "next">): TextKey | null {
+  const next = period.next;
+  if (next === null) return null;
+  if (next.autoCloseOn === null) return next.due ? "closing.period.next.byHand" : null;
+  return next.autoCloseOn > period.today ? "closing.period.next.auto" : "closing.period.next.due";
 }
 
 /**

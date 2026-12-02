@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MonthEndLine, MonthEndStatus } from "./api";
 import { DICTIONARY, type TextKey } from "./i18n";
-import { BALANCE_KINDS, KIND_TEXT, NEXT_TEXT, canClose, changesAnything, groupLines, nextStateOf, nextTextOf, partyOf, signOf, signedUsd, sumMinor } from "./month-end";
+import { BALANCE_KINDS, KIND_TEXT, NEXT_TEXT, canClose, changesAnything, groupLines, nextStateOf, nextTextOf, partyOf, periodNextTextOf, signOf, signedUsd, sumMinor } from "./month-end";
 
 type Next = NonNullable<MonthEndStatus["next"]>;
 
@@ -39,6 +39,29 @@ describe("how the next closing stands", () => {
     expect(nextStateOf(status({}))).toBe("running");
     expect(nextStateOf(status({ canRun: true }))).toBe("lastDay");
     expect(nextStateOf(status({ canRun: true, due: true }))).toBe("soon");
+    // In its days of grace the month is open and the server names the day it closes it; the admin may close it now.
+    expect(nextStateOf(status({ canRun: true, due: true, waitsFor: "grace", autoFrom: "2026-11-06" }))).toBe("grace");
+    expect(nextTextOf(status({ canRun: true, due: true, waitsFor: "grace", autoFrom: "2026-11-06" }))).toBe("closing.next.grace");
+    expect(canClose(status({ canRun: true, due: true, waitsFor: "grace" }))).toBe(true);
+    expect(canClose(status({ canRun: true, due: true, waitsFor: "grace", missingRates: ["UZS"] }))).toBe(false);
+  });
+
+  it("the settings say when the next month is closed by itself, with the day the server named: before that day, once it has come, and when the month is the admin's to close", () => {
+    const period = (today: string, next: { day: string; due: boolean; autoCloseOn: string | null } | null) => ({ today, next });
+    expect(periodNextTextOf(period("2026-10-20", null))).toBeNull();
+    // While the month runs and in its days of grace: the day is named.
+    expect(periodNextTextOf(period("2026-10-20", { day: "2026-10-31", due: false, autoCloseOn: "2026-11-06" }))).toBe("closing.period.next.auto");
+    expect(periodNextTextOf(period("2026-11-05", { day: "2026-10-31", due: true, autoCloseOn: "2026-11-06" }))).toBe("closing.period.next.auto");
+    // The day has come and the month is still there: within minutes, or it waits for a rate.
+    expect(periodNextTextOf(period("2026-11-06", { day: "2026-10-31", due: true, autoCloseOn: "2026-11-06" }))).toBe("closing.period.next.due");
+    expect(periodNextTextOf(period("2026-11-09", { day: "2026-10-31", due: true, autoCloseOn: "2026-11-06" }))).toBe("closing.period.next.due");
+    // The server will not close it: said once the month has ended, not while it runs.
+    expect(periodNextTextOf(period("2026-11-02", { day: "2026-10-31", due: true, autoCloseOn: null }))).toBe("closing.period.next.byHand");
+    expect(periodNextTextOf(period("2026-10-20", { day: "2026-10-31", due: false, autoCloseOn: null }))).toBeNull();
+    for (const key of ["closing.period.next.auto", "closing.period.next.due", "closing.period.next.byHand", "closing.next.grace"] as const) {
+      for (const lang of ["ru", "uz"] as const) expect(DICTIONARY[lang][key], `${lang} ${key}`).toContain("{day}");
+    }
+    for (const lang of ["ru", "uz"] as const) for (const key of ["closing.period.next.auto", "closing.next.grace", "closing.next.running", "closing.next.lastDay"] as const) expect(DICTIONARY[lang][key], `${lang} ${key}`).toContain("{from}");
   });
 
   it("says what a month that has ended waits for", () => {

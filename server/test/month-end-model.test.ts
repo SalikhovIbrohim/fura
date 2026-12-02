@@ -16,7 +16,9 @@ import { startTestApp, type TestApp } from "./helpers/test-app.js";
  *   worth(amount, rate, digits) = amount / 10^digits / rate dollars, in whole cents, a half rounded away from zero.
  *
  * After a month is closed on its last day D, however it was closed (by the timer on time, by the timer days late, by
- * the admin on the day itself, after a wait for a rate that was missing):
+ * the admin on the day itself, after a wait for a rate that was missing), and whether the server closes a month
+ * right after its last day or waits some days of grace first (one run has four: the timer then finds the month in
+ * its grace on each of them and closes it on the fifth, with everything that was dated in the month meanwhile):
  *
  *   * every balance in a currency other than the dollar holds through D exactly what the model says it holds, and is
  *     carried through D at exactly worth(that amount, the rate of D); a balance of nothing is carried at nothing;
@@ -42,7 +44,7 @@ import { startTestApp, type TestApp } from "./helpers/test-app.js";
 
 type Key = string;
 const FIRST = "2026-07-27";
-const LAST = "2026-12-06";
+const LAST = "2026-12-14";
 const MONTH_ENDS = ["2026-07-31", "2026-08-31", "2026-09-30", "2026-10-31", "2026-11-30"] as const;
 /** The digits after the point of each currency of the run. YEN and DIN are not on the list of the product: the test adds them. */
 const DIGITS: Record<string, number> = { USD: 2, UZS: 2, RUB: 2, JPY: 0, KWD: 3 };
@@ -89,21 +91,29 @@ function generator(seed: number) {
 }
 
 describe("the closing of the month against an independent model", () => {
-  let app: TestApp;
-  let kit: ReturnType<typeof monthEndKit>;
+  /** One server that closes a month right after its last day, and one that waits four days of grace first. */
+  const apps = new Map<number, TestApp>();
 
   beforeAll(async () => {
-    app = await startTestApp();
-    kit = monthEndKit(app);
-    await app.query("INSERT INTO currencies (code, minor_exponent, name_ru, name_uz) VALUES ('JPY', 0, 'Иена', 'Iyena'), ('KWD', 3, 'Динар', 'Dinor') ON CONFLICT DO NOTHING");
+    for (const grace of [0, 4]) {
+      const started = await startTestApp({ monthCloseGraceDays: grace });
+      apps.set(grace, started);
+      await started.query("INSERT INTO currencies (code, minor_exponent, name_ru, name_uz) VALUES ('JPY', 0, 'Иена', 'Iyena'), ('KWD', 3, 'Динар', 'Dinor') ON CONFLICT DO NOTHING");
+    }
   });
 
   afterAll(async () => {
-    await app?.close();
+    for (const started of apps.values()) await started.close();
   });
 
-  for (const seed of [1719, 31102026]) {
-    it(`holds over five month-ends of random operations (seed ${seed})`, { timeout: 600_000 }, async () => {
+  for (const [seed, grace] of [
+    [1719, 0],
+    [31102026, 0],
+    [612, 4],
+  ] as const) {
+    it(`holds over five month-ends of random operations (seed ${seed}, ${grace} days of grace)`, { timeout: 600_000 }, async () => {
+      const app = apps.get(grace)!;
+      const kit: ReturnType<typeof monthEndKit> = monthEndKit(app);
       const random = generator(seed);
 
       // -----------------------------------------------------------------------------------------------------------
@@ -461,6 +471,8 @@ describe("the closing of the month against an independent model", () => {
         await expectFrozen(`right after the closing of ${day}`);
         frozen.push({ from: frozen.length === 0 ? "0001-01-01" : dayPlus(frozen.at(-1)!.through, 1), through: day, figures: await figures(frozen.length === 0 ? "0001-01-01" : dayPlus(frozen.at(-1)!.through, 1), day), balances: await balancesText(day) });
         closedThrough = day;
+        repeats.set(dayPlus(today, 2), day);
+        if (frozen.length === 1) repeats.set(dayPlus(today, 5), day);
       };
       /** The balances an ordinary revaluation dated after `day` has counted, each with the latest such day. */
       const revaluedAfter = async (day: string): Promise<Map<Key, string>> =>
@@ -575,15 +587,8 @@ describe("the closing of the month against an independent model", () => {
         if (frozen.length > 1) await kit.refused(await kit.postRepeat(company.admin, frozen.at(-2)!.through), 409, "already_closed");
         await kit.refused(await kit.postRepeat(company.owner, day), 403, "forbidden");
       };
-      /** The days a closed day is revalued again on: the day of the repeat, and the closed day it is about. */
-      const repeats = new Map<string, string>([
-        ["2026-08-04", "2026-07-31"],
-        ["2026-08-09", "2026-07-31"],
-        ["2026-09-12", "2026-08-31"],
-        ["2026-10-02", "2026-09-30"],
-        ["2026-11-05", "2026-10-31"],
-        ["2026-11-06", "2026-10-31"],
-      ]);
+      /** The days a closed day is revalued again on (the day of the repeat, and the closed day it is about): two and, for the first month, five days after it was closed. */
+      const repeats = new Map<string, string>();
 
       // -----------------------------------------------------------------------------------------------------------
       // The run
@@ -603,9 +608,12 @@ describe("the closing of the month against an independent model", () => {
 
       const modes: Array<"timer" | "late" | "hand" | "no rate"> = ["timer", "late", "hand", "no rate", "late"];
       let lateFor: { day: string; until: string } | null = null;
+      /** A month the timer is to close: on the first turn after the days of grace that follow its last day. */
+      let byTimer: { day: string; mode: "timer" | "no rate"; after: string } | null = null;
       for (const day of days) {
         today = day;
         app.setNow(noon(day));
+        if (repeats.has(day)) await repeat(repeats.get(day)!);
         if (day === dayPlus(FIRST, 2)) await giveBack(drivers[0]!, "KWD", 1_000_000n);
         const monthIndex = MONTH_ENDS.indexOf(day as (typeof MONTH_ENDS)[number]);
         const mode = monthIndex === -1 ? null : modes[monthIndex]!;
@@ -619,17 +627,30 @@ describe("the closing of the month against an independent model", () => {
           await closeBy(lateFor.day, "late");
           lateFor = null;
         }
-        if (mode === "timer" || mode === "no rate") {
-          app.setNow(justAfter(day));
-          today = dayPlus(day, 1);
-          await closeBy(day, mode);
-        }
+        if (mode === "timer" || mode === "no rate") byTimer = { day, mode, after: dayPlus(day, grace) };
         if (mode === "late") {
           // Make sure something is revalued in between: a trip of every driver is confirmed on the days that follow.
-          lateFor = { day, until: dayPlus(day, random.int(3, 5)) };
+          lateFor = { day, until: dayPlus(day, grace + random.int(3, 5)) };
         }
         if (lateFor !== null && day > lateFor.day && day < lateFor.until) for (const driver of drivers) if (random.chance(0.6)) await confirmTrip(driver);
-        if (repeats.has(today)) await repeat(repeats.get(today)!);
+        if (byTimer !== null) {
+          // The first moment of the next day: a day of grace (the timer leaves the month open, and so do the forms), or the day the month is closed.
+          app.setNow(justAfter(day));
+          if (day < byTimer.after) {
+            expect(await kit.tick(company), `the timer on ${dayPlus(day, 1)}`).toEqual([{ status: "in_grace", day: byTimer.day, autoFrom: dayPlus(byTimer.day, grace + 1) }]);
+            expect(await kit.closedThrough(company.id)).toBe(closedThrough);
+            count("in grace");
+            // A trip confirmed in the days of grace: its wallet is revalued on a day after the one the closing will be dated.
+            if (random.chance(0.5)) {
+              today = dayPlus(day, 1);
+              await confirmTrip(random.pick(drivers));
+            }
+          } else {
+            today = dayPlus(day, 1);
+            await closeBy(byTimer.day, byTimer.mode);
+            byTimer = null;
+          }
+        }
         if (random.chance(0.2)) await expectFrozen(`on ${day}`);
       }
       expect(frozen.map((month) => month.through)).toEqual([...MONTH_ENDS]);
@@ -655,6 +676,8 @@ describe("the closing of the month against an independent model", () => {
       expect(Object.keys(tally).filter((what) => what.includes("(closed month): taken")).length, JSON.stringify(tally, null, 1)).toBeGreaterThan(0);
       expect(tally["revalued once more after a late closing"] ?? 0, JSON.stringify(tally, null, 1)).toBeGreaterThan(0);
       expect(tally["repeat: written"] ?? 0, JSON.stringify(tally, null, 1)).toBeGreaterThan(3);
+      // Two months went by the timer: with days of grace it found each in its grace on every one of them.
+      expect(tally["in grace"] ?? 0).toBe(2 * grace);
       console.log(`seed ${seed}:`, JSON.stringify(tally, null, 1));
     });
   }

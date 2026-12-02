@@ -81,6 +81,8 @@ type StartOptions = {
   outboxWorker?: boolean | { everyMs: number };
   /** The timer that closes the months: off unless said. */
   monthClose?: boolean | { firstAfterMs: number; everyMs: number };
+  /** The days of grace after the last day of a month before it is closed by itself: none unless said (the real server waits 5). */
+  monthCloseGraceDays?: number;
   /** `false`: a month-end never asks the bank for a missing rate (the installation runs with RATES_AUTO_REFRESH=0). */
   monthEndAsksBank?: boolean;
   /** The timer of the daily check of overdue loads: off unless said. */
@@ -147,6 +149,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       googleServiceAccount: options.google === false ? undefined : google.account,
       outboxWorker: options.outboxWorker,
       monthClose: options.monthClose,
+      monthCloseGraceDays: options.monthCloseGraceDays,
       monthEndAsksBank: options.monthEndAsksBank,
       dailyNotifications: options.dailyNotifications,
       notifyHour: options.notifyHour,

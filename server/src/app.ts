@@ -98,6 +98,12 @@ export type AppOptions = {
    */
   monthClose?: boolean | { firstAfterMs: number; everyMs: number };
   /**
+   * How many whole days pass after the last day of a month before the run that goes by itself closes it (the real
+   * server reads MONTH_CLOSE_GRACE_DAYS, 5 unless said: main.ts). None unless said: a month is then closed on the
+   * first turn after its last day is over.
+   */
+  monthCloseGraceDays?: number;
+  /**
    * `false`: a month-end never asks the bank for a rate of the last day that is missing; the month waits for the
    * rate the admin types. The real server says so when RATES_AUTO_REFRESH=0 (main.ts). Asked unless said.
    */
@@ -291,7 +297,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   // The end of the month (month-end.ts): the run that goes by itself, and what a test or the admin starts by hand.
   const askBank = options.monthEndAsksBank ?? true;
-  const monthEnd = createMonthEnd({ pool: database.pool, now, timeZone, fetchImpl, log: app.log, askBank });
+  const monthEnd = createMonthEnd({ pool: database.pool, now, timeZone, fetchImpl, log: app.log, askBank, graceDays: options.monthCloseGraceDays ?? 0 });
   app.decorate("monthEnd", monthEnd);
   const monthClose = options.monthClose ?? false;
   if (monthClose !== false) {

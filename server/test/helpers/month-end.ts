@@ -1,4 +1,4 @@
-import type { MonthEndStatus, RunOutcome } from "../../src/month-end.js";
+import type { MonthEndStatus, PeriodStatus, RunOutcome } from "../../src/month-end.js";
 import type { OpeningCash, OpeningDebt, OpeningOverview, OpeningWallet } from "../../src/opening.js";
 import { noonOf, type Company, type Driver } from "./advances.js";
 import { get, postJson, putJson } from "./http.js";
@@ -35,7 +35,7 @@ export function monthEndKit(app: TestApp) {
   const postRun = (cookie: string | undefined, day: unknown) => postJson(app, "/api/month-end/run", { day }, cookie);
   const run = async (company: Company, day: string): Promise<Ran> => ok(await postRun(company.admin, day));
   const postRepeat = (cookie: string | undefined, day: unknown, id: string = uuid()) => postJson(app, "/api/month-end/repeat", { id, day }, cookie);
-  const period = async (cookie: string): Promise<{ today: string; closedThrough: string | null }> => ok(await get(app, "/api/period", cookie));
+  const period = async (cookie: string): Promise<PeriodStatus> => ok(await get(app, "/api/period", cookie));
   /** One turn of the run that goes by itself; what it did for one company. */
   const tick = async (company: Company): Promise<RunOutcome[]> => (await app.monthEnd.tick()).find((result) => Number(result.companyId) === company.id)?.outcomes ?? [];
 

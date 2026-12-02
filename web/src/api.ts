@@ -941,20 +941,24 @@ export type MonthEndDocument = { id: string; docDate: string; valueDate: string;
 
 /**
  * Where the periods of the company stand. `next` is the month that is closed next (null while the company has no
- * documents): its last day, the first day the server closes it by itself, whether it has ended (`due`), whether the
- * admin may close it now (`canRun`), why the server does not close a month that has ended (`waitsFor`), the
+ * documents): its last day, the day the server closes it by itself (after the days of grace), whether it has ended
+ * (`due`), whether the admin may close it now (`canRun`), why the server has not closed a month that has ended
+ * (`waitsFor`: "grace" is the days in which what belongs to the month is still entered), the
  * currencies that lack a rate of the day, and what the run would write. `last` is the last closing.
  */
 export type MonthEndStatus = {
   today: string;
   closedThrough: string | null;
   auto: boolean;
+  /** How many whole days after the last day of a month the server waits before it closes it by itself. */
+  graceDays: number;
   next: {
     day: string;
+    /** The day the server closes it by itself: the day after the days of grace. */
     autoFrom: string;
     due: boolean;
     canRun: boolean;
-    waitsFor: "no_rate" | "admin" | "auto_off" | null;
+    waitsFor: "grace" | "no_rate" | "admin" | "auto_off" | null;
     missingRates: string[];
     preview: { asOf: string; provisional: boolean; lines: MonthEndLine[]; totalUsdMinor: string };
   } | null;
@@ -962,8 +966,12 @@ export type MonthEndStatus = {
   canRepeat: boolean;
 };
 
-/** Today as the server counts it, and the day the periods are closed through (null: nothing is closed yet). */
-export type Period = { today: string; closedThrough: string | null };
+/**
+ * Today as the server counts it, the day the periods are closed through (null: nothing is closed yet), and the month
+ * that is closed next (null: the company has no documents): its last day, whether it has ended, and the day the
+ * server closes it by itself (`autoCloseOn`, counted by the server; null when it will not: the admin closes it).
+ */
+export type Period = { today: string; closedThrough: string | null; next: { day: string; due: boolean; autoCloseOn: string | null } | null };
 
 export const fetchMonthEnd = () => request<MonthEndStatus>("GET", "/api/month-end");
 /** Closes the month that ends on `day`: the one the screen showed as next. */

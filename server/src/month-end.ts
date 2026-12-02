@@ -33,11 +33,16 @@ import { Refusal } from "./reference.js";
  * that was cancelled and its reversal do not count: an opening balance typed with a wrong year and taken back must
  * not make a month of ten years ago the next one for ever). A day belongs to its
  * month until it is over: the drivers date their forms "today", and a period closed in the afternoon would refuse
- * what they do in the evening. So the run that goes by itself (`createMonthEnd().tick`, the timer of the server)
- * closes D on the first turn AFTER D has ended in the time zone of the installation, dated D, at the rate of D.
- * A server that was down then does it at its next start, the same way; several months that were missed are closed
- * one after another, oldest first, each in a transaction of its own. The admin may close D by hand from the morning
- * of D on (POST /api/month-end/run).
+ * what they do in the evening. And what belongs to a month is not all entered by its last midnight: a driver types
+ * the expenses of the road days later, the office enters the payment of the 30th on the 2nd, and a closed month
+ * never opens again. So the run that goes by itself (`createMonthEnd().tick`, the timer of the server) closes D on
+ * the first turn after N WHOLE DAYS have passed since D in the time zone of the installation (the days of grace:
+ * MONTH_CLOSE_GRACE_DAYS, 5 unless said, 0 to 27; `autoCloseDay`): on the day D + N + 1 or later, dated D, at the
+ * rate of D, which is the late run described below ("NOTHING IS COUNTED TWICE"). Until then the month is open as it
+ * was on its last day: a document dated in it is taken like any other. A server that was down then does it at its
+ * next start, the same way; several months that were missed are closed one after another, oldest first, each in a
+ * transaction of its own and each only once its own days of grace have passed. The admin may close D by hand from
+ * the morning of D on (POST /api/month-end/run), days of grace or not.
  *
  * Two things the automatic run leaves to the admin. A month that had ended before the first document of the company
  * was ever written: those are books that are being entered after the fact (the opening balances of a launch day in
@@ -90,6 +95,15 @@ export function lastDayOfMonth(day: string): string {
 export function dayAfter(day: string): string {
   const [year, month, date] = day.split("-").map(Number);
   return new Date(Date.UTC(year!, month! - 1, date! + 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * The first day the run that goes by itself closes the month ending on `day`: the day after `graceDays` whole days
+ * have passed since `day` (with no days of grace, the day after `day`).
+ */
+export function autoCloseDay(day: string, graceDays: number): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return new Date(Date.UTC(year!, month! - 1, date! + graceDays + 1)).toISOString().slice(0, 10);
 }
 
 type Queryable = pg.Pool | pg.PoolClient;
@@ -252,7 +266,9 @@ export type RunOutcome =
   /** A currency that has a balance has no rate of `day`: nothing was written. */
   | { status: "no_rate"; day: string; currencies: string[] }
   /** The month had ended before the books of the company were first written, or before the server began to close its months: it waits for the admin. */
-  | { status: "waits_for_admin"; day: string };
+  | { status: "waits_for_admin"; day: string }
+  /** The month has ended and its days of grace have not: the run that goes by itself closes it from `autoFrom` on. */
+  | { status: "in_grace"; day: string; autoFrom: string };
 
 export type RunOptions = {
   now: Date;
@@ -262,6 +278,8 @@ export type RunOptions = {
   fetchImpl: FetchLike;
   /** `false`: the bank is never asked for a rate that is missing (RATES_AUTO_REFRESH=0): the month waits for the admin's rate. */
   askBank?: boolean;
+  /** The days of grace of the run that goes by itself (none unless said); a run by hand does not wait for them. */
+  graceDays?: number;
   /** The day the admin was shown: a run by hand closes that month or none (409 `stale`). */
   expectDay?: string;
   /** The bank's rates of days already asked for in this turn, so several companies cost one request. */
@@ -315,6 +333,9 @@ export async function closeMonth(pool: pg.Pool, companyId: Id, options: RunOptio
   // By itself only once the day is over; by hand from the morning of the day itself.
   if (automatic ? today <= day : today < day) return { status: "not_due", day };
   if (automatic && leftToAdmin(seen, day)) return { status: "waits_for_admin", day };
+  // By itself only once the days of grace have passed too: until then the month is open, and nothing is asked of the bank.
+  const autoFrom = autoCloseDay(day, options.graceDays ?? 0);
+  if (automatic && today < autoFrom) return { status: "in_grace", day, autoFrom };
 
   // The rate of the day, for every currency that needs one: asked of the bank when it is not there.
   const lacking = (await revalue(pool, companyId, await balancesThrough(pool, companyId, day), day, true)).missing;
@@ -483,23 +504,43 @@ async function documentOf(db: Queryable, companyId: Id, id: string): Promise<Mon
   return { id: document.id, docDate: document.docDate, valueDate: document.valueDate, createdAt: document.createdAt.toISOString(), createdBy: author, lines, totalUsdMinor: sumOf(lines) };
 }
 
+/**
+ * What the owner and the admin read in the settings: today, the day the periods are closed through, and the month
+ * that is next with the day the server closes it by itself (`autoCloseOn`; null when it will not: the server does
+ * not close months by itself, or this one waits for the admin).
+ */
+export type PeriodStatus = { today: string; closedThrough: string | null; next: { day: string; due: boolean; autoCloseOn: string | null } | null };
+
+export async function periodStatus(db: Queryable, companyId: Id, now: Date, timeZone: string, auto: boolean, graceDays = 0): Promise<PeriodStatus> {
+  const today = businessDay(now, timeZone);
+  const period = await periodOf(db, companyId, timeZone);
+  const day = period.day;
+  return { today, closedThrough: period.closedThrough, next: day === null ? null : { day, due: today > day, autoCloseOn: auto && !leftToAdmin(period, day) ? autoCloseDay(day, graceDays) : null } };
+}
+
 export type MonthEndStatus = {
   today: string;
   closedThrough: string | null;
   /** Whether the server closes months by itself (MONTH_CLOSE_AUTO). */
   auto: boolean;
+  /** How many whole days after the last day of a month the server waits before it closes it by itself (MONTH_CLOSE_GRACE_DAYS). */
+  graceDays: number;
   /** The month that is closed next; null while the company has no documents. */
   next: {
     /** Its last day: the day of the revaluation. */
     day: string;
-    /** The first day the run that goes by itself can close it. */
+    /** The first day the run that goes by itself closes it: the day after the days of grace. */
     autoFrom: string;
     /** The month has ended. */
     due: boolean;
     /** The admin may close it now. */
     canRun: boolean;
-    /** Why the run that goes by itself does not close a month that has ended: the rate of the day is missing, the month waits for the admin (see the top of the file), or the server does not close months by itself. */
-    waitsFor: "no_rate" | "admin" | "auto_off" | null;
+    /**
+     * Why the run that goes by itself does not close a month that has ended: its days of grace have not passed (it
+     * closes on `autoFrom`), the rate of the day is missing, the month waits for the admin (see the top of the file),
+     * or the server does not close months by itself.
+     */
+    waitsFor: "grace" | "no_rate" | "admin" | "auto_off" | null;
     /** The currencies that have a balance and no rate of the day (once the day has come). */
     missingRates: string[];
     /** What the run would write: the balances as of `asOf` (the day of the month-end, or today while the month runs) at the rate of that day. */
@@ -511,7 +552,7 @@ export type MonthEndStatus = {
   canRepeat: boolean;
 };
 
-export async function monthEndStatus(db: Queryable, companyId: Id, now: Date, timeZone: string, auto: boolean): Promise<MonthEndStatus> {
+export async function monthEndStatus(db: Queryable, companyId: Id, now: Date, timeZone: string, auto: boolean, graceDays = 0): Promise<MonthEndStatus> {
   const today = businessDay(now, timeZone);
   const period = await periodOf(db, companyId, timeZone);
   let next: MonthEndStatus["next"] = null;
@@ -523,8 +564,11 @@ export async function monthEndStatus(db: Queryable, companyId: Id, now: Date, ti
     const shown = balances.filter((balance) => balance.amountMinor !== 0n || balance.usdMinor !== 0n);
     const lines = await describe(db, companyId, shown);
     const due = today > day;
-    const waitsFor = !due ? null : missing.length > 0 ? "no_rate" : leftToAdmin(period, day) ? "admin" : auto ? null : "auto_off";
-    next = { day, autoFrom: dayAfter(day), due, canRun: reached, waitsFor, missingRates: reached ? missing : [], preview: { asOf, provisional: !reached, lines, totalUsdMinor: sumOf(lines) } };
+    const autoFrom = autoCloseDay(day, graceDays);
+    const byHand = leftToAdmin(period, day);
+    // The days of grace are said only of a month the server will close by itself; a rate that is missing meanwhile is on the list beside.
+    const waitsFor = !due ? null : auto && !byHand && today < autoFrom ? "grace" : missing.length > 0 ? "no_rate" : byHand ? "admin" : auto ? null : "auto_off";
+    next = { day, autoFrom, due, canRun: reached, waitsFor, missingRates: reached ? missing : [], preview: { asOf, provisional: !reached, lines, totalUsdMinor: sumOf(lines) } };
   }
   let last: MonthEndStatus["last"] = null;
   if (period.closedThrough !== null) {
@@ -550,7 +594,7 @@ export async function monthEndStatus(db: Queryable, companyId: Id, now: Date, ti
     };
   }
   const canRepeat = period.closedThrough !== null && today > period.closedThrough && (period.day === null || today <= period.day);
-  return { today, closedThrough: period.closedThrough, auto, next, last, canRepeat };
+  return { today, closedThrough: period.closedThrough, auto, graceDays, next, last, canRepeat };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -563,23 +607,40 @@ export const MONTH_END_EVERY_MS = 10 * 60 * 1000;
 /** A company is never behind by more months than this in one turn: a guard against a loop, not a limit anyone meets. */
 const MONTHS_PER_TURN = 600;
 
-export type MonthEndOptions = { pool: pg.Pool; now: () => Date; timeZone: string; fetchImpl: FetchLike; log: MonthEndLog; /** `false`: never ask the bank for a missing rate. */ askBank?: boolean };
+export type MonthEndOptions = {
+  pool: pg.Pool;
+  now: () => Date;
+  timeZone: string;
+  fetchImpl: FetchLike;
+  log: MonthEndLog;
+  /** `false`: never ask the bank for a missing rate. */
+  askBank?: boolean;
+  /** How many whole days pass after the last day of a month before it is closed by itself; none unless said. */
+  graceDays?: number;
+};
 export type TickResult = Array<{ companyId: string; outcomes: RunOutcome[] }>;
 export type MonthEnd = {
   /** One turn: every company, every month that is due, oldest first. What a test calls instead of waiting for the timer. */
   tick(): Promise<TickResult>;
   /** Whether the timer runs. */
   readonly running: boolean;
+  /** The days of grace this run waits after the last day of a month. */
+  readonly graceDays: number;
   start(options?: { firstAfterMs?: number; everyMs?: number }): void;
   stop(): Promise<void>;
 };
 
 export function createMonthEnd(options: MonthEndOptions): MonthEnd {
   const { pool, now, timeZone, fetchImpl, log, askBank } = options;
+  const graceDays = options.graceDays ?? 0;
   let turn: Promise<TickResult> | null = null;
   let timers: Array<NodeJS.Timeout> = [];
   let stopped = false;
-  /** What was last said about a company in the log, so a month that waits is one line and not one every ten minutes. */
+  /**
+   * What was last said about a company in the log, so a month that waits is one line and not one every ten minutes.
+   * A month that waits for a rate is said again every business day it still waits: nobody is told of it otherwise,
+   * and a line a day is what a person who reads the log of the server will not miss.
+   */
   const said = new Map<string, string>();
 
   const run = async (): Promise<TickResult> => {
@@ -590,13 +651,16 @@ export function createMonthEnd(options: MonthEndOptions): MonthEnd {
       const outcomes: RunOutcome[] = [];
       try {
         for (let months = 0; months < MONTHS_PER_TURN && !stopped; months++) {
-          const outcome = await closeMonth(pool, companyId, { now: now(), timeZone, actor: null, fetchImpl, askBank, bank });
+          const outcome = await closeMonth(pool, companyId, { now: now(), timeZone, actor: null, fetchImpl, askBank, graceDays, bank });
           outcomes.push(outcome);
           if (outcome.status !== "closed") break;
           log.info({ companyId, day: outcome.day, documentId: outcome.documentId }, "Month end: the month is closed");
         }
         const lastOutcome = outcomes.at(-1);
-        const waiting = lastOutcome && (lastOutcome.status === "no_rate" || lastOutcome.status === "waits_for_admin") ? `${lastOutcome.status}:${lastOutcome.day}:${lastOutcome.status === "no_rate" ? lastOutcome.currencies.join(",") : ""}` : "";
+        const waiting =
+          lastOutcome && (lastOutcome.status === "no_rate" || lastOutcome.status === "waits_for_admin")
+            ? `${lastOutcome.status}:${lastOutcome.day}:${lastOutcome.status === "no_rate" ? `${lastOutcome.currencies.join(",")}:${businessDay(now(), timeZone)}` : ""}`
+            : "";
         if (waiting !== "" && said.get(companyId) !== waiting) {
           if (lastOutcome!.status === "no_rate") log.warn({ companyId, day: lastOutcome!.day, currencies: lastOutcome!.currencies }, "Month end: no reference rate of the day, the month stays open until there is one");
           else log.warn({ companyId, day: lastOutcome!.day }, "Month end: the month ended before the books were started or before this server closed months, it waits for the admin to close it");
@@ -626,6 +690,7 @@ export function createMonthEnd(options: MonthEndOptions): MonthEnd {
     get running() {
       return timers.length > 0;
     },
+    graceDays,
     start(waits = {}) {
       if (timers.length > 0 || stopped) return;
       const quietly = () => {
@@ -658,7 +723,8 @@ export type MonthEndRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: 
  *   GET  /api/month-end          the admin: where the periods stand, what the next run will do, what the last one did
  *   POST /api/month-end/run      the admin: closes the month ending on `day`, which must be the one that is next
  *   POST /api/month-end/repeat   the admin: revalues the last closed day again (after the rate of it was corrected)
- *   GET  /api/period             the admin and the owner: today, and the day the periods are closed through
+ *   GET  /api/period             the admin and the owner: today, the day the periods are closed through, and the day
+ *                                the server closes the next month by itself
  *
  * Every query is bound to the company of the session.
  */
@@ -668,7 +734,7 @@ export async function registerMonthEnd(app: FastifyInstance, options: MonthEndRo
   const requireReader = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.auth || (request.auth.role !== "admin" && request.auth.role !== "owner")) return reply.code(403).send({ error: "forbidden" });
   };
-  const status = (companyId: string) => monthEndStatus(pool, companyId, now(), timeZone, monthEnd.running);
+  const status = (companyId: string) => monthEndStatus(pool, companyId, now(), timeZone, monthEnd.running, monthEnd.graceDays);
   /** A refusal becomes the answer `{"error": code}`; anything else is the server's own fault. */
   const answered = async <Result>(reply: FastifyReply, work: () => Promise<Result>): Promise<Result | undefined> => {
     try {
@@ -683,10 +749,7 @@ export async function registerMonthEnd(app: FastifyInstance, options: MonthEndRo
 
   app.get("/api/month-end", adminOnly, async (request) => status(request.auth!.company.id));
 
-  app.get("/api/period", { onRequest: [app.authenticate, requireReader] }, async (request) => {
-    const settings = await pool.query<{ closed_through: string | null }>("SELECT to_char(closed_through, 'YYYY-MM-DD') AS closed_through FROM company_settings WHERE company_id = $1", [request.auth!.company.id]);
-    return { today: businessDay(now(), timeZone), closedThrough: settings.rows[0]?.closed_through ?? null };
-  });
+  app.get("/api/period", { onRequest: [app.authenticate, requireReader] }, async (request) => periodStatus(pool, request.auth!.company.id, now(), timeZone, monthEnd.running, monthEnd.graceDays));
 
   app.post<{ Body: { day: string } }>("/api/month-end/run", { ...adminOnly, schema: { body: RUN_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;

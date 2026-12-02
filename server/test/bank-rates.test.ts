@@ -430,4 +430,15 @@ describe("the settings of the rates", () => {
     expect(loadConfig({ ...base, MONTH_CLOSE_AUTO: "0" }).monthCloseAuto).toBe(false);
     expect(() => loadConfig({ ...base, MONTH_CLOSE_AUTO: "off" })).toThrow(/MONTH_CLOSE_AUTO must be 1 .* or 0/);
   });
+
+  it("a month is closed by itself five days after its last day unless MONTH_CLOSE_GRACE_DAYS says how many, from none to 27; anything else stops the server at its start", () => {
+    expect(loadConfig(base).monthCloseGraceDays).toBe(5);
+    expect(loadConfig({ ...base, MONTH_CLOSE_GRACE_DAYS: "" }).monthCloseGraceDays).toBe(5);
+    expect(loadConfig({ ...base, MONTH_CLOSE_GRACE_DAYS: " 0 " }).monthCloseGraceDays).toBe(0);
+    expect(loadConfig({ ...base, MONTH_CLOSE_GRACE_DAYS: "9" }).monthCloseGraceDays).toBe(9);
+    expect(loadConfig({ ...base, MONTH_CLOSE_GRACE_DAYS: "27" }).monthCloseGraceDays).toBe(27);
+    for (const wrong of ["28", "-1", "5.5", "05", "five", "1e1", "100"]) {
+      expect(() => loadConfig({ ...base, MONTH_CLOSE_GRACE_DAYS: wrong }), wrong).toThrow(/MONTH_CLOSE_GRACE_DAYS must be a whole number of days from 0 .* to 27, got "/);
+    }
+  });
 });

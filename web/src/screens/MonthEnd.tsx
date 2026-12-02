@@ -9,7 +9,7 @@ import { formatAmount, newId } from "@/cash";
 import type { TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
-import { KIND_TEXT, canClose, changesAnything, groupLines, nextStateOf, nextTextOf, partyOf, signOf, signedUsd, type NextState } from "@/month-end";
+import { KIND_TEXT, canClose, changesAnything, groupLines, nextStateOf, nextTextOf, partyOf, periodNextTextOf, signOf, signedUsd, type NextState } from "@/month-end";
 import { dayText, formatRate, momentText } from "@/rates";
 import { useSession } from "@/session";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
@@ -23,6 +23,7 @@ const BADGE: Record<NextState, { variant: "default" | "secondary" | "destructive
   none: { variant: "outline", text: "closing.badge.none" },
   running: { variant: "outline", text: "closing.badge.running" },
   lastDay: { variant: "secondary", text: "closing.badge.lastDay" },
+  grace: { variant: "secondary", text: "closing.badge.soon" },
   soon: { variant: "secondary", text: "closing.badge.soon" },
   noRate: { variant: "destructive", text: "closing.badge.noRate" },
   admin: { variant: "destructive", text: "closing.badge.admin" },
@@ -314,11 +315,17 @@ export function PeriodLine() {
   const t = useT();
   const [period] = useLoaded(fetchPeriod);
   if (period === null || typeof period === "string") return null;
+  const nextText = periodNextTextOf(period);
   return (
     <>
       <h3 className={sectionTitle}>{t("closing.period")}</h3>
       <div className={card} data-period={period.closedThrough ?? ""}>
         <p className="font-semibold tabular-nums">{period.closedThrough === null ? t("closing.period.none") : t("closing.period.through", { day: dayText(period.closedThrough) })}</p>
+        {nextText !== null && period.next !== null && (
+          <p className="[overflow-wrap:anywhere]" data-next={period.next.day} data-auto-close={period.next.autoCloseOn ?? ""}>
+            {t(nextText, { day: dayText(period.next.day), from: period.next.autoCloseOn === null ? "" : dayText(period.next.autoCloseOn) })}
+          </p>
+        )}
         <p className={small}>{t("closing.period.hint")}</p>
       </div>
     </>
