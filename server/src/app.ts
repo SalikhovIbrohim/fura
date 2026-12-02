@@ -10,6 +10,8 @@ import { registerCurrencies } from "./currencies.js";
 import { DEFAULT_TIME_ZONE, isTimeZone } from "./days.js";
 import { createDatabase } from "./db.js";
 import { registerDriver } from "./driver.js";
+import { registerExchanges } from "./exchanges.js";
+import { registerExpenses } from "./expenses.js";
 import { registerFleet } from "./fleet.js";
 import { registerInvites } from "./invites.js";
 import { registerMembers } from "./members.js";
@@ -223,6 +225,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerTrips(app, { pool: database.pool, now, timeZone });
   await registerPayments(app, { pool: database.pool, now, timeZone });
   await registerAdvances(app, { pool: database.pool, now, timeZone });
+  await registerExpenses(app, { pool: database.pool, now, timeZone });
+  await registerExchanges(app, { pool: database.pool, now, timeZone });
   await registerDriver(app, { pool: database.pool, now, timeZone });
 
   // What the sign-in screen needs before anyone is signed in. Public.

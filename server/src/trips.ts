@@ -3,6 +3,8 @@ import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { ALLOCATION_CONSTRAINTS, allocate, lockClients, paidOf, releaseLoad } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
+import { toExchange, tripExchanges } from "./exchange-view.js";
+import { toExpense, tripExpenses, type Expense } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { documentVersions, lockPeriod, postDocument, replaceDocument, reverseDocument, tripTotals, type Acting, type LineInput, type TripTotals } from "./journal.js";
 import { ID, ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
@@ -140,18 +142,8 @@ export function paymentStatusOf(amountMinor: bigint, paidMinor: bigint): Payment
   return paidMinor < amountMinor ? "partial" : "paid";
 }
 
-/** An expense of a trip that stands: the form (`id`) and its current document, from the cash desk or from a wallet. */
-export type TripExpense = {
-  id: string;
-  documentId: string;
-  docDate: string;
-  category: Named & { parent: Named | null };
-  paidFrom: "cash" | "wallet";
-  loadId: string | null;
-  currency: string;
-  amountMinor: string;
-  usdMinor: string;
-};
+/** An expense of a trip that stands: the form (`id`) and its current document, from the cash desk or from a driver's wallet (expense-view.ts). */
+export type TripExpense = Expense;
 
 type Queryable = pg.Pool | pg.PoolClient;
 
@@ -281,53 +273,6 @@ async function loadOf(db: Queryable, companyId: string, id: string): Promise<Loa
   if (!found.rows[0]) throw conflict("id_conflict");
   return toLoad(found.rows[0]);
 }
-
-type ExpenseRow = {
-  id: string;
-  document_id: string;
-  doc_date: string;
-  category_id: string;
-  name_ru: string;
-  name_uz: string;
-  parent_id: string | null;
-  parent_name_ru: string | null;
-  parent_name_uz: string | null;
-  paid_from: "cash" | "wallet";
-  load_id: string | null;
-  currency_code: string;
-  amount_minor: string;
-  usd_minor: string;
-};
-
-/** The expenses of a trip that stand: the forms whose current document is not hidden, in the order they happened. */
-const EXPENSES_SQL = `
-  SELECT e.id, e.document_id, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date,
-         e.category_id, c.name_ru, c.name_uz, c.parent_id, p.name_ru AS parent_name_ru, p.name_uz AS parent_name_uz,
-         e.paid_from, e.load_id, e.currency_code, e.amount_minor::text AS amount_minor,
-         (SELECT COALESCE(sum(x.usd_minor), 0)::text FROM entry_lines x WHERE x.document_id = e.document_id AND x.account = 'expense') AS usd_minor
-    FROM expenses e
-    JOIN documents d ON d.company_id = e.company_id AND d.id = e.document_id
-    JOIN expense_categories c ON c.company_id = e.company_id AND c.id = e.category_id
-    LEFT JOIN expense_categories p ON p.company_id = c.company_id AND p.id = c.parent_id
-   WHERE e.company_id = $1 AND e.trip_id = $2 AND d.hidden_at IS NULL
-   ORDER BY d.doc_date, d.seq`;
-
-const toExpense = (row: ExpenseRow): TripExpense => ({
-  id: row.id,
-  documentId: row.document_id,
-  docDate: row.doc_date,
-  category: {
-    id: idOf(row.category_id),
-    nameRu: row.name_ru,
-    nameUz: row.name_uz,
-    parent: row.parent_id === null ? null : { id: idOf(row.parent_id), nameRu: row.parent_name_ru!, nameUz: row.parent_name_uz! },
-  },
-  paidFrom: row.paid_from,
-  loadId: row.load_id,
-  currency: row.currency_code,
-  amountMinor: row.amount_minor,
-  usdMinor: row.usd_minor,
-});
 
 // ---------------------------------------------------------------------------------------------------------------
 // What the other forms use
@@ -501,12 +446,16 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
     const trip = await tripOf(pool, companyId, request.params.id);
     if (!trip) return reply.code(404).send({ error: "not_found" });
     const loads = await pool.query<LoadRow>(`${LOADS_SQL} AND l.trip_id = $2 AND d.hidden_at IS NULL ORDER BY l.load_date, l.created_at, l.id`, [companyId, request.params.id]);
-    const expenses = await pool.query<ExpenseRow>(EXPENSES_SQL, [companyId, request.params.id]);
+    const expenses = await tripExpenses(pool, companyId, request.params.id);
+    const exchanges = await tripExchanges(pool, companyId, request.params.id);
     const settings = await pool.query<{ closed_through: string | null }>("SELECT to_char(closed_through, 'YYYY-MM-DD') AS closed_through FROM company_settings WHERE company_id = $1", [companyId]);
     return {
       trip,
       loads: loads.rows.map(toLoad),
-      expenses: expenses.rows.map(toExpense),
+      // From the cash desk and from the driver's wallet: who paid, the fuel fields and the proof are on each.
+      expenses: expenses.map(toExpense),
+      // What the driver exchanged on this trip, with the rate he got beside the reference one.
+      exchanges: exchanges.map(toExchange),
       totals: trip.totals,
       // What the forms of the page need: the last day a document may carry, and the day through which the periods are closed.
       today: businessDay(now(), timeZone),

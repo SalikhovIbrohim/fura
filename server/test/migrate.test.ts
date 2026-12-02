@@ -4,10 +4,10 @@ import pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCompany } from "../src/accounts.js";
 import { DatabaseSetupError, MigrationFailedError, migrate } from "../src/migrate.js";
-import { get, postJson, signInAs } from "./helpers/http.js";
+import { get, patchJson, postJson, putJson, signInAs } from "./helpers/http.js";
 import { createBlankDatabase, startTestApp } from "./helpers/test-app.js";
 
-const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql"];
+const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql"];
 
 /**
  * Brings an empty database to where a server stood after the migrations named: each file run as the server runs it
@@ -38,7 +38,7 @@ describe("migrations", () => {
     database = undefined;
   });
 
-  it("apply cleanly to an empty database and create exactly the tables of the foundation, the invites, the reference lists, the rates, the journal, the trips, the payments and the advances", async () => {
+  it("apply cleanly to an empty database and create exactly the tables of the foundation, the invites, the reference lists, the rates, the journal, the trips, the payments, the advances, the fuel details and the exchanges", async () => {
     const db = await open();
 
     const applied = await migrate(db);
@@ -59,8 +59,10 @@ describe("migrations", () => {
       "documents",
       "drivers",
       "entry_lines",
+      "exchanges",
       "expense_categories",
       "expenses",
+      "fuel_details",
       "income_types",
       "invites",
       // A view: the loads whose accrual stands.
@@ -566,7 +568,7 @@ describe("migrations", () => {
     expect(before.entry_lines).toHaveLength(16);
     expect((await db.query("SELECT id FROM live_loads ORDER BY id")).rows.map((row) => row.id)).toEqual([ids.dollars, ids.soums, ids.opening]);
 
-    expect(await migrate(db)).toEqual(["0008_payments.sql", "0009_advances.sql"]);
+    expect(await migrate(db)).toEqual(ALL.slice(7));
 
     // Nothing that was there has changed: the trips, the loads, the journal, the forms, the queue, the history.
     expect(await snapshot()).toEqual(before);
@@ -766,7 +768,7 @@ describe("migrations", () => {
     const cashBefore = (await db.query("SELECT sum(amount_minor)::int AS cash FROM entry_lines WHERE account = 'cash'")).rows[0].cash;
     expect(cashBefore).toBe(600000);
 
-    expect(await migrate(db)).toEqual(["0009_advances.sql"]);
+    expect(await migrate(db)).toEqual(ALL.slice(8));
 
     // Nothing that was there has changed: the trips, the loads, the payments, the journal, the queue, the history.
     expect(await snapshot()).toEqual(before);
@@ -842,6 +844,220 @@ describe("migrations", () => {
     expect(settled.advances).toHaveLength(2);
     // Two issues, a confirmation and a return beside the six documents of before.
     expect(settled.tables.documents).toHaveLength(6 + 4);
+    expect(await migrate(db)).toEqual([]);
+    expect(await full()).toEqual(settled);
+    expect((await db.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((row) => row.name)).toEqual(ALL);
+  });
+
+  it("add the fuel details and the exchanges to a database that already holds trips, advances, wallets and expenses, and keep every row; the driver that was there spends and exchanges", async () => {
+    const db = await open();
+    // The production server as it stands before this migration: the first nine, a company that has run trips, paid
+    // from its cash desk and handed its driver money for a while. A closed month, a trip on the road, a load, an
+    // expense of the cash desk that stands and one that was cancelled, an advance the driver confirmed in soums, one
+    // that still waits, and money he handed back.
+    await applyOnly(db, ALL.slice(0, 9));
+    const one = async (sql: string, params: unknown[] = []): Promise<string> => (await db.query<{ id: string }>(sql, params)).rows[0]!.id;
+    const companyId = await one("INSERT INTO companies (name) VALUES ('Deployed') RETURNING id");
+    await db.query("INSERT INTO company_settings (company_id, app_name, closed_through) VALUES ($1, 'Logistics', '2026-10-31')", [companyId]);
+    await db.query("INSERT INTO company_currencies (company_id, currency_code) SELECT $1, code FROM currencies", [companyId]);
+    await db.query("SELECT seed_company_defaults($1)", [companyId]);
+    const adminId = await one("INSERT INTO users (telegram_id) VALUES (2001) RETURNING id");
+    const ownerId = await one("INSERT INTO users (telegram_id) VALUES (2002) RETURNING id");
+    const driverUserId = await one("INSERT INTO users (telegram_id) VALUES (2003) RETURNING id");
+    await db.query("INSERT INTO memberships (company_id, user_id, name, role) VALUES ($1, $2, 'Admin', 'admin'), ($1, $3, 'Owner', 'owner'), ($1, $4, 'Sardor', 'driver')", [companyId, adminId, ownerId, driverUserId]);
+    const truckId = await one("INSERT INTO trucks (company_id, plate, trailer_type) VALUES ($1, '01 A 123 BC', 'tent') RETURNING id", [companyId]);
+    const driverId = await one("INSERT INTO drivers (company_id, name, default_salary_minor, user_id) VALUES ($1, 'Sardor', 30000, $2) RETURNING id", [companyId, driverUserId]);
+    const clientId = await one("INSERT INTO clients (company_id, name) VALUES ($1, 'Client') RETURNING id", [companyId]);
+    const cities = [await one("INSERT INTO cities (company_id, name_ru, name_uz) VALUES ($1, 'Ташкент', 'Toshkent') RETURNING id", [companyId]), await one("INSERT INTO cities (company_id, name_ru, name_uz) VALUES ($1, 'Москва', 'Moskva') RETURNING id", [companyId])];
+    await db.query(
+      `INSERT INTO rates (company_id, currency_code, day, units_per_usd, source)
+       VALUES ($1, 'UZS', '2026-11-01', 12500, 'manual'), ($1, 'UZS', '2026-11-26', 12800, 'manual'), ($1, 'RUB', '2026-11-01', 95, 'manual')`,
+      [companyId],
+    );
+    const category = (name: string) => one("SELECT id FROM expense_categories WHERE company_id = $1 AND name_ru = $2", [companyId, name]);
+    const [tolls, diesel, food] = [await category("Платные дороги"), await category("Дизель"), await category("Питание")];
+    const tripId = await one("INSERT INTO trips (company_id, number, truck_id, driver_id, salary_minor, created_by) VALUES ($1, 21, $2, $3, 30000, $4) RETURNING id", [companyId, truckId, driverId, ownerId]);
+    await db.query("UPDATE trips SET status = 'in_transit', started_on = '2026-11-10' WHERE id = $1", [tripId]);
+
+    const ids = {
+      load: "30000000-0000-4000-8000-000000000011",
+      advance: "50000000-0000-4000-8000-000000000011",
+      waiting: "50000000-0000-4000-8000-000000000012",
+      contribution: "10000000-0000-4000-8000-000000000011",
+      accrual: "10000000-0000-4000-8000-000000000012",
+      toll: "10000000-0000-4000-8000-000000000013",
+      repair: "10000000-0000-4000-8000-000000000014",
+      repairReversal: "10000000-0000-4000-8000-000000000015",
+      issue: "10000000-0000-4000-8000-000000000016",
+      confirm: "10000000-0000-4000-8000-000000000017",
+      waitingIssue: "10000000-0000-4000-8000-000000000018",
+      returned: "10000000-0000-4000-8000-000000000019",
+    };
+    const expenseIds = { toll: "20000000-0000-4000-8000-000000000011", repair: "20000000-0000-4000-8000-000000000012" };
+    const DOCUMENT = "INSERT INTO documents (id, company_id, kind, doc_date, trip_id, truck_id, reverses_document_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+    const LINE = "INSERT INTO entry_lines (company_id, document_id, account, currency_code, amount_minor, units_per_usd, usd_minor, driver_id, client_id, trip_id, truck_id, load_id, category_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)";
+    const line = (documentId: string, account: string, currency: string, amount: number, rate: number, usd: number, dimensions: { driver?: string; client?: string; trip?: string; truck?: string; load?: string; category?: string } = {}) =>
+      db.query(LINE, [companyId, documentId, account, currency, amount, rate, usd, dimensions.driver ?? null, dimensions.client ?? null, dimensions.trip ?? null, dimensions.truck ?? null, dimensions.load ?? null, dimensions.category ?? null]);
+    const EXPENSE = "INSERT INTO expenses (id, company_id, document_id, doc_kind, category_id, paid_from, scope, trip_id, truck_id, amount_minor, currency_code, created_by) VALUES ($1, $2, $3, 'cash_expense', $4, 'cash', 'trip', $5, $6, $7, 'USD', $8)";
+    await db.query("BEGIN");
+    await db.query("SELECT set_config('safar.user_id', $1, true)", [ownerId]);
+    // The owner put 10 000.00 dollars and 30 000 000.00 soums into the cash desk.
+    await db.query(DOCUMENT, [ids.contribution, companyId, "owner_contribution", "2026-11-05", null, null, null, ownerId]);
+    await line(ids.contribution, "cash", "USD", 1000000, 1, 1000000);
+    await line(ids.contribution, "owner_equity", "USD", -1000000, 1, -1000000);
+    await line(ids.contribution, "cash", "UZS", 3000000000, 12500, 240000);
+    await line(ids.contribution, "owner_equity", "UZS", -3000000000, 12500, -240000);
+    // A load of the trip: 2 500.00 dollars.
+    await db.query(
+      "INSERT INTO loads (id, company_id, kind, trip_id, client_id, from_city_id, to_city_id, load_date, amount_minor, currency_code, accrual_document_id, accrual_kind, created_by) VALUES ($1, $2, 'trip', $3, $4, $5, $6, '2026-11-12', 250000, 'USD', $7, 'load_accrual', $8)",
+      [ids.load, companyId, tripId, clientId, cities[0], cities[1], ids.accrual, ownerId],
+    );
+    await db.query(DOCUMENT, [ids.accrual, companyId, "load_accrual", "2026-11-12", tripId, truckId, null, ownerId]);
+    await line(ids.accrual, "client_receivable", "USD", 250000, 1, 250000, { client: clientId, load: ids.load });
+    await line(ids.accrual, "income", "USD", -250000, 1, -250000, { trip: tripId, truck: truckId, load: ids.load });
+    // A toll for the trip from the cash desk, 40.00 dollars: it stands. A repair of 200.00: recorded and cancelled.
+    await db.query(DOCUMENT, [ids.toll, companyId, "cash_expense", "2026-11-13", tripId, truckId, null, ownerId]);
+    await line(ids.toll, "expense", "USD", 4000, 1, 4000, { trip: tripId, truck: truckId, category: tolls });
+    await line(ids.toll, "cash", "USD", -4000, 1, -4000);
+    await db.query(EXPENSE, [expenseIds.toll, companyId, ids.toll, tolls, tripId, truckId, 4000, ownerId]);
+    await db.query(DOCUMENT, [ids.repair, companyId, "cash_expense", "2026-11-14", tripId, truckId, null, ownerId]);
+    await line(ids.repair, "expense", "USD", 20000, 1, 20000, { trip: tripId, truck: truckId, category: await category("Шины") });
+    await line(ids.repair, "cash", "USD", -20000, 1, -20000);
+    await db.query(EXPENSE, [expenseIds.repair, companyId, ids.repair, await category("Шины"), tripId, truckId, 20000, ownerId]);
+    await db.query(DOCUMENT, [ids.repairReversal, companyId, "reversal", "2026-11-14", tripId, truckId, ids.repair, ownerId]);
+    await line(ids.repairReversal, "expense", "USD", -20000, 1, -20000, { trip: tripId, truck: truckId, category: await category("Шины") });
+    await line(ids.repairReversal, "cash", "USD", 20000, 1, 20000);
+    // 2 500.00 dollars handed to the driver for the trip and confirmed by him; 10 000 000.00 soums that still wait.
+    await db.query(DOCUMENT, [ids.issue, companyId, "advance_issue", "2026-11-15", tripId, truckId, null, ownerId]);
+    await line(ids.issue, "advance_pending", "USD", 250000, 1, 250000, { driver: driverId });
+    await line(ids.issue, "cash", "USD", -250000, 1, -250000);
+    await db.query("INSERT INTO advances (id, company_id, driver_id, trip_id, amount_minor, currency_code, issue_document_id, created_by) VALUES ($1, $2, $3, $4, 250000, 'USD', $5, $6)", [ids.advance, companyId, driverId, tripId, ids.issue, ownerId]);
+    await db.query(DOCUMENT, [ids.confirm, companyId, "advance_confirm", "2026-11-15", tripId, truckId, null, driverUserId]);
+    await line(ids.confirm, "driver_wallet", "USD", 250000, 1, 250000, { driver: driverId });
+    await line(ids.confirm, "advance_pending", "USD", -250000, 1, -250000, { driver: driverId });
+    await db.query("UPDATE advances SET confirm_document_id = $2, confirmed_at = '2026-11-15T09:00:00Z', confirmed_by = $3 WHERE id = $1", [ids.advance, ids.confirm, driverUserId]);
+    await db.query(DOCUMENT, [ids.waitingIssue, companyId, "advance_issue", "2026-11-20", tripId, truckId, null, ownerId]);
+    await line(ids.waitingIssue, "advance_pending", "UZS", 1000000000, 12500, 80000, { driver: driverId });
+    await line(ids.waitingIssue, "cash", "UZS", -1000000000, 12500, -80000);
+    await db.query("INSERT INTO advances (id, company_id, driver_id, trip_id, amount_minor, currency_code, issue_document_id, created_by) VALUES ($1, $2, $3, $4, 1000000000, 'UZS', $5, $6)", [ids.waiting, companyId, driverId, tripId, ids.waitingIssue, ownerId]);
+    // He handed 100.00 dollars back.
+    await db.query(DOCUMENT, [ids.returned, companyId, "wallet_return", "2026-11-18", null, null, null, ownerId]);
+    await line(ids.returned, "cash", "USD", 10000, 1, 10000);
+    await line(ids.returned, "driver_wallet", "USD", -10000, 1, -10000, { driver: driverId });
+    await db.query("INSERT INTO outbox_messages (company_id, channel, event, document_id, created_by) SELECT $1, channel, 'created', $2, $3 FROM unnest(ARRAY['telegram', 'sheets']) AS channel", [companyId, ids.toll, ownerId]);
+    await db.query("COMMIT");
+
+    const TABLES = ["companies", "company_settings", "company_currencies", "users", "memberships", "trucks", "drivers", "clients", "cities", "expense_categories", "income_types", "rates", "audit_log", "documents", "entry_lines", "expenses", "outbox_messages", "trips", "loads", "payments", "payment_allocations", "advances"];
+    const snapshot = async (tables: string[] = TABLES) => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, (await db.query(`SELECT * FROM ${table} ORDER BY 1, 2`)).rows] as const)));
+    const before = await snapshot();
+    expect(before.documents).toHaveLength(9);
+    expect(before.entry_lines).toHaveLength(20);
+    expect(before.expenses).toHaveLength(2);
+    expect(before.advances).toHaveLength(2);
+    const triggersBefore = (await db.query<{ tgname: string }>("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname")).rows.map((row) => row.tgname);
+
+    expect(await migrate(db)).toEqual(["0010_driver_expenses.sql"]);
+
+    // Nothing that was there has changed: the trips, the expenses, the advances, the journal, the queue, the history.
+    expect(await snapshot()).toEqual(before);
+    // What came: two tables with nothing in them, their guards, and one guard on the expenses that were there.
+    expect((await db.query("SELECT (SELECT count(*) FROM fuel_details)::int AS fuel, (SELECT count(*) FROM exchanges)::int AS exchanges")).rows).toEqual([{ fuel: 0, exchanges: 0 }]);
+    const triggers = (await db.query<{ tgname: string }>("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname")).rows.map((row) => row.tgname);
+    expect(triggers.filter((name) => !triggersBefore.includes(name))).toEqual(["exchanges_audit", "exchanges_guard", "exchanges_no_truncate", "expenses_payer_guard", "fuel_details_audit", "fuel_details_guard", "fuel_details_no_truncate"]);
+    expect(triggersBefore.filter((name) => !triggers.includes(name))).toEqual([]);
+    // The guard that came holds for the expenses that were there: an expense of the cash desk does not become a driver's.
+    await expect(db.query("UPDATE expenses SET paid_from = 'wallet', doc_kind = 'driver_expense', driver_id = $2 WHERE id = $1", [expenseIds.toll, driverId])).rejects.toMatchObject({ code: "23514", constraint: "expenses_paid_from_fixed" });
+    expect(await snapshot(["expenses"])).toEqual({ expenses: before.expenses });
+
+    // The server of this ticket on top of it: the driver that was there, signed in with the account his card was linked
+    // to all along, spends from the wallet he had and exchanges in it; the owner corrects an expense of before.
+    const app = await startTestApp({ databaseUrl: database!.url });
+    const made = { fuel: randomUUID(), fuelDocument: randomUUID(), fee: randomUUID(), feeDocument: randomUUID(), exchange: randomUUID(), exchangeDocument: randomUUID(), tollAgain: randomUUID(), feeAgain: randomUUID() };
+    try {
+      app.setNow(new Date("2026-11-26T07:00:00Z"));
+      const [admin, owner, driver] = [await signInAs(app, 2001), await signInAs(app, 2002), await signInAs(app, 2003)];
+      const sent = async (response: Response, status: number) => {
+        expect(response.status, JSON.stringify(await response.clone().json())).toBe(status);
+        return response.json();
+      };
+      type MyWallet = { wallet: { balances: Array<{ currency: string; amountMinor: string; usdMinor: string }>; pending: Array<{ currency: string; amountMinor: string }>; netUsdMinor: string }; movements: Array<{ kind: string; currency: string; amountMinor: string }> };
+      const myWallet = async (): Promise<MyWallet> => (await get(app, "/api/me/wallet", driver)).json() as Promise<MyWallet>;
+
+      // What he held before the migration is what he holds after it: 2 500.00 − 100.00 dollars, and the soums wait.
+      expect(await myWallet()).toMatchObject({ wallet: { balances: [{ currency: "USD", amountMinor: "240000", usdMinor: "240000" }], pending: [{ currency: "UZS", amountMinor: "1000000000" }], netUsdMinor: "240000" } });
+      const options = await sent(await get(app, "/api/me/expense-options", driver), 200);
+      expect(options).toMatchObject({ today: "2026-11-26", earliestDate: "2026-11-10", trip: { id: Number(tripId), number: 21, truckPlate: "01 A 123 BC", odometerStartKm: null } });
+      expect(options.trip.loads).toHaveLength(1);
+      await sent(await patchJson(app, "/api/me/trip", { odometerStartKm: 412000 }, driver), 200);
+
+      // 600.00 dollars for 55 800.00 roubles at 95 (587.37: 12.63 lost by the trip); fuel for 38 000.00 roubles (400.00)
+      // with its litres; food for 150 000.00 soums he does not hold yet (11.72 at 12 800).
+      await sent(await postJson(app, "/api/me/exchanges", { id: made.exchange, documentId: made.exchangeDocument, docDate: "2026-11-26", fromCurrency: "USD", fromAmountMinor: "60000", toCurrency: "RUB", toAmountMinor: "5580000" }, driver), 201);
+      const fuel = await sent(await postJson(app, "/api/me/expenses", { id: made.fuel, documentId: made.fuelDocument, categoryId: Number(diesel), docDate: "2026-11-26", currency: "RUB", amountMinor: "3800000", litersMilli: "500000", odometerKm: 412600 }, driver), 201);
+      expect(fuel.expense).toMatchObject({ scope: "trip", trip: { id: Number(tripId), number: 21 }, usdMinor: "40000", proofStatus: "waiting", fuel: { litersMilli: "500000", odometerKm: 412600 } });
+      await sent(await postJson(app, "/api/me/expenses", { id: made.fee, documentId: made.feeDocument, categoryId: Number(food), docDate: "2026-11-26", currency: "UZS", amountMinor: "15000000" }, driver), 201);
+      // A day of the month that was closed before the migration is refused, as every document is; so is a day before the trip.
+      await sent(await postJson(app, "/api/me/expenses", { id: randomUUID(), documentId: randomUUID(), categoryId: Number(food), docDate: "2026-10-30", currency: "USD", amountMinor: "100" }, driver), 409);
+      expect(await myWallet()).toMatchObject({
+        wallet: {
+          balances: [
+            { currency: "USD", amountMinor: "180000", usdMinor: "180000" },
+            { currency: "RUB", amountMinor: "1780000", usdMinor: "18737" },
+            { currency: "UZS", amountMinor: "-15000000", usdMinor: "-1172" },
+          ],
+          netUsdMinor: "197565",
+        },
+      });
+
+      // The owner corrects the toll that was recorded before the migration, as he always could; and the driver's food.
+      const toll = await sent(await putJson(app, `/api/cash/expenses/${expenseIds.toll}`, { id: made.tollAgain, docDate: "2026-11-13", categoryId: Number(tolls), scope: "trip", tripId: Number(tripId), currency: "USD", amountMinor: "4500" }, owner), 200);
+      expect(toll.operation).toMatchObject({ kind: "cash_expense", amountMinor: "-4500", expenseId: expenseIds.toll, driver: null });
+      const fee = await sent(await putJson(app, `/api/cash/expenses/${made.fee}`, { id: made.feeAgain, docDate: "2026-11-26", categoryId: Number(food), scope: "trip", tripId: Number(tripId), currency: "UZS", amountMinor: "16000000" }, owner), 200);
+      expect(fee.operation).toMatchObject({ kind: "driver_expense", amountMinor: "-16000000", usdMinor: "-1250", expenseId: made.fee, driver: { id: Number(driverId), name: "Sardor" } });
+
+      // The trip, by hand: 2 500.00 of income; 45.00 + 400.00 + 12.50 spent; 12.63 lost on the exchange.
+      const trip = await sent(await get(app, `/api/trips/${tripId}`, owner), 200);
+      expect(trip.totals).toEqual({ incomeUsdMinor: "250000", expensesUsdMinor: "45750", salaryUsdMinor: "0", fxUsdMinor: "1263", profitUsdMinor: "202987" });
+      expect(trip.trip.odometerStartKm).toBe(412000);
+      expect(trip.expenses.map((expense: { paidFrom: string; driver: { name: string } | null; usdMinor: string }) => [expense.paidFrom, expense.driver?.name ?? null, expense.usdMinor])).toEqual([
+        ["cash", null, "4500"],
+        ["wallet", "Sardor", "40000"],
+        ["wallet", "Sardor", "1250"],
+      ]);
+      expect(trip.exchanges).toMatchObject([{ id: made.exchange, fxUsdMinor: "1263", rate: { base: "USD", quote: "RUB", actual: "93.0000", reference: "95.0000" } }]);
+      const byDriver = await sent(await get(app, `/api/expenses?driverId=${driverId}`, owner), 200);
+      expect(byDriver.totals).toEqual({ count: 2, usdMinor: "41250" });
+      expect((await sent(await get(app, "/api/expenses?other=1", admin), 200)).expenses).toEqual([]);
+      // The cash desk of before, less the 5.00 the toll grew by: the wallet's expenses are none of its business.
+      const cash = (await (await get(app, "/api/cash", owner)).json()) as { balances: Array<{ currency: string; amountMinor: string; hasMovements: boolean }> };
+      expect(cash.balances.filter((balance) => balance.hasMovements).map((balance) => [balance.currency, balance.amountMinor])).toEqual([
+        ["USD", "755500"],
+        ["UZS", "2000000000"],
+      ]);
+    } finally {
+      // The app was given a database of this test: it closes its own connections and leaves the database to the test.
+      await app.close();
+    }
+    expect((await db.query("SELECT sum(usd_minor)::int AS total FROM entry_lines")).rows).toEqual([{ total: 0 }]);
+    // What was there before the migration is still there as it was: the toll apart, which this test corrected, and the
+    // trip, whose odometer the driver entered.
+    const after = await snapshot(TABLES.filter((table) => !["documents", "entry_lines", "outbox_messages", "audit_log", "trips", "expenses"].includes(table)));
+    expect(after).toEqual(Object.fromEntries(Object.entries(before).filter(([table]) => table in after)));
+    // So are the documents of before, line for line (the toll is hidden now, and says by what it was replaced).
+    const old = Object.values(ids).filter((id) => id.startsWith("1") && id !== ids.toll);
+    const unhidden = (rows: Array<Record<string, unknown>>) => rows.filter((row) => old.includes(row.id as string));
+    expect((await db.query("SELECT * FROM documents WHERE id = ANY($1::uuid[]) ORDER BY 1, 2", [old])).rows).toEqual(unhidden(before.documents as Array<Record<string, unknown>>));
+    expect((await db.query("SELECT * FROM entry_lines WHERE document_id = ANY($1::uuid[]) ORDER BY 1, 2", [Object.values(ids).filter((id) => id.startsWith("1"))])).rows).toEqual(before.entry_lines);
+    expect((await db.query("SELECT replaced_by_document_id, hidden_at IS NOT NULL AS hidden FROM documents WHERE id = $1", [ids.toll])).rows).toEqual([{ replaced_by_document_id: made.tollAgain, hidden: true }]);
+
+    // A second start of the server changes nothing: no migration runs, and every row is where it was.
+    const full = async () => ({ tables: await snapshot(), fuel: (await db.query("SELECT * FROM fuel_details ORDER BY expense_id")).rows, exchanges: (await db.query("SELECT * FROM exchanges ORDER BY id")).rows });
+    const settled = await full();
+    expect(settled.fuel).toHaveLength(1);
+    expect(settled.exchanges).toHaveLength(1);
+    expect(settled.tables.expenses).toHaveLength(4);
+    // An exchange, two expenses, and two corrections (a reversal and a new document each) beside the nine documents of before.
+    expect(settled.tables.documents).toHaveLength(9 + 3 + 4);
     expect(await migrate(db)).toEqual([]);
     expect(await full()).toEqual(settled);
     expect((await db.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((row) => row.name)).toEqual(ALL);

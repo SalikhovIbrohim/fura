@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useT } from "@/i18n-context";
+import { cn } from "@/lib/utils";
+import { useSession } from "@/session";
 import { Cash } from "./Cash";
 import { Drivers } from "./Drivers";
+import { OtherExpenses } from "./Spending";
 
-type TabKey = "desk" | "drivers";
+type TabKey = "desk" | "drivers" | "other";
 
 /**
  * The section of the cash desk: the money of the owner, where it is. Two tabs: the desk itself, and the drivers with
@@ -12,17 +15,23 @@ type TabKey = "desk" | "drivers";
  * a phone is full (four sections and the settings): a fifth would push one of them into the settings, while a tab
  * keeps everything two taps away. Only the chosen tab is on the page, so each is read from the server when it is
  * opened: the desk shows an advance the moment the person comes back from issuing it.
+ *
+ * The admin has a third tab: the expenses that wait in the category "other" for their right place. It is here, two
+ * taps away, for the same reason, and for the admin alone: only the admin keeps the lists the expenses are moved to.
  */
 export function CashSection() {
   const t = useT();
+  const { me } = useSession();
+  const admin = me.role === "admin";
   const [tab, setTab] = useState<TabKey>("desk");
   return (
     // One column that may shrink: nothing inside widens the page.
     <div className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5">
       <Tabs value={tab} onValueChange={(next) => setTab(next as TabKey)}>
-        <TabsList aria-label={t("cash.tabs")} className="grid grid-cols-2">
+        <TabsList aria-label={t("cash.tabs")} className={cn("grid", admin ? "grid-cols-3" : "grid-cols-2")}>
           <TabsTrigger value="desk">{t("cash.tab.desk")}</TabsTrigger>
           <TabsTrigger value="drivers">{t("cash.tab.drivers")}</TabsTrigger>
+          {admin && <TabsTrigger value="other">{t("cash.tab.other")}</TabsTrigger>}
         </TabsList>
         <TabsContent value="desk">
           <Cash />
@@ -30,6 +39,11 @@ export function CashSection() {
         <TabsContent value="drivers">
           <Drivers />
         </TabsContent>
+        {admin && (
+          <TabsContent value="other">
+            <OtherExpenses />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

@@ -40,6 +40,7 @@ import { OPEN_TRIP_STATUSES } from "@/trips";
 import { advanceChanged, defaultTripId, isEmptyWallet, money, returnCurrency, tripChoices } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
+import { DriverSpending } from "./Spending";
 import { MovementRow } from "./Wallet";
 
 /**
@@ -248,6 +249,19 @@ function DriverPage({ id, onBack }: { id: number; onBack: () => void }) {
             <Button type="button" variant="outline" className="justify-self-center" disabled={loadingMore} onClick={() => void more()}>
               {loadingMore ? t("cash.loadingMore") : t("cash.more")}
             </Button>
+          )}
+
+          {/* What he spent from the wallet and what he exchanged in it: corrected and cancelled from here. */}
+          {Array.isArray(currencies) && (
+            <DriverSpending
+              driverId={id}
+              settings={detail}
+              currencies={known}
+              onChanged={(message) => {
+                toast(message);
+                stale();
+              }}
+            />
           )}
 
           {admin && Array.isArray(confirmed) && confirmed.length > 0 && (

@@ -20,7 +20,6 @@ import {
   type PaymentStatus,
   type Trip,
   type TripDetail,
-  type TripExpense,
   type TripInput,
   type TripStatus,
   type TripTotals,
@@ -44,8 +43,9 @@ import { changesOf, localName } from "@/reference";
 import { useSession } from "@/session";
 import { useTelegramBackButton } from "@/telegram";
 import { freeDrivers, freeTrucks, isOpenTrip, loadChange, parseOdometer, parseTripNumber, routeText, toneOf } from "@/trips";
-import { categoryName, exponentOf, isLoaded, OperationForm, useFresh } from "./Cash";
+import { exponentOf, isLoaded, OperationForm, useFresh } from "./Cash";
 import { AdvanceForm } from "./Drivers";
+import { ExchangeList, ExpenseList } from "./Spending";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
 /**
@@ -401,13 +401,40 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
             <p className="text-muted-foreground">{t("trips.expenses.empty")}</p>
           ) : (
             <>
-              <ul className={listClass} aria-label={t("trips.expenses")}>
-                {detail.expenses.map((expense) => (
-                  <ExpenseRow key={expense.id} expense={expense} exponent={exponentOf(known, expense.currency)} load={detail.loads.find((load) => load.id === expense.loadId)} />
-                ))}
-              </ul>
+              {/* From the cash desk and from the driver's wallet: who paid, the litres and the odometer, the proof that is awaited. */}
+              <ExpenseList
+                expenses={detail.expenses}
+                settings={detail}
+                currencies={known}
+                loads={detail.loads}
+                label={t("trips.expenses")}
+                onChanged={(message) => {
+                  toast(message);
+                  page.refresh();
+                }}
+                onStale={page.refresh}
+              />
               <p className="text-[13px] text-muted-foreground">{t("trips.expenses.hint")}</p>
             </>
+          )}
+
+          {/* What the driver exchanged on this trip: the rate he got beside the reference rate, and what the difference cost. */}
+          <h3 className="mt-1 text-[17px]">{t("trips.exchanges")}</h3>
+          {detail.exchanges.length === 0 ? (
+            <p className="text-muted-foreground">{t("trips.exchanges.empty")}</p>
+          ) : (
+            <ExchangeList
+              exchanges={detail.exchanges}
+              settings={detail}
+              currencies={known}
+              showDriver={false}
+              label={t("trips.exchanges")}
+              onChanged={(message) => {
+                toast(message);
+                page.refresh();
+              }}
+              onStale={page.refresh}
+            />
           )}
 
           <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
@@ -526,35 +553,6 @@ function LoadRow({ load, exponent, onMenu }: { load: Load; exponent: number; onM
       ) : (
         <span aria-hidden="true" className="size-2 flex-none" />
       )}
-    </li>
-  );
-}
-
-/** An expense in the list of its trip: the category, the day and where the money came from; the amount, and in dollars. */
-function ExpenseRow({ expense, exponent, load }: { expense: TripExpense; exponent: number; load?: Load }) {
-  const t = useT();
-  const lang = useLang();
-  return (
-    <li className="grid grid-cols-[minmax(0,1fr)] gap-1 px-4 py-3" data-expense={expense.id}>
-      <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-        <span className="min-w-0 font-semibold [overflow-wrap:break-word]">{categoryName(expense.category, lang)}</span>
-        <span className="ml-auto text-right font-semibold tabular-nums [overflow-wrap:anywhere]">
-          {formatAmount(expense.amountMinor, exponent)}
-          {"\u{A0}"}
-          {expense.currency}
-        </span>
-      </span>
-      <span className="flex items-baseline justify-between gap-3 text-[13px] text-muted-foreground">
-        <span className="min-w-0 [overflow-wrap:anywhere]">
-          {dayText(expense.docDate)} · {t(`trips.paidFrom.${expense.paidFrom}`)}
-          {load && ` · ${routeText(load, lang)}`}
-        </span>
-        {expense.currency !== "USD" && (
-          <span className="flex-none">
-            <Dollars minor={expense.usdMinor} />
-          </span>
-        )}
-      </span>
     </li>
   );
 }

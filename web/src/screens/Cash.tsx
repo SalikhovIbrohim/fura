@@ -18,6 +18,7 @@ import {
   type CashOperation,
   type Category,
   type Currency,
+  type Fuel,
   type Load,
   type Trip,
 } from "@/api";
@@ -27,6 +28,7 @@ import { alertVariants } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { litersToInput, parseLiters } from "@/expenses";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Segmented } from "@/components/ui/segmented";
@@ -39,7 +41,7 @@ import { cn } from "@/lib/utils";
 import { dayText, momentText } from "@/rates";
 import { localName, newestOnly } from "@/reference";
 import { useSession } from "@/session";
-import { OPEN_TRIP_STATUSES, routeText } from "@/trips";
+import { OPEN_TRIP_STATUSES, parseOdometer, routeText } from "@/trips";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit, type Loaded } from "./reference/parts";
 
 /** The window that is open: a form of a new operation, the correction of an expense, or the menu of an operation. */
@@ -344,6 +346,8 @@ type FormProps = {
   currencies: readonly Currency[];
   /** The form was opened from the page of this trip: a new expense is an expense of it, and of nothing else. */
   presetTrip?: Pick<Trip, "id" | "number" | "truck" | "driver">;
+  /** The litres and the odometer of the expense being corrected, when it has them (an expense a driver paid). */
+  fuel?: Fuel | null;
   onDone: () => void;
 };
 
@@ -355,13 +359,20 @@ const fetchOpenTrips = (): Promise<Trip[]> => fetchTrips({ status: OPEN_TRIP_STA
  * truck or the company), the category, and the load of the trip when the category asks for one (a dispatcher's
  * commission). The ids of the operation are made once, when the form opens: whatever is sent from it, however many
  * times, is one operation to the server.
+ *
+ * It also corrects an expense a driver paid from his wallet (`editing.kind` "driver_expense"): the same fields, and
+ * the litres and the odometer when the category asks for them. Whose money it was is not a field: the expense stays
+ * paid from the wallet of its driver. It may go to any category that is tied to where it is put, whoever picks that
+ * category in a form of his own, and to a trip of that driver alone.
  */
-export function OperationForm({ kind, editing, cash, currencies, presetTrip, onDone }: FormProps) {
+export function OperationForm({ kind, editing, cash, currencies, presetTrip, fuel, onDone }: FormProps) {
   const t = useT();
   const lang = useLang();
   const state = useSubmit();
   const [ids] = useState(() => ({ id: newId(), expenseId: newId() }));
   const expense = kind === "cash_expense";
+  const wallet = editing?.kind === "driver_expense";
+  const who = wallet ? "anyone" : "owner";
   // An expense of a closed period keeps its date on the screen; its correction is dated today by the server.
   const fromClosedPeriod = editing !== undefined && dayProblem(editing.docDate, cash.today, cash.closedThrough) === "closed";
 
@@ -375,6 +386,8 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, onD
   // The two lists of the category: the category, and its subcategory when it has any.
   const [categoryId, setCategoryId] = useState(editing?.category ? String(editing.category.parent?.id ?? editing.category.id) : "");
   const [subcategoryId, setSubcategoryId] = useState(editing?.category?.parent ? String(editing.category.id) : "");
+  const [liters, setLiters] = useState(fuel ? litersToInput(fuel.litersMilli) : "");
+  const [odometer, setOdometer] = useState(fuel ? String(fuel.odometerKm) : "");
 
   // What an expense is picked from: read when the form opens. The other forms need neither.
   const [tree] = useLoaded(expense ? fetchCategories : nothing);
@@ -384,18 +397,23 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, onD
   // The category the expense has is offered while the expense stays tied to what it was tied to, whatever has become
   // of the category since: the server lets an expense keep it.
   const kept = editing?.category && scope === editing.scope ? editing.category.id : null;
-  const choices = useMemo(() => (Array.isArray(tree) ? pickableCategories(tree, "owner", scope, kept) : []), [tree, scope, kept]);
+  const choices = useMemo(() => (Array.isArray(tree) ? pickableCategories(tree, who, scope, kept) : []), [tree, who, scope, kept]);
   const choice = choices.find((item) => String(item.category.id) === categoryId);
   // The leaf the expense goes to, once it is picked: it says whether the form asks for a load.
   const leaf: Category | undefined = choice && (choice.subcategories.length === 0 ? choice.category : choice.subcategories.find((sub) => String(sub.id) === subcategoryId));
   const wantsLoad = scope === "trip" && leaf?.hasLoadField === true;
+  // Litres and an odometer are said of what a driver bought on the road, when its category asks for them.
+  const wantsFuel = wallet && leaf?.hasFuelFields === true;
   // The loads of the trip, read when a load is asked for and again when another trip is picked.
   const loadsOf = useCallback((): Promise<Load[]> => (wantsLoad && tripId !== "" ? fetchTrip(Number(tripId)).then((detail) => detail.loads) : Promise.resolve([])), [wantsLoad, tripId]);
   const [loads] = useLoaded(loadsOf);
   const tripOptions = presetTrip
     ? []
     : [
-        ...(Array.isArray(trips) ? trips : []).map((trip) => ({ value: String(trip.id), label: t("cash.tripOption", { number: trip.number, plate: trip.truck.plate, driver: trip.driver.name }) })),
+        ...(Array.isArray(trips) ? trips : [])
+          // An expense a driver paid goes to a trip of that driver alone.
+          .filter((trip) => !wallet || trip.driver.id === editing?.driver?.id)
+          .map((trip) => ({ value: String(trip.id), label: t("cash.tripOption", { number: trip.number, plate: trip.truck.plate, driver: trip.driver.name }) })),
         // The trip the expense is on stays in the list, though it may have been closed since.
         ...(editing?.trip && !(Array.isArray(trips) ? trips : []).some((trip) => trip.id === editing.trip?.id) ? [{ value: String(editing.trip.id), label: t("cash.tripOf", { number: editing.trip.number }) }] : []),
       ];
@@ -414,7 +432,7 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, onD
     setScope(next);
     // A category that is not tied to the new choice does not stay picked.
     const keptNext = editing?.category && next === editing.scope ? editing.category.id : null;
-    const still = Array.isArray(tree) && pickableCategories(tree, "owner", next, keptNext).find((item) => String(item.category.id) === categoryId);
+    const still = Array.isArray(tree) && pickableCategories(tree, who, next, keptNext).find((item) => String(item.category.id) === categoryId);
     if (!still) setCategoryId("");
     if (!still || !still.subcategories.some((sub) => String(sub.id) === subcategoryId)) setSubcategoryId("");
   }
@@ -436,20 +454,37 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, onD
       // A load the list does not have (the trip was changed after it was picked) is no load.
       const load = wantsLoad ? (loadOptions.find((option) => option.value === loadId)?.value ?? null) : null;
       if (wantsLoad && load === null) return "cash.badLoad";
+      // The litres and the odometer: both, or neither (the expense then keeps those it has; the server says so when it has none).
+      let figures: { litersMilli?: string; odometerKm?: number } = {};
+      if (wantsFuel && (liters.trim() !== "" || odometer.trim() !== "")) {
+        const litersMilli = parseLiters(liters);
+        if (litersMilli === null) return "expense.badLiters";
+        const km = parseOdometer(odometer);
+        if (km === null || km === false) return "expense.badOdometer";
+        figures = { litersMilli, odometerKm: km };
+      }
       const input = { ...money, categoryId: leaf.id, scope, truckId: scope === "truck" ? Number(truckId) : null, tripId: scope === "trip" ? Number(tripId) : null, loadId: load };
-      const sent = editing?.expenseId ? changeCashExpense(editing.expenseId, input) : addCashExpense({ ...input, expenseId: ids.expenseId });
+      const sent = editing?.expenseId ? changeCashExpense(editing.expenseId, { ...input, ...figures }) : addCashExpense({ ...input, expenseId: ids.expenseId });
       return sent.then(onDone);
     });
 
   const text = FORM_TEXT[kind];
   return (
     <FormFrame
-      title={t(editing ? "cash.form.edit.title" : text.title)}
-      lead={t(editing ? "cash.form.edit.lead" : text.lead)}
+      title={t(wallet ? "expense.correct.title" : editing ? "cash.form.edit.title" : text.title)}
+      lead={t(wallet ? "expense.correct.lead" : editing ? "cash.form.edit.lead" : text.lead)}
       submitLabel={t(editing ? "common.save" : "cash.form.submit")}
       state={state}
       onSubmit={submit}
     >
+      {/* Whose money it was is not a field: a correction does not change it. */}
+      {wallet && editing?.driver && (
+        <Field label={t("expense.paidBy")}>
+          <p className="text-base font-normal [overflow-wrap:anywhere]" data-driver={editing.driver.id}>
+            {t("expense.paidBy.wallet", { name: editing.driver.name })}
+          </p>
+        </Field>
+      )}
       <Label>
         {t("cash.field.date")}
         <Input
@@ -529,6 +564,19 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, onD
               <Select name="loadId" aria-label={t("cash.field.load")} value={loadId} onChange={setLoadId} options={loadOptions} disabled={!Array.isArray(loads)} />
               {Array.isArray(loads) && loadOptions.length === 0 && <Notice>{t("cash.noLoads")}</Notice>}
             </Field>
+          )}
+          {wantsFuel && (
+            <>
+              <Label>
+                {t("expense.field.liters")}
+                <Input name="liters" type="text" inputMode="decimal" autoComplete="off" placeholder="0" maxLength={12} value={liters} onChange={(event) => setLiters(event.target.value)} />
+              </Label>
+              <Label>
+                {t("expense.field.odometer")}
+                <Input name="odometer" type="text" inputMode="numeric" autoComplete="off" placeholder="0" maxLength={12} value={odometer} onChange={(event) => setOdometer(event.target.value)} />
+                {!fuel && <span className="text-sm font-normal text-muted-foreground">{t("expense.fuelHint")}</span>}
+              </Label>
+            </>
           )}
           {[tree, trucks, trips, loads].some((list) => typeof list === "string") && (
             <p className={alertVariants({ variant: "destructive" })} role="alert">

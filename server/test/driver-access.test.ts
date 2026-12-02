@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { NOON, TODAY, advancesKit, type Company, type Driver, type MyAdvance } from "./helpers/advances.js";
-import { get, patchJson, postJson, signInAs } from "./helpers/http.js";
+import { NOON, TODAY, type Company, type Driver, type MyAdvance } from "./helpers/advances.js";
+import { get, patchJson, postJson, putJson, signInAs } from "./helpers/http.js";
 import { uuid } from "./helpers/journal.js";
+import { spendingKit } from "./helpers/spending.js";
 import { startTestApp, type TestApp } from "./helpers/test-app.js";
 
 /**
@@ -11,7 +12,7 @@ import { startTestApp, type TestApp } from "./helpers/test-app.js";
  */
 describe("what a driver is let into", () => {
   let app: TestApp;
-  let kit: ReturnType<typeof advancesKit>;
+  let kit: ReturnType<typeof spendingKit>;
   let company: Company;
   let driver: Driver;
   let colleague: Driver;
@@ -19,7 +20,7 @@ describe("what a driver is let into", () => {
   beforeAll(async () => {
     app = await startTestApp();
     app.setNow(NOON);
-    kit = advancesKit(app);
+    kit = spendingKit(app);
     company = await kit.newCompany("Access");
     driver = await kit.newDriver(company, "Свой");
     colleague = await kit.newDriver(company, "Коллега");
@@ -36,13 +37,23 @@ describe("what a driver is let into", () => {
     "GET /api/health",
     "GET /api/me",
     "GET /api/me/driver",
+    "GET /api/me/exchanges",
+    "GET /api/me/expense-options",
+    "GET /api/me/expenses",
     "GET /api/me/wallet",
     "PATCH /api/me",
+    "PATCH /api/me/trip",
     "POST /api/auth/dev",
     "POST /api/auth/logout",
     "POST /api/auth/telegram",
     "POST /api/auth/telegram-widget",
     "POST /api/me/advances/:id/confirm",
+    "POST /api/me/exchanges",
+    "POST /api/me/exchanges/:id/cancel",
+    "POST /api/me/expenses",
+    "POST /api/me/expenses/:id/cancel",
+    "PUT /api/me/exchanges/:id",
+    "PUT /api/me/expenses/:id",
   ];
 
   /** The routes of the API as the application registered them, without the HEAD twin Fastify gives every GET. */
@@ -65,7 +76,24 @@ describe("what a driver is let into", () => {
       expect(routes.filter(isOpen).map(nameOf).sort()).toEqual(OPEN_TO_A_DRIVER);
       // The walk below is worth what it walks: the routes of every section are among them.
       expect(routes.length).toBeGreaterThan(60);
-      for (const closed of ["GET /api/cash", "GET /api/trips", "GET /api/clients/debts", "GET /api/drivers/wallets", "GET /api/drivers/:id/wallet", "POST /api/advances", "POST /api/drivers/:id/returns", "GET /api/members", "GET /api/rates"]) {
+      for (const closed of [
+        "GET /api/cash",
+        "GET /api/trips",
+        "GET /api/clients/debts",
+        "GET /api/drivers/wallets",
+        "GET /api/drivers/:id/wallet",
+        "POST /api/advances",
+        "POST /api/drivers/:id/returns",
+        "GET /api/members",
+        "GET /api/rates",
+        // What the owner and the admin read and correct of the drivers' expenses and exchanges.
+        "GET /api/expenses",
+        "GET /api/exchanges",
+        "PUT /api/exchanges/:id",
+        "POST /api/exchanges/:id/cancel",
+        "PUT /api/cash/expenses/:expenseId",
+        "POST /api/cash/documents/:id/cancel",
+      ]) {
         expect(routes.map(nameOf), closed).toContain(closed);
       }
     });
@@ -73,11 +101,17 @@ describe("what a driver is let into", () => {
     it("answers 403 to a driver, with a card or without one, unless it is his own or everybody's", async () => {
       const cardless = await kit.member(company.id, "driver", "Без карточки");
       const walked: string[] = [];
+      // What the colleague recorded himself: an expense and an exchange, each a form with a document of its own.
+      const other = await kit.categoryId(company, "Другое");
+      const expense = await kit.spend(colleague, other, { amountMinor: "100" });
+      const exchange = await kit.exchange(colleague);
+      const before = { wallet: await kit.totals(company.id, "driver_wallet"), documents: await kit.count("documents WHERE company_id = $1", [company.id]) };
       for (const route of apiRoutes().filter((item) => !isOpen(item))) {
         // A number that is an id of something of the company, and a UUID that is an id of an advance of the colleague.
         const advance = await kit.issue(company, colleague.id, { amountMinor: "100" });
         for (const [who, cookie] of [["a driver", driver.cookie], ["a driver without a card", cardless.cookie]] as const) {
-          for (const id of [String(colleague.id), advance.id]) {
+          // And the ids of the colleague's expense and exchange, and of their documents: the routes of the owner take those.
+          for (const id of [String(colleague.id), advance.id, expense.id, expense.documentId, exchange.id, exchange.documentId]) {
             const response = await call(route, cookie, id);
             expect(response.status, `${nameOf(route)} as ${who}`).toBe(403);
             expect(await response.json(), `${nameOf(route)} as ${who}`).toEqual({ error: "forbidden" });
@@ -90,8 +124,15 @@ describe("what a driver is let into", () => {
       }
       expect(walked.length).toBeGreaterThan(50);
       // Nothing was written by any of it: the advances of the walk are all cancelled, and nothing else moved.
-      expect(await kit.totals(company.id, "driver_wallet")).toEqual({});
+      expect(await kit.totals(company.id, "driver_wallet")).toEqual(before.wallet);
       expect(await kit.totals(company.id, "advance_pending")).toEqual({ USD: ["0", "0"] });
+      // Each turn of the walk issued an advance and cancelled it: two documents, and not one more.
+      expect(await kit.count("documents WHERE company_id = $1", [company.id])).toBe(before.documents + 2 * walked.length);
+      expect(await kit.expenseRow(expense.id)).toMatchObject({ document_id: expense.documentId, amount_minor: "100" });
+      expect(await kit.exchangeRow(exchange.id)).toMatchObject({ document_id: exchange.documentId });
+      // The colleague cancels what he recorded: the tests below start from wallets that hold nothing.
+      await kit.ok(await kit.cancelExpense(colleague.cookie, expense.id, expense.documentId));
+      await kit.ok(await kit.cancelExchange(colleague.cookie, exchange.id, exchange.documentId));
     });
 
     it("answers 401 to nobody at all, whatever it is, and the driver's own routes too", async () => {
@@ -113,8 +154,39 @@ describe("what a driver is let into", () => {
         expect(await response.json(), who).toEqual({ error: "forbidden" });
       }
       expect((await kit.rowOf(advance.id))!.confirmed).toBe(false);
+      // Nor do they record, correct or cancel an expense or an exchange in a driver's name, or read his lists as he does.
+      const other = await kit.categoryId(company, "Другое");
+      const expense = await kit.spend(driver, other, { amountMinor: "100" });
+      const exchange = await kit.exchange(driver);
+      for (const [who, cookie] of [["the owner", company.owner], ["the admin", company.admin], ["the office", company.office]] as const) {
+        const answers = [
+          await get(app, "/api/me/expense-options", cookie),
+          await get(app, "/api/me/expenses", cookie),
+          await get(app, "/api/me/exchanges", cookie),
+          await kit.postExpense(cookie, kit.expenseBody(other)),
+          await kit.putExpense(cookie, expense.id, kit.expenseEdit(expense, { amountMinor: "1" })),
+          await kit.cancelExpense(cookie, expense.id, expense.documentId),
+          await kit.postExchange(cookie, kit.exchangeBody()),
+          await kit.putExchange(cookie, exchange.id, kit.exchangeEdit(exchange, { toAmountMinor: "1" })),
+          await kit.cancelExchange(cookie, exchange.id, exchange.documentId),
+          await patchJson(app, "/api/me/trip", { odometerStartKm: 1 }, cookie),
+        ];
+        for (const answer of answers) {
+          expect(answer.status, who).toBe(403);
+          expect(await answer.json(), who).toEqual({ error: "forbidden" });
+        }
+      }
+      expect(await kit.expenseRow(expense.id)).toMatchObject({ document_id: expense.documentId, amount_minor: "100" });
+      expect(await kit.exchangeRow(exchange.id)).toMatchObject({ document_id: exchange.documentId, to_amount_minor: "900000" });
+      expect(await kit.count("expenses WHERE company_id = $1", [company.id])).toBe(2);
       // The office has no screens at all: the routes of the owner are closed to it as well.
-      for (const path of ["/api/advances", "/api/drivers/wallets", `/api/drivers/${driver.id}/wallet`]) await kit.refused(await get(app, path, company.office), 403, "forbidden");
+      for (const path of ["/api/advances", "/api/drivers/wallets", `/api/drivers/${driver.id}/wallet`, "/api/expenses", `/api/expenses?driverId=${driver.id}`, "/api/exchanges"]) await kit.refused(await get(app, path, company.office), 403, "forbidden");
+      await kit.refused(await putJson(app, `/api/cash/expenses/${expense.id}`, { id: uuid(), docDate: TODAY, categoryId: other, scope: "company", currency: "USD", amountMinor: "1" }, company.office), 403, "forbidden");
+      await kit.refused(await postJson(app, `/api/cash/documents/${expense.documentId}/cancel`, undefined, company.office), 403, "forbidden");
+      await kit.refused(await putJson(app, `/api/exchanges/${exchange.id}`, { documentId: uuid(), docDate: TODAY, fromCurrency: "USD", fromAmountMinor: "1", toCurrency: "RUB", toAmountMinor: "1000" }, company.office), 403, "forbidden");
+      await kit.refused(await postJson(app, `/api/exchanges/${exchange.id}/cancel`, undefined, company.office), 403, "forbidden");
+      await kit.ok(await kit.cancelExpense(driver.cookie, expense.id, expense.documentId));
+      await kit.ok(await kit.cancelExchange(driver.cookie, exchange.id, exchange.documentId));
       await kit.refused(await kit.postAdvance(company.office, kit.advanceBody(driver.id)), 403, "forbidden");
       await kit.refused(await kit.postReturn(company.office, driver.id, kit.returnBody()), 403, "forbidden");
       await kit.refused(await kit.cancelAdvance(company.office, advance.id), 403, "forbidden");
@@ -149,6 +221,56 @@ describe("what a driver is let into", () => {
       await kit.refused(await kit.confirm(colleague.cookie, cancelled.id), 409, "advance_cancelled");
     });
 
+    it("is not his to read or change when it is an expense or an exchange: a colleague's answers as one that does not exist", async () => {
+      const other = await kit.categoryId(company, "Другое");
+      const theirs = { expense: await kit.spend(colleague, other, { amountMinor: "4200" }), exchange: await kit.exchange(colleague, { fromAmountMinor: "100", toAmountMinor: "9000" }) };
+      const missing = uuid();
+
+      const attempts: Array<(id: string) => Promise<Response>> = [
+        (id) => kit.putExpense(driver.cookie, id, kit.expenseEdit(theirs.expense, { amountMinor: "1" })),
+        (id) => kit.cancelExpense(driver.cookie, id, theirs.expense.documentId),
+        (id) => kit.putExchange(driver.cookie, id, kit.exchangeEdit(theirs.exchange, { toAmountMinor: "1" })),
+        (id) => kit.cancelExchange(driver.cookie, id, theirs.exchange.documentId),
+      ];
+      for (const [index, send] of attempts.entries()) {
+        // The colleague's own, and one that nobody has: the same status, the same body, the same headers that say anything.
+        const answers = [await send(index < 2 ? theirs.expense.id : theirs.exchange.id), await send(missing)];
+        const bodies = await Promise.all(answers.map((answer) => answer.text()));
+        expect(answers.map((answer) => answer.status)).toEqual([404, 404]);
+        expect(bodies[0]).toBe(bodies[1]);
+        expect(JSON.parse(bodies[0]!)).toEqual({ error: "not_found" });
+        expect(answers[0]!.headers.get("content-type")).toBe(answers[1]!.headers.get("content-type"));
+      }
+      // An expense is not found under the id of an exchange, nor the other way round.
+      await kit.refused(await kit.cancelExpense(driver.cookie, theirs.exchange.id, theirs.exchange.documentId), 404, "not_found");
+      await kit.refused(await kit.cancelExchange(driver.cookie, theirs.expense.id, theirs.expense.documentId), 404, "not_found");
+      // Nothing was written, and both still stand as the colleague recorded them.
+      expect(await kit.expenseRow(theirs.expense.id)).toMatchObject({ document_id: theirs.expense.documentId, amount_minor: "4200", driver_id: colleague.id });
+      expect(await kit.exchangeRow(theirs.exchange.id)).toMatchObject({ document_id: theirs.exchange.documentId, to_amount_minor: "9000", driver_id: colleague.id });
+      expect(await kit.count("documents WHERE company_id = $1 AND kind = 'reversal' AND reverses_document_id = ANY($2::uuid[])", [company.id, [theirs.expense.documentId, theirs.exchange.documentId]])).toBe(0);
+
+      // His lists are his own: what the colleague recorded is in none of them, and no parameter of a request makes it so.
+      expect((await kit.myExpenses(driver.cookie)).expenses).toEqual([]);
+      expect((await kit.myExchanges(driver.cookie)).exchanges).toEqual([]);
+      expect((await kit.movementsOf(driver.cookie)).filter((movement) => movement.expenseId !== null || movement.exchangeId !== null)).toEqual([]);
+      for (const path of [`/api/me/expenses?driverId=${colleague.id}`, `/api/me/exchanges?driverId=${colleague.id}`, `/api/me/expense-options?driverId=${colleague.id}`]) await kit.refused(await get(app, path, driver.cookie), 400, "bad_request");
+      // A driver named in the body of a new expense or exchange is no way round either: the routes take no such thing.
+      await kit.refused(await kit.postExpense(driver.cookie, { ...kit.expenseBody(other), driverId: colleague.id }), 400, "bad_request");
+      await kit.refused(await kit.postExchange(driver.cookie, { ...kit.exchangeBody(), driverId: colleague.id }), 400, "bad_request");
+      // What he records himself is his, and the colleague's wallet is not touched by it.
+      const theirWallet = await kit.totals(company.id, "driver_wallet", colleague.id);
+      const mine = await kit.spend(driver, other, { amountMinor: "300" });
+      expect(await kit.totals(company.id, "driver_wallet", colleague.id)).toEqual(theirWallet);
+      expect((await kit.totals(company.id, "driver_wallet", driver.id)).USD).toEqual(["-300", "-300"]);
+      expect((await kit.expenseRow(mine.id))!.driver_id).toBe(driver.id);
+      // The same once the colleague has cancelled them (a cancelled form of one's own would answer 200).
+      await kit.ok(await kit.cancelExpense(colleague.cookie, theirs.expense.id, theirs.expense.documentId));
+      await kit.ok(await kit.cancelExchange(colleague.cookie, theirs.exchange.id, theirs.exchange.documentId));
+      await kit.refused(await kit.cancelExpense(driver.cookie, theirs.expense.id, theirs.expense.documentId), 404, "not_found");
+      await kit.refused(await kit.cancelExchange(driver.cookie, theirs.exchange.id, theirs.exchange.documentId), 404, "not_found");
+      await kit.ok(await kit.cancelExpense(driver.cookie, mine.id, mine.documentId));
+    });
+
     it("is not in his wallet, his advances or his movements, and no parameter of a request makes it so", async () => {
       const own = await kit.issue(company, driver.id, { amountMinor: "1100" });
 
@@ -177,6 +299,17 @@ describe("what a driver is let into", () => {
       await kit.refused(await get(app, "/api/me/wallet", cardless.cookie), 409, "no_driver_card");
       await kit.refused(await kit.confirm(cardless.cookie, advance.id), 409, "no_driver_card");
       await kit.refused(await kit.confirm(cardless.cookie, uuid()), 409, "no_driver_card");
+      // The same of the expenses and the exchanges: there is no wallet to spend from, and nothing to list.
+      const other = await kit.categoryId(company, "Другое");
+      for (const path of ["/api/me/expense-options", "/api/me/expenses", "/api/me/exchanges"]) await kit.refused(await get(app, path, cardless.cookie), 409, "no_driver_card");
+      await kit.refused(await kit.postExpense(cardless.cookie, kit.expenseBody(other)), 409, "no_driver_card");
+      await kit.refused(await kit.putExpense(cardless.cookie, uuid(), kit.expenseEdit(kit.expenseBody(other))), 409, "no_driver_card");
+      await kit.refused(await kit.cancelExpense(cardless.cookie, uuid(), uuid()), 409, "no_driver_card");
+      await kit.refused(await kit.postExchange(cardless.cookie, kit.exchangeBody()), 409, "no_driver_card");
+      await kit.refused(await kit.putExchange(cardless.cookie, uuid(), kit.exchangeEdit(kit.exchangeBody())), 409, "no_driver_card");
+      await kit.refused(await kit.cancelExchange(cardless.cookie, uuid(), uuid()), 409, "no_driver_card");
+      await kit.refused(await patchJson(app, "/api/me/trip", { odometerStartKm: 1 }, cardless.cookie), 409, "no_driver_card");
+      expect(await kit.count("expenses WHERE company_id = $1 AND created_by = $2", [company.id, cardless.userId])).toBe(0);
       // What every signed-in person has, he has.
       expect((await get(app, "/api/me", cardless.cookie)).status).toBe(200);
       expect((await get(app, "/api/currencies", cardless.cookie)).status).toBe(200);

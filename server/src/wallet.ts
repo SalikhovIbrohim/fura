@@ -38,9 +38,10 @@ import { Refusal, idOf } from "./reference.js";
  *
  *   walletMovements(db, companyId, driverId, { limit?, before? }) -> { movements, nextBefore }
  *     What went into the wallet and out of it, newest first: the lines of driver_wallet of the documents that stand,
- *     each with its document. It is read from the journal and from nothing else, so a new kind of document that moves
- *     a wallet (a driver's expense, an exchange, a salary offset) shows here the day it is posted, without a change
- *     to this file: the web app only needs a name for its kind.
+ *     each with its document. Which lines there are is read from the journal and from nothing else, so a new kind of
+ *     document that moves a wallet (a salary offset) shows here the day it is posted, without a change to this file:
+ *     the web app only needs a name for its kind. A movement made by a form says which one (the expense with its
+ *     category, the exchange), so a screen can open it.
  */
 
 type Queryable = pg.Pool | pg.PoolClient;
@@ -185,9 +186,10 @@ export const MOVEMENTS_BEFORE_PATTERN = "^[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]{1,18}
 
 /**
  * A movement of a wallet: one line of driver_wallet of a document that stands. `amountMinor` and `usdMinor` are what
- * it did to the wallet, signed: plus for money in (an advance confirmed), minus for money out (a return to the cash
- * desk; later an expense, the currency a driver gave in an exchange). `kind` is the kind of the document, `trip` the
- * trip the document is about, `createdBy` the name of who recorded it (null: the system).
+ * it did to the wallet, signed: plus for money in (an advance confirmed, the currency a driver got in an exchange),
+ * minus for money out (a return to the cash desk, an expense, the currency he gave in an exchange). `kind` is the kind
+ * of the document, `trip` the trip the document is about, `createdBy` the name of who recorded it (null: the system).
+ * `expenseId` and `category` are there on the movement of an expense, `exchangeId` on the two movements of an exchange.
  */
 export type WalletMovement = {
   documentId: string;
@@ -197,6 +199,9 @@ export type WalletMovement = {
   amountMinor: string;
   usdMinor: string;
   trip: { id: number; number: number } | null;
+  expenseId: string | null;
+  category: { nameRu: string; nameUz: string; parent: { nameRu: string; nameUz: string } | null } | null;
+  exchangeId: string | null;
   createdAt: string;
   createdBy: string | null;
 };
@@ -212,6 +217,12 @@ type MovementRow = {
   usd_minor: string;
   trip_id: string | null;
   trip_number: number | null;
+  expense_id: string | null;
+  category_ru: string | null;
+  category_uz: string | null;
+  parent_ru: string | null;
+  parent_uz: string | null;
+  exchange_id: string | null;
   created_at: Date;
   created_by_name: string | null;
 };
@@ -220,10 +231,16 @@ type MovementRow = {
 const WALLET_LINES_SQL = `
   SELECT l.id AS line_id, d.id AS document_id, d.seq, d.kind, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date,
          l.currency_code AS currency, l.amount_minor::text AS amount_minor, l.usd_minor::text AS usd_minor,
-         d.trip_id, t.number AS trip_number, d.created_at, author.name AS created_by_name
+         d.trip_id, t.number AS trip_number,
+         e.id AS expense_id, c.name_ru AS category_ru, c.name_uz AS category_uz, p.name_ru AS parent_ru, p.name_uz AS parent_uz,
+         x.id AS exchange_id, d.created_at, author.name AS created_by_name
     FROM entry_lines l
     JOIN documents d ON d.company_id = l.company_id AND d.id = l.document_id
     LEFT JOIN trips t ON t.company_id = d.company_id AND t.id = d.trip_id
+    LEFT JOIN expenses e ON e.company_id = d.company_id AND e.document_id = d.id
+    LEFT JOIN expense_categories c ON c.company_id = e.company_id AND c.id = e.category_id
+    LEFT JOIN expense_categories p ON p.company_id = c.company_id AND p.id = c.parent_id
+    LEFT JOIN exchanges x ON x.company_id = d.company_id AND x.document_id = d.id
     LEFT JOIN memberships author ON author.company_id = d.company_id AND author.user_id = d.created_by
    WHERE l.company_id = $1 AND l.account = 'driver_wallet' AND l.driver_id = $2`;
 
@@ -241,6 +258,9 @@ const toMovement = (row: MovementRow): WalletMovement => ({
   amountMinor: row.amount_minor,
   usdMinor: row.usd_minor,
   trip: row.trip_id === null ? null : { id: idOf(row.trip_id), number: row.trip_number! },
+  expenseId: row.expense_id,
+  category: row.expense_id === null ? null : { nameRu: row.category_ru!, nameUz: row.category_uz!, parent: row.parent_ru === null ? null : { nameRu: row.parent_ru, nameUz: row.parent_uz! } },
+  exchangeId: row.exchange_id,
   createdAt: row.created_at.toISOString(),
   createdBy: row.created_by_name,
 });

@@ -1,28 +1,58 @@
 import { useState } from "react";
-import { confirmMyAdvance, errorTextKey, fetchCurrencies, fetchMyDriver, fetchMyWallet, type Currency, type MyAdvance, type MyDriver, type Wallet as WalletFigures, type WalletMovement } from "@/api";
+import {
+  confirmMyAdvance,
+  errorTextKey,
+  fetchCurrencies,
+  fetchMyDriver,
+  fetchMyExchanges,
+  fetchMyExpenses,
+  fetchMyWallet,
+  type Currency,
+  type MyAdvance,
+  type MyDriver,
+  type MyExchange,
+  type MyExpense,
+  type Wallet as WalletFigures,
+  type WalletMovement,
+} from "@/api";
 import { formatAmount, newId } from "@/cash";
 import { Icon } from "@/components/icons";
 import { alertVariants } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import type { TextKey } from "@/i18n";
-import { useT } from "@/i18n-context";
+import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
 import { isNegative } from "@/payments";
 import { dayText } from "@/rates";
 import { useSession } from "@/session";
 import { confirmRefusal, money, movementKey, pendingCardKey, signedMoney } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
+import { categoryText, ExchangeCard, ExchangeForm, ExpenseCard, ExpenseForm, OdometerCard } from "./DriverForms";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
 
 const firstPage = () => fetchMyWallet();
+
+/** The window that is open: a form of a new entry, the card of an entry he made, or the correction of one. */
+type Open =
+  | null
+  | { kind: "expense"; editing?: MyExpense }
+  | { kind: "exchange"; editing?: MyExchange }
+  | { kind: "expenseCard"; expense: MyExpense }
+  | { kind: "exchangeCard"; exchange: MyExchange };
 
 /**
  * The driver's own screen, and the first one he sees: the money that was handed to him and waits for his word, what
  * he holds, and what has moved. It is made for a person who is not at home in apps: one thing to do per card, the
  * amounts in large print, and a second step that asks before anything is confirmed (on the page itself: no window of
  * the browser). Everything shown is the driver's own: the server finds his card by the account he is signed in with.
+ *
+ * What he does himself is here too, and not in a section of its own: under what he holds stand the one main action,
+ * "an expense", and beside it the exchange of currency. Each is one tap from the screen the app opens at, and an
+ * entry he made is one tap from the list of what moved: its card says what it was and, while his trip is on the
+ * road, lets him correct or cancel it.
  */
 export function Wallet() {
   const t = useT();
@@ -30,14 +60,37 @@ export function Wallet() {
   const wallet = useFresh(firstPage);
   const who = useFresh(fetchMyDriver);
   const [currencies] = useLoaded(fetchCurrencies);
+  // What he recorded himself, to open from the list of what moved: each movement of an expense or an exchange names it.
+  const expenses = useFresh(fetchMyExpenses);
+  const exchanges = useFresh(fetchMyExchanges);
+  const [open, setOpen] = useState<Open>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const known = Array.isArray(currencies) ? currencies : [];
   const page = isLoaded(wallet.value) ? wallet.value : null;
+  const myExpenses = Array.isArray(expenses.value) ? expenses.value : [];
+  const myExchanges = Array.isArray(exchanges.value) ? exchanges.value : [];
 
   /** Everything of the screen, read anew. */
   const again = () => {
     wallet.reload();
     who.reload();
+    expenses.reload();
+    exchanges.reload();
+  };
+
+  /** Something was written, or turned out to be out of date: what is on the screen is read again, quietly. */
+  const stale = () => {
+    wallet.refresh();
+    who.refresh();
+    expenses.refresh();
+    exchanges.refresh();
+  };
+
+  /** An entry was corrected or cancelled: the window goes, and the screen is read again. */
+  const done = (message: string) => {
+    setOpen(null);
+    toast(message);
+    stale();
   };
 
   // The account is not linked to a driver's card yet: nothing is wrong, the admin has one thing left to do.
@@ -61,6 +114,17 @@ export function Wallet() {
   return (
     <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.wallet")}>
       {isLoaded(who.value) && <TripLine trip={who.value.trip} />}
+      {/* The odometer at the start of the trip, while nobody has entered it. */}
+      {isLoaded(who.value) && who.value.trip !== null && who.value.trip.odometerStartKm === null && (
+        <OdometerCard
+          key={who.value.trip.id}
+          trip={who.value.trip}
+          onSaved={() => {
+            toast(t("odometer.saved"));
+            who.refresh();
+          }}
+        />
+      )}
       <LoadState value={wallet.value} onRetry={again} />
       {page !== null && (
         <>
@@ -90,14 +154,35 @@ export function Wallet() {
 
           <Holdings wallet={page.wallet} currencies={known} />
 
+          {/* The one main thing a driver does here, and the exchange beside it. */}
+          <div className="grid gap-2.5" role="group" aria-label={t("wallet.actions")}>
+            <Button type="button" size="lg" className="h-[64px] text-[20px]" onClick={() => setOpen({ kind: "expense" })} data-action="expense">
+              <Icon name="plus" size={22} />
+              {t("wallet.action.expense")}
+            </Button>
+            <Button type="button" variant="outline" size="lg" className="h-[56px] text-[18px]" onClick={() => setOpen({ kind: "exchange" })} data-action="exchange">
+              {t("wallet.action.exchange")}
+            </Button>
+          </div>
+
           <h3 className="mt-1 text-[19px]">{t("wallet.movements")}</h3>
           {page.movements.length === 0 ? (
             <p className="text-[17px] text-muted-foreground">{t("wallet.movements.empty")}</p>
           ) : (
             <ul className={listClass} aria-label={t("wallet.movements")}>
-              {page.movements.map((movement) => (
-                <MovementRow key={`${movement.documentId}:${movement.currency}`} movement={movement} exponent={exponentOf(known, movement.currency)} />
-              ))}
+              {page.movements.map((movement) => {
+                const expense = movement.expenseId === null ? undefined : myExpenses.find((item) => item.id === movement.expenseId);
+                const exchange = movement.exchangeId === null ? undefined : myExchanges.find((item) => item.id === movement.exchangeId);
+                return (
+                  <MovementRow
+                    key={`${movement.documentId}:${movement.currency}`}
+                    movement={movement}
+                    exponent={exponentOf(known, movement.currency)}
+                    waiting={expense?.proofStatus === "waiting"}
+                    onOpen={expense ? () => setOpen({ kind: "expenseCard", expense }) : exchange ? () => setOpen({ kind: "exchangeCard", exchange }) : undefined}
+                  />
+                );
+              })}
             </ul>
           )}
           {page.nextBefore !== null && (
@@ -105,6 +190,54 @@ export function Wallet() {
               {loadingMore ? t("cash.loadingMore") : t("cash.more")}
             </Button>
           )}
+
+          <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
+            <DialogContent>
+              {open?.kind === "expense" && (
+                <ExpenseForm
+                  key={open.editing?.documentId ?? "new"}
+                  editing={open.editing}
+                  onSaved={() => {
+                    if (open.editing) toast(t("expense.changed"));
+                    stale();
+                  }}
+                  onClose={() => setOpen(null)}
+                  onStale={stale}
+                />
+              )}
+              {open?.kind === "exchange" && (
+                <ExchangeForm
+                  key={open.editing?.documentId ?? "new"}
+                  editing={open.editing}
+                  wallet={page.wallet}
+                  onSaved={() => {
+                    toast(t(open.editing ? "exchange.changed" : "exchange.saved"));
+                    stale();
+                  }}
+                  onClose={() => setOpen(null)}
+                  onStale={stale}
+                />
+              )}
+              {open?.kind === "expenseCard" && (
+                <ExpenseCard
+                  expense={open.expense}
+                  exponentOf={(currency) => exponentOf(known, currency)}
+                  onEdit={() => setOpen({ kind: "expense", editing: open.expense })}
+                  onCancelled={() => done(t("expense.cancelled"))}
+                  onStale={stale}
+                />
+              )}
+              {open?.kind === "exchangeCard" && (
+                <ExchangeCard
+                  exchange={open.exchange}
+                  exponentOf={(currency) => exponentOf(known, currency)}
+                  onEdit={() => setOpen({ kind: "exchange", editing: open.exchange })}
+                  onCancelled={() => done(t("exchange.cancelled"))}
+                  onStale={stale}
+                />
+              )}
+            </DialogContent>
+          </Dialog>
         </>
       )}
     </section>
@@ -270,20 +403,51 @@ function Holdings({ wallet, currencies }: { wallet: WalletFigures; currencies: r
   );
 }
 
-/** A movement of the wallet: what it was, when, and how much, with its sign. */
-export function MovementRow({ movement, exponent }: { movement: WalletMovement; exponent: number }) {
+type MovementProps = {
+  movement: WalletMovement;
+  exponent: number;
+  /** The expense behind the movement waits for its proof. */
+  waiting?: boolean;
+  /** The movement was made by an entry that can be opened: the whole row is then a button. */
+  onOpen?: () => void;
+};
+
+/**
+ * A movement of the wallet: what it was (an expense by its category, an exchange by its side), when, and how much,
+ * with its sign. A movement made by an entry of the driver opens the card of that entry.
+ */
+export function MovementRow({ movement, exponent, waiting = false, onOpen }: MovementProps) {
   const t = useT();
+  const lang = useLang();
   const out = isNegative(movement.amountMinor);
-  return (
-    <li className="grid grid-cols-[minmax(0,1fr)] gap-1 px-4 py-3" data-movement={movement.documentId} data-kind={movement.kind}>
+  const title = movement.category !== null ? categoryText(movement.category, lang) : t(movementKey(movement.kind, movement.amountMinor));
+  const body = (
+    <>
       <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-        <span className="min-w-0 text-[17px] font-semibold [overflow-wrap:break-word]">{t(movementKey(movement.kind))}</span>
+        <span className="min-w-0 text-[17px] font-semibold [overflow-wrap:break-word]">{title}</span>
         <span className={cn("ml-auto text-right text-[17px] font-semibold tabular-nums [overflow-wrap:anywhere]", !out && "text-success")}>{signedMoney(movement.amountMinor, exponent, movement.currency)}</span>
       </span>
       <span className="text-[14px] text-muted-foreground [overflow-wrap:anywhere]">
         {dayText(movement.docDate)}
+        {movement.category !== null && ` · ${t(movementKey(movement.kind))}`}
         {movement.trip !== null && ` · ${t("cash.tripOf", { number: movement.trip.number })}`}
       </span>
+      {waiting && (
+        <Badge variant="outline" className="w-fit" data-proof="waiting">
+          {t("expense.proof.waiting")}
+        </Badge>
+      )}
+    </>
+  );
+  return (
+    <li data-movement={movement.documentId} data-kind={movement.kind}>
+      {onOpen ? (
+        <button type="button" className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)] gap-1 px-4 py-3 text-left -outline-offset-2 active:bg-muted" onClick={onOpen}>
+          {body}
+        </button>
+      ) : (
+        <span className="grid grid-cols-[minmax(0,1fr)] gap-1 px-4 py-3">{body}</span>
+      )}
     </li>
   );
 }

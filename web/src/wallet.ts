@@ -14,13 +14,19 @@ import { OPEN_TRIP_STATUSES } from "./trips";
 const MOVEMENT_TEXT = {
   advance_confirm: "wallet.movement.advance_confirm",
   wallet_return: "wallet.movement.wallet_return",
+  driver_expense: "wallet.movement.driver_expense",
+  exchange: "wallet.movement.exchange",
 } as const satisfies Record<string, TextKey>;
 
 /**
  * What a movement of a wallet is called, by the kind of its document. A kind the app has no name for yet (the server
  * lists every document that moves a wallet, and later sections bring new ones) is "an operation": shown, not dropped.
+ *
+ * An exchange is two movements, and each says its side when its amount is given: the currency the driver gave (the
+ * amount below zero) and the one he got.
  */
-export function movementKey(kind: string): TextKey {
+export function movementKey(kind: string, amountMinor?: string): TextKey {
+  if (kind === "exchange" && amountMinor !== undefined && !isZero(amountMinor)) return isNegative(amountMinor) ? "wallet.movement.exchange.gave" : "wallet.movement.exchange.got";
   return Object.hasOwn(MOVEMENT_TEXT, kind) ? MOVEMENT_TEXT[kind as keyof typeof MOVEMENT_TEXT] : "wallet.movement.other";
 }
 

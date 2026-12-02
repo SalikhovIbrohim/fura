@@ -283,3 +283,79 @@ describe("the words of advances and the wallet", () => {
     }
   });
 });
+
+describe("the words of driver expenses and exchanges", () => {
+  const keys = (Object.keys(DICTIONARY.ru) as TextKey[]).filter((key) => /^(expense|exchange|entry|odometer|other)\./.test(key));
+  const others: TextKey[] = [
+    "cash.kind.driver_expense",
+    "cash.tab.other",
+    "wallet.actions",
+    "wallet.action.expense",
+    "wallet.action.exchange",
+    "wallet.movement.driver_expense",
+    "wallet.movement.exchange",
+    "wallet.movement.exchange.gave",
+    "wallet.movement.exchange.got",
+    "trips.exchanges",
+    "trips.exchanges.empty",
+    "drivers.expenses",
+    "drivers.expenses.empty",
+    "drivers.expenses.total",
+    "drivers.exchanges.empty",
+    "drivers.exchanges.total",
+  ];
+  const errorCodes = ["no_trip", "locked", "changed", "date_too_early", "already_set", "fuel_required"];
+  /** Figures and units read the same in both languages. */
+  const same: TextKey[] = ["expense.field.odometer"];
+
+  it("are there in both languages, each a text of its own", () => {
+    expect(keys.length).toBeGreaterThanOrEqual(80);
+    for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
+      expect(DICTIONARY.ru[key], key).toBeTruthy();
+      expect(DICTIONARY.uz[key], key).toBeTruthy();
+      if (!same.includes(key)) expect(DICTIONARY.uz[key], key).not.toBe(DICTIONARY.ru[key]);
+    }
+  });
+
+  it("name the driver's two actions, and what a movement of the wallet is called", () => {
+    expect(translate("ru", "wallet.action.expense")).toBe("Записать расход");
+    expect(translate("ru", "wallet.action.exchange")).toBe("Обмен валюты");
+    expect(translate("uz", "wallet.action.expense")).toBe("Xarajat yozish");
+    expect(translate("uz", "wallet.action.exchange")).toBe("Valyuta ayirboshlash");
+    expect(translate("ru", "expense.new.title")).toBe("Расход");
+    expect(translate("ru", "exchange.gave")).toBe("Отдал");
+    expect(translate("ru", "exchange.got")).toBe("Получил");
+    expect(translate("ru", "trips.exchanges")).toBe("Обмены");
+  });
+
+  it("say what to send to the bot, and mark an expense that waits for it", () => {
+    expect(translate("ru", "expense.proof.sendPhotoOrVideo")).toBe("Отправьте боту фото или видео");
+    expect(translate("ru", "expense.proof.sendPhoto")).toBe("Отправьте боту фото");
+    expect(translate("ru", "expense.proof.waiting")).toBe("Ждёт доказательства");
+    expect(translate("uz", "expense.proof.waiting")).toBe("Dalil kutilmoqda");
+    expect(translate("uz", "expense.proof.sendPhotoOrVideo")).toBe("Botga foto yoki video yuboring");
+  });
+
+  it("fill in the litres, the place of an expense and what an exchange lost", () => {
+    expect(translate("ru", "expense.liters", { value: "412.5" })).toBe("412.5 л");
+    expect(translate("uz", "expense.liters", { value: "412.5" })).toBe("412.5 l");
+    expect(translate("ru", "expense.paidBy.wallet", { name: "Сардор" })).toBe("из кошелька: Сардор");
+    expect(translate("ru", "exchange.fx.loss", { amount: "12.63 $" })).toBe("потеря 12.63 $");
+    expect(translate("ru", "exchange.fx.gain", { amount: "0.39 $" })).toBe("выгода 0.39 $");
+    expect(translate("ru", "odometer.prompt.text", { number: 14 })).toBe("Рейс № 14. Введите показание одометра в километрах.");
+    expect(translate("ru", "drivers.expenses.total", { count: 3, amount: "457.46 $" })).toBe("3 шт. · 457.46 $");
+  });
+
+  it("name the admin's tab and the action that moves an expense out of \"other\"", () => {
+    expect(translate("ru", "cash.tab.other")).toBe("Разнести");
+    expect(translate("ru", "expense.menu.move")).toBe("Разнести");
+    expect(translate("ru", "cash.kind.driver_expense")).toBe("Расход водителя");
+  });
+
+  it("have a text for every refusal of the server an expense or an exchange can run into", async () => {
+    const { errorTextKey } = await import("./api");
+    for (const code of [...errorCodes, "inactive", "wrong_status", "id_conflict", "already_hidden", "period_closed", "future_date", "no_rate", "category_not_allowed", "load_cancelled", "trip_mismatch", "no_driver_card"]) {
+      expect(errorTextKey(code), code).toBe(`error.${code}`);
+    }
+  });
+});

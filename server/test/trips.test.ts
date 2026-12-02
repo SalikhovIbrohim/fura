@@ -46,7 +46,7 @@ type Load = {
   hiddenAt: string | null;
 };
 type TripExpense = { id: string; documentId: string; docDate: string; category: Named & { parent: Named | null }; paidFrom: string; loadId: string | null; currency: string; amountMinor: string; usdMinor: string };
-type Detail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; totals: Totals; today: string; closedThrough: string | null };
+type Detail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; exchanges: unknown[]; totals: Totals; today: string; closedThrough: string | null };
 type LoadBody = { id: string; documentId: string; clientId: number; fromCityId: number; toCityId: number; loadDate: string; currency: string; amountMinor: string };
 type ExpenseBody = { id: string; expenseId: string; docDate: string; categoryId: number; scope: string; truckId?: number | null; tripId?: number | null; loadId?: string | null; currency: string; amountMinor: string };
 type Fleet = {
@@ -709,15 +709,27 @@ describe("trips and loads", () => {
           id: tolls.expenseId,
           documentId: tolls.id,
           docDate: TODAY,
-          category: { id: fleet.category["Платные дороги"], nameRu: "Платные дороги", nameUz: expect.any(String), parent: { id: fleet.category["Дорога и граница"], nameRu: "Дорога и граница", nameUz: expect.any(String) } },
+          category: { id: fleet.category["Платные дороги"], nameRu: "Платные дороги", nameUz: expect.any(String), parent: { id: fleet.category["Дорога и граница"], nameRu: "Дорога и граница", nameUz: expect.any(String) }, systemCode: null },
           paidFrom: "cash",
+          // An expense of the cash desk: nobody's wallet, no proof asked, no fuel fields.
+          driver: null,
+          scope: "trip",
+          trip: { id: trip.id, number: trip.number },
+          truck: { id: trip.truck.id, plate: trip.truck.plate },
           loadId: null,
           currency: "RUB",
           amountMinor: "1234567",
           // 12 345.67 RUB at 95.37 are 129.45 dollars.
           usdMinor: "12945",
+          proofStatus: "not_required",
+          fuel: null,
+          createdAt: expect.any(String),
+          createdBy: expect.any(String),
+          hiddenAt: null,
         },
       ]);
+      // Nothing was exchanged on this trip.
+      expect(detail.exchanges).toEqual([]);
       expect(detail.totals).toEqual({ incomeUsdMinor: "314961", expensesUsdMinor: "12945", salaryUsdMinor: "0", fxUsdMinor: "0", profitUsdMinor: "302016" });
       expect(detail.trip.totals).toEqual(detail.totals);
       expect(detail).toMatchObject({ today: TODAY, closedThrough: null });

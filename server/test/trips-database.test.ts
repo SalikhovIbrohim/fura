@@ -780,6 +780,9 @@ describe("the database of trips and loads", () => {
         "entry_lines_load_trip_fkey",
         "entry_lines_trip_fkey",
         "entry_lines_trip_truck_fkey",
+        // An exchange names the trip its driver was on the road with, and names it together with that driver (ticket 10).
+        "exchanges_trip_driver_fkey",
+        "exchanges_trip_fkey",
         "expenses_load_fkey",
         "expenses_load_trip_fkey",
         "expenses_trip_driver_fkey",

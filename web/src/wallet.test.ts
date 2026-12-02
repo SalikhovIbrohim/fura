@@ -30,8 +30,22 @@ describe("what a movement of a wallet is called", () => {
     expect(DICTIONARY.uz[movementKey("wallet_return")]).toBe("Kassaga qaytarildi");
   });
 
+  it("is an expense, and an exchange with its side said: what the driver gave, what he got", () => {
+    expect(DICTIONARY.ru[movementKey("driver_expense")]).toBe("Расход");
+    expect(DICTIONARY.uz[movementKey("driver_expense")]).toBe("Xarajat");
+    expect(DICTIONARY.ru[movementKey("exchange")]).toBe("Обмен валюты");
+    expect(DICTIONARY.ru[movementKey("exchange", "-10000")]).toBe("Обмен: отдал");
+    expect(DICTIONARY.ru[movementKey("exchange", "900000")]).toBe("Обмен: получил");
+    expect(DICTIONARY.uz[movementKey("exchange", "-10000")]).toBe("Ayirboshlash: berdim");
+    expect(DICTIONARY.uz[movementKey("exchange", "900000")]).toBe("Ayirboshlash: oldim");
+    // The sign matters to an exchange alone, and nothing at all has no side.
+    expect(movementKey("exchange", "0")).toBe("wallet.movement.exchange");
+    expect(movementKey("driver_expense", "-500")).toBe("wallet.movement.driver_expense");
+    expect(movementKey("advance_confirm", "500")).toBe("wallet.movement.advance_confirm");
+  });
+
   it("is 'an operation' for a kind the app has no name for yet: it is shown, not dropped", () => {
-    for (const kind of ["driver_expense", "exchange", "salary_offset", "", "toString", "__proto__"]) {
+    for (const kind of ["salary_offset", "salary_payout", "", "toString", "__proto__"]) {
       expect(movementKey(kind), kind).toBe("wallet.movement.other");
     }
     expect(DICTIONARY.ru["wallet.movement.other"]).toBe("Операция");

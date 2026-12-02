@@ -1,15 +1,36 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { ADVANCE_CONSTRAINTS, advanceOf, confirmAdvance, pendingAdvances, type Advance } from "./advances.js";
-import { businessDay, isDay } from "./days.js";
-import { DOCUMENT_CONSTRAINTS, UUID, journalRefusal } from "./forms.js";
+import { businessDay, daysBefore, isDay } from "./days.js";
+import { EXCHANGE_CONSTRAINTS, EXCHANGE_CREATE_BODY, EXCHANGE_EDIT_BODY, EXCHANGES_PAGE_MAX, cancelExchange, correctExchange, driverExchanges, recordExchange, toMyExchange, type ExchangeCreateBody, type ExchangeEditBody } from "./exchanges.js";
+import {
+  BEFORE_PATTERN,
+  EXPENSE_CONSTRAINTS,
+  EXPENSES_PAGE_MAX,
+  LITERS,
+  ODOMETER,
+  cancelDriverExpense,
+  correctDriverExpense,
+  driverCategories,
+  driverExpenses,
+  driverLoads,
+  earliestDriverDay,
+  recordDriverExpense,
+  tripInTransit,
+  type DriverExpenseBody,
+  type DriverExpenseEdit,
+  type DriverTrip,
+} from "./expenses.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal } from "./forms.js";
 import type { Acting } from "./journal.js";
-import { Refusal, change, notFound } from "./reference.js";
+import { effectiveRates } from "./rates.js";
+import { ID, Refusal, badRequest, change, notFound } from "./reference.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDriver, walletMovements, walletOf, type SessionDriver } from "./wallet.js";
 
 /**
- * The driver's own routes, all under /api/me: who he is and where he is going, what he holds, and the confirmation
- * that he received an advance. See docs/spec.md, sections 3 and 7.
+ * The driver's own routes, all under /api/me: who he is and where he is going, what he holds, the confirmation that
+ * he received an advance, the expenses he pays from his wallet and the exchanges he makes in it, and the odometer of
+ * his trip at its start. See docs/spec.md, sections 3, 6 and 7.
  *
  * This is the one place where the role with the fewest rights reads money, so every route here goes the same way:
  * `authenticate`, then `requireDriver` (nobody but a driver: the owner and the admin have their own routes, in
@@ -20,11 +41,37 @@ import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDri
  *
  * A driver sees of an advance what concerns him: the amount, the day, who handed it out, whether he has confirmed it.
  * He records no return of money himself: the owner does, when the money is in the cash desk.
+ *
+ * An expense and an exchange are his own to record, and to correct and cancel while his trip is on the road (the
+ * rules are in expenses.ts and exchanges.ts; this file only finds the driver and answers). Another driver's expense
+ * or exchange, one of another company and one that does not exist are one and the same 404, as an advance is. Of his
+ * trip he sees the number, the truck and its loads by their route and client: no income, no profit, no debts.
  */
 
 // `documentId` is the id of the confirmation the request writes; `issueDocumentId` the document of issue the driver was shown.
 const CONFIRM_BODY = { type: "object", required: ["documentId", "issueDocumentId"], additionalProperties: false, properties: { documentId: UUID, issueDocumentId: UUID } } as const;
 const ADVANCE_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
+const FORM_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
+const EXPENSE_PROPERTIES = { documentId: UUID, categoryId: ID, docDate: DAY, currency: CURRENCY, amountMinor: AMOUNT, litersMilli: LITERS, odometerKm: ODOMETER, loadId: { anyOf: [UUID, { type: "null" }] } } as const;
+const EXPENSE_REQUIRED = ["documentId", "categoryId", "docDate", "currency", "amountMinor"];
+// No driver in either: the driver is the one of the session. `id` is the id of the expense, which stays when it is corrected.
+const EXPENSE_CREATE_BODY = { type: "object", required: ["id", ...EXPENSE_REQUIRED], additionalProperties: false, properties: { id: UUID, ...EXPENSE_PROPERTIES } } as const;
+// `currentDocumentId` is the document the form showed: the driver changes what he saw.
+const EXPENSE_EDIT_BODY = { type: "object", required: [...EXPENSE_REQUIRED, "currentDocumentId"], additionalProperties: false, properties: { ...EXPENSE_PROPERTIES, currentDocumentId: UUID } } as const;
+const CANCEL_BODY = { type: "object", required: ["currentDocumentId"], additionalProperties: false, properties: { currentDocumentId: UUID } } as const;
+const FORMS_QUERY = {
+  type: "object",
+  additionalProperties: false,
+  properties: { tripId: { type: "string", pattern: "^[1-9][0-9]{0,15}$" }, limit: { type: "string", pattern: "^[1-9][0-9]{0,2}$" }, before: { type: "string", pattern: BEFORE_PATTERN } },
+} as const;
+const OPTIONS_QUERY = { type: "object", additionalProperties: false, properties: { day: DAY } } as const;
+const TRIP_BODY = { type: "object", required: ["odometerStartKm"], additionalProperties: false, properties: { odometerStartKm: ODOMETER } } as const;
+type FormsQuery = { tripId?: string; limit?: string; before?: string };
+
+/** The driver's trip on the road as his screens show it: no money, no client, only where he is going and on what. */
+export type MyTrip = { id: number; number: number; truckPlate: string; startedOn: string; odometerStartKm: number | null };
+const myTrip = (trip: DriverTrip): MyTrip => ({ id: Number(trip.id), number: trip.number, truckPlate: trip.plate, startedOn: trip.startedOn, odometerStartKm: trip.odometerStartKm });
+
 const WALLET_QUERY = {
   type: "object",
   additionalProperties: false,
@@ -63,7 +110,14 @@ const mine = (advance: Advance): MyAdvance => ({
   tripNumber: advance.trip?.number ?? null,
 });
 
-const CONSTRAINTS: Record<string, Refusal> = { ...DOCUMENT_CONSTRAINTS, ...ADVANCE_CONSTRAINTS };
+const CONSTRAINTS: Record<string, Refusal> = {
+  ...DOCUMENT_CONSTRAINTS,
+  ...ADVANCE_CONSTRAINTS,
+  ...EXPENSE_CONSTRAINTS,
+  ...EXCHANGE_CONSTRAINTS,
+  // An odometer at the start above the one the trip was closed with: not a reading of this trip.
+  trips_odometer_check: badRequest(),
+};
 
 export type DriverRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string };
 
@@ -90,16 +144,12 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
     const companyId = request.auth!.company.id;
     const driver = await driverOf(request, reply);
     if (!driver) return reply;
-    const trip = await pool.query<{ number: number; plate: string; started_on: string }>(
-      `SELECT t.number, k.plate, to_char(t.started_on, 'YYYY-MM-DD') AS started_on
-         FROM trips t JOIN trucks k ON k.company_id = t.company_id AND k.id = t.truck_id
-        WHERE t.company_id = $1 AND t.driver_id = $2 AND t.status = 'in_transit'`,
-      [companyId, driver.id],
-    );
+    const trip = await tripInTransit(pool, companyId, driver.id);
     return {
       today: businessDay(now(), timeZone),
       driver: { id: Number(driver.id), name: driver.name },
-      trip: trip.rows[0] ? { number: trip.rows[0].number, truckPlate: trip.rows[0].plate, startedOn: trip.rows[0].started_on } : null,
+      // With the odometer at its start: the wallet asks for it while it is not there.
+      trip: trip ? myTrip(trip) : null,
     };
   });
 
@@ -147,5 +197,154 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
     );
     if (reply.sent || !result) return reply;
     return reply.code(result.confirmed ? 201 : 200).send({ advance: result.advance });
+  });
+  /** A change as the driver of the session, in one transaction whose history names him; a refusal becomes `{"error": code}`. */
+  const act = <Result>(request: FastifyRequest, reply: FastifyReply, work: (client: pg.PoolClient, driver: SessionDriver) => Promise<Result>) =>
+    change(
+      pool,
+      request,
+      reply,
+      async (client) => {
+        try {
+          // The driver of the session, held until the change is written: an unlinking of the card or a closing of
+          // the access that runs beside this request waits for it, and one that got there first is seen here.
+          return await work(client, await sessionDriver(client, request.auth, { lock: true }));
+        } catch (error) {
+          throw journalRefusal(error);
+        }
+      },
+      CONSTRAINTS,
+    );
+
+  /** The page of a list a query asks for; null when the reply (400) was sent. */
+  const pageOf = async (request: FastifyRequest<{ Querystring: FormsQuery }>, reply: FastifyReply, max: number): Promise<{ tripId?: string; limit?: number; before?: string } | null> => {
+    const limit = request.query.limit === undefined ? undefined : Number(request.query.limit);
+    if ((limit !== undefined && limit > max) || (request.query.before !== undefined && !isDay(request.query.before.slice(0, 10)))) {
+      await reply.code(400).send({ error: "bad_request" });
+      return null;
+    }
+    return { tripId: request.query.tripId, limit, before: request.query.before };
+  };
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Expenses
+
+  // What the forms of an expense and of an exchange offer: the categories he may pick now, each with where an
+  // expense of it would go (the server decides that; the form only says it), the currencies in use, his trip on the
+  // road with its loads, the days he may date an entry, and the reference rates of a day (today unless asked): the
+  // form of an exchange shows the rate of the day beside the one his two amounts make.
+  app.get<{ Querystring: { day?: string } }>("/api/me/expense-options", { ...drivers, schema: { querystring: OPTIONS_QUERY } }, async (request, reply) => {
+    const companyId = request.auth!.company.id;
+    const today = businessDay(now(), timeZone);
+    const day = request.query.day ?? today;
+    if (!isDay(day) || day > today) return reply.code(400).send({ error: "bad_request" });
+    const driver = await driverOf(request, reply);
+    if (!driver) return reply;
+    const trip = await tripInTransit(pool, companyId, driver.id);
+    const settings = await pool.query<{ closed_through: string | null }>("SELECT to_char(closed_through, 'YYYY-MM-DD') AS closed_through FROM company_settings WHERE company_id = $1", [companyId]);
+    const closedThrough = settings.rows[0]?.closed_through ?? null;
+    const earliest = earliestDriverDay(trip, today);
+    // The first day of the open period, when that is later.
+    const opened = closedThrough === null ? earliest : daysBefore(closedThrough, -1);
+    const currencies = await pool.query<{ code: string; minor_exponent: number; name_ru: string; name_uz: string }>(
+      `SELECT c.code, c.minor_exponent, c.name_ru, c.name_uz
+         FROM company_currencies cc JOIN currencies c ON c.code = cc.currency_code
+        WHERE cc.company_id = $1 AND cc.is_active
+        ORDER BY (c.code = 'USD') DESC, c.code`,
+      [companyId],
+    );
+    return {
+      today,
+      earliestDate: opened > earliest ? opened : earliest,
+      trip: trip ? { ...myTrip(trip), loads: await driverLoads(pool, companyId, trip.id) } : null,
+      categories: await driverCategories(pool, companyId, trip),
+      currencies: currencies.rows.map((row) => ({ code: row.code, minorExponent: row.minor_exponent, nameRu: row.name_ru, nameUz: row.name_uz })),
+      rates: { day, rates: (await effectiveRates(pool, companyId, day)).map((rate) => ({ currency: rate.currency, unitsPerUsd: rate.unitsPerUsd })) },
+    };
+  });
+
+  // His own expenses that stand, newest first: of one trip, or all of them.
+  app.get<{ Querystring: FormsQuery }>("/api/me/expenses", { ...drivers, schema: { querystring: FORMS_QUERY } }, async (request, reply) => {
+    const page = await pageOf(request, reply, EXPENSES_PAGE_MAX);
+    if (!page) return reply;
+    const driver = await driverOf(request, reply);
+    if (!driver) return reply;
+    const today = businessDay(now(), timeZone);
+    return { today, ...(await driverExpenses(pool, request.auth!.company.id, driver.id, today, page)) };
+  });
+
+  // "I spent": the expense lands in his trip by itself. Asked a second time with the same ids it writes nothing.
+  app.post<{ Body: DriverExpenseBody }>("/api/me/expenses", { ...drivers, schema: { body: EXPENSE_CREATE_BODY } }, async (request, reply) => {
+    const result = await act(request, reply, (client, driver) => recordDriverExpense(client, acting(request), driver.id, request.body));
+    if (reply.sent || !result) return reply;
+    return reply.code(result.created ? 201 : 200).send({ expense: result.expense });
+  });
+
+  // He corrects his own expense, while he may (409 `locked` after), and only what his form showed (409 `changed`).
+  app.put<{ Params: { id: string }; Body: DriverExpenseEdit }>("/api/me/expenses/:id", { ...drivers, schema: { params: FORM_PARAMS, body: EXPENSE_EDIT_BODY } }, async (request, reply) => {
+    const expense = await act(request, reply, (client, driver) => correctDriverExpense(client, acting(request), driver.id, request.params.id, request.body));
+    if (reply.sent) return reply;
+    return { expense };
+  });
+
+  app.post<{ Params: { id: string }; Body: { currentDocumentId: string } }>("/api/me/expenses/:id/cancel", { ...drivers, schema: { params: FORM_PARAMS, body: CANCEL_BODY } }, async (request, reply) => {
+    const expense = await act(request, reply, (client, driver) => cancelDriverExpense(client, acting(request), driver.id, request.params.id, request.body.currentDocumentId));
+    if (reply.sent) return reply;
+    return { expense };
+  });
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Exchanges
+
+  // His own exchanges that stand, newest first: of one trip, or all of them.
+  app.get<{ Querystring: FormsQuery }>("/api/me/exchanges", { ...drivers, schema: { querystring: FORMS_QUERY } }, async (request, reply) => {
+    const page = await pageOf(request, reply, EXCHANGES_PAGE_MAX);
+    if (!page) return reply;
+    const driver = await driverOf(request, reply);
+    if (!driver) return reply;
+    const today = businessDay(now(), timeZone);
+    return { today, ...(await driverExchanges(pool, request.auth!.company.id, driver.id, today, page)) };
+  });
+
+  // "I gave this much and got this much": the rate follows by itself, and what it lost against the reference rate
+  // is a cost of the trip he is on the road with.
+  app.post<{ Body: ExchangeCreateBody }>("/api/me/exchanges", { ...drivers, schema: { body: EXCHANGE_CREATE_BODY } }, async (request, reply) => {
+    const result = await act(request, reply, (client, driver) => recordExchange(client, acting(request), driver.id, request.body));
+    if (reply.sent || !result) return reply;
+    return reply.code(result.created ? 201 : 200).send({ exchange: result.exchange });
+  });
+
+  app.put<{ Params: { id: string }; Body: ExchangeEditBody }>("/api/me/exchanges/:id", { ...drivers, schema: { params: FORM_PARAMS, body: EXCHANGE_EDIT_BODY } }, async (request, reply) => {
+    const exchange = await act(request, reply, async (client, driver) => toMyExchange(await correctExchange(client, acting(request), { driverId: driver.id }, request.params.id, request.body), businessDay(now(), timeZone)));
+    if (reply.sent) return reply;
+    return { exchange };
+  });
+
+  app.post<{ Params: { id: string }; Body: { currentDocumentId: string } }>("/api/me/exchanges/:id/cancel", { ...drivers, schema: { params: FORM_PARAMS, body: CANCEL_BODY } }, async (request, reply) => {
+    const exchange = await act(request, reply, async (client, driver) => toMyExchange(await cancelExchange(client, acting(request), { driverId: driver.id }, request.params.id, request.body.currentDocumentId), businessDay(now(), timeZone)));
+    if (reply.sent) return reply;
+    return { exchange };
+  });
+
+  // -------------------------------------------------------------------------------------------------------------
+  // The trip
+
+  // The odometer at the start of the trip he is on the road with, while nobody has entered it: the owner may have
+  // left it empty when he sent the trip on its way. Entered once; the owner and the admin correct it afterwards (the
+  // odometer at the end is asked when the trip is closed).
+  app.patch<{ Body: { odometerStartKm: number } }>("/api/me/trip", { ...drivers, schema: { body: TRIP_BODY } }, async (request, reply) => {
+    const companyId = request.auth!.company.id;
+    const trip = await act(request, reply, async (client, driver) => {
+      // The row of the trip, locked: two entries at once go one after the other.
+      const found = await client.query<{ id: string; odometer_start_km: number | null }>("SELECT id, odometer_start_km FROM trips WHERE company_id = $1 AND driver_id = $2 AND status = 'in_transit' FOR UPDATE", [companyId, driver.id]);
+      const current = found.rows[0];
+      if (!current) throw conflict("no_trip");
+      // The same reading sent again is no news; another one is not his to overwrite.
+      if (current.odometer_start_km !== null && current.odometer_start_km !== request.body.odometerStartKm) throw conflict("already_set");
+      if (current.odometer_start_km === null) await client.query("UPDATE trips SET odometer_start_km = $3 WHERE company_id = $1 AND id = $2", [companyId, current.id, request.body.odometerStartKm]);
+      return myTrip((await tripInTransit(client, companyId, driver.id))!);
+    });
+    if (reply.sent) return reply;
+    return { trip };
   });
 }

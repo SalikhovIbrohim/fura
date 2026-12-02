@@ -36,12 +36,26 @@ export type MyAdvance = {
 export type Balance = { currency: string; amountMinor: string; usdMinor: string; todayUsdMinor: string; negative: boolean };
 export type Pending = { currency: string; amountMinor: string; usdMinor: string };
 export type Wallet = { balances: Balance[]; pending: Pending[]; netUsdMinor: string; carryingUsdMinor: string; pendingUsdMinor: string; overdrawn: boolean };
-export type Movement = { documentId: string; kind: string; docDate: string; currency: string; amountMinor: string; usdMinor: string; trip: { id: number; number: number } | null; createdAt: string; createdBy: string | null };
+export type Movement = {
+  documentId: string;
+  kind: string;
+  docDate: string;
+  currency: string;
+  amountMinor: string;
+  usdMinor: string;
+  trip: { id: number; number: number } | null;
+  /** The form that made the movement: an expense (with its category) or an exchange. */
+  expenseId: string | null;
+  category: { nameRu: string; nameUz: string; parent: { nameRu: string; nameUz: string } | null } | null;
+  exchangeId: string | null;
+  createdAt: string;
+  createdBy: string | null;
+};
 export type WalletDriver = { id: number; name: string; isActive: boolean; hasAccount: boolean; trip: { id: number; number: number } | null };
 export type Wallets = { today: string; closedThrough: string | null; drivers: Array<{ driver: WalletDriver; wallet: Wallet }>; totals: { netUsdMinor: string; pendingUsdMinor: string } };
 export type DriverPage = { today: string; closedThrough: string | null; driver: WalletDriver; wallet: Wallet; advances: Advance[]; movements: Movement[]; nextBefore: string | null };
 export type MyWallet = { today: string; wallet: Wallet; advances: MyAdvance[]; movements: Movement[]; nextBefore: string | null };
-export type MyDriver = { today: string; driver: { id: number; name: string }; trip: { number: number; truckPlate: string; startedOn: string } | null };
+export type MyDriver = { today: string; driver: { id: number; name: string }; trip: { id: number; number: number; truckPlate: string; startedOn: string; odometerStartKm: number | null } | null };
 
 export type AdvanceBody = { id: string; documentId: string; driverId: number; tripId?: number | null; docDate: string; currency: string; amountMinor: string };
 export type ReturnBody = { documentId: string; docDate: string; currency: string; amountMinor: string };

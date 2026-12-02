@@ -83,8 +83,12 @@ export const magnitude = (minor: string): string => (minor.startsWith("-") ? min
 
 /** What an expense is tied to. An expense of the cash desk is of a truck or of the company; of a trip, a driver's. */
 export type ExpenseScope = "trip" | "truck" | "company";
-/** Who picks the category: the driver in the expense form of a trip, the owner (or the admin) at the cash desk. */
-export type Picker = "driver" | "owner";
+/**
+ * Who picks the category: the driver in the expense form of a trip, the owner (or the admin) at the cash desk, or
+ * "anyone": the owner or the admin moving an expense a driver paid to where it belongs, when the server does not ask
+ * whose category it is to pick.
+ */
+export type Picker = "driver" | "owner" | "anyone";
 
 const SCOPE_SETTING = { trip: "scopeTrip", truck: "scopeTruck", company: "scopeCompany" } as const;
 
@@ -105,7 +109,7 @@ export type CategoryChoice = { category: CategoryNode; subcategories: Category[]
  */
 export function pickableCategories(tree: readonly CategoryNode[], who: Picker, scope: ExpenseScope, keepId: number | null = null): CategoryChoice[] {
   const mayPick = (item: Category): boolean =>
-    item.id === keepId || (item.isActive && item.systemCode !== "salary" && (who === "owner" ? item.allowOwner : item.allowDriver) && item[SCOPE_SETTING[scope]]);
+    item.id === keepId || (item.isActive && item.systemCode !== "salary" && (who === "anyone" || (who === "owner" ? item.allowOwner : item.allowDriver)) && item[SCOPE_SETTING[scope]]);
   const choices: CategoryChoice[] = [];
   for (const category of tree) {
     const kept = category.subcategories.find((sub) => sub.id === keepId);

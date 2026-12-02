@@ -107,6 +107,11 @@ export type CashKind = (typeof CASH_KINDS)[number];
  * moves between the desk and the drivers: the issue of an advance and the return of money from a wallet.
  */
 export type CashListedKind = CashKind | "client_payment" | "advance_issue" | "wallet_return";
+/**
+ * What the routes of one document answer with (a correction, a cancellation, the history): what the desk lists, and
+ * an expense a driver paid from his wallet, which is corrected through the same routes and is never in the list.
+ */
+export type OperationKind = CashListedKind | "driver_expense";
 
 /**
  * The cash desk in one currency. Amounts are decimal strings of minor units (tiyin, kopecks, cents), never numbers:
@@ -127,12 +132,13 @@ type CategoryName = { id: number; nameRu: string; nameUz: string };
  * `replacedBy` on a corrected one, `reverses` on a reversal. `createdBy` and `hiddenBy` are names; null is the system.
  * A payment of a client names the client; `paymentId` is the payment whose current document this is, and the amount
  * is what came into the desk, in the currency it came in. The issue of an advance and a return from a wallet name the
- * driver; `advanceId` is the advance whose current document of issue this is.
+ * driver; `advanceId` is the advance whose current document of issue this is. An expense a driver paid from his wallet
+ * (kind "driver_expense") names the driver too, and its amount is what it did to his wallet.
  */
 export type CashOperation = {
   id: string;
   seq: string;
-  kind: CashListedKind | "reversal";
+  kind: OperationKind | "reversal";
   docDate: string;
   currency: string;
   amountMinor: string;
@@ -154,7 +160,7 @@ export type CashOperation = {
   hiddenAt: string | null;
   hiddenBy: string | null;
   replacedBy: string | null;
-  reverses: { id: string; kind: CashListedKind } | null;
+  reverses: { id: string; kind: OperationKind } | null;
 };
 
 /** A page of operations, newest first; `nextBefore` asks for the page after it, null when there is none. */
@@ -167,6 +173,8 @@ export type CashMoneyInput = { id: string; docDate: string; currency: string; am
  * trip when its category asks for one; tied to a truck, the truck; tied to the company, nothing.
  */
 export type CashExpenseInput = CashMoneyInput & { categoryId: number; scope: "trip" | "truck" | "company"; truckId: number | null; tripId: number | null; loadId: string | null };
+/** The correction of an expense a driver paid may say its litres and odometer, when its category asks for them. */
+export type ExpenseCorrection = CashExpenseInput & { litersMilli?: string; odometerKm?: number };
 
 export const TRIP_STATUSES = ["created", "in_transit", "closed_by_driver", "confirmed"] as const;
 export type TripStatus = (typeof TRIP_STATUSES)[number];
@@ -227,21 +235,83 @@ export type Load = {
 export const PAYMENT_STATUSES = ["unpaid", "partial", "paid"] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
-/** An expense of a trip that stands: from the cash desk, or (later) from the driver's wallet. */
-export type TripExpense = {
+export const PROOF_STATUSES = ["not_required", "waiting", "received"] as const;
+export type ProofStatus = (typeof PROOF_STATUSES)[number];
+export type ExpenseScope = "trip" | "truck" | "company";
+
+/** The litres of a fuel expense, in thousandths as a decimal string ("45500" is 45.5 litres), and the odometer in kilometres. */
+export type Fuel = { litersMilli: string; odometerKm: number };
+
+/**
+ * An expense that stands, from the cash desk or from a driver's wallet. `documentId` is its current document,
+ * `usdMinor` what it is worth in US cents at the reference rate of its day. `paidFrom` says whose money it was, and
+ * `driver` whose wallet. `proofStatus` is "waiting" while its category asks for a proof that has not come; `fuel` is
+ * there when its category asks for litres and an odometer.
+ */
+export type Expense = {
   id: string;
   documentId: string;
   docDate: string;
-  category: CategoryName & { parent: CategoryName | null };
+  category: CategoryName & { parent: CategoryName | null; systemCode: "salary" | "other" | null };
   paidFrom: "cash" | "wallet";
+  driver: { id: number; name: string } | null;
+  scope: ExpenseScope;
+  trip: { id: number; number: number } | null;
+  truck: { id: number; plate: string } | null;
   loadId: string | null;
   currency: string;
   amountMinor: string;
   usdMinor: string;
+  proofStatus: ProofStatus;
+  fuel: Fuel | null;
+  createdAt: string;
+  createdBy: string | null;
+  hiddenAt: string | null;
 };
 
+/** An expense of a trip that stands. */
+export type TripExpense = Expense;
+
+/** A page of expenses, newest first; `totals` are those of every expense the filter picks, not of the page alone. */
+export type Expenses = { today: string; closedThrough: string | null; expenses: Expense[]; nextBefore: string | null; totals: { count: number; usdMinor: string } };
+
+/**
+ * The rate of an exchange: "1 `base` = `actual` `quote`" as its two amounts make it, beside "1 `base` = `reference`
+ * `quote`" by the reference rates of its day. Decimal strings with four digits after the point.
+ */
+export type ExchangeRate = { base: string; quote: string; actual: string; reference: string };
+
+/**
+ * An exchange a driver made in his wallet. `fromUsdMinor` and `toUsdMinor` are what he gave and got in US cents at the
+ * reference rates of that day; `fxUsdMinor` is what the exchange lost against them (above zero) or gained (below): a
+ * cost of `trip`, or of the company when he was not on the road.
+ */
+export type Exchange = {
+  id: string;
+  documentId: string;
+  docDate: string;
+  driver: { id: number; name: string };
+  trip: { id: number; number: number } | null;
+  fromCurrency: string;
+  fromAmountMinor: string;
+  toCurrency: string;
+  toAmountMinor: string;
+  fromUsdMinor: string;
+  toUsdMinor: string;
+  fxUsdMinor: string;
+  rate: ExchangeRate;
+  createdAt: string;
+  createdBy: string | null;
+  hiddenAt: string | null;
+};
+
+export type Exchanges = { today: string; closedThrough: string | null; exchanges: Exchange[]; nextBefore: string | null; totals: { count: number; fxUsdMinor: string } };
+
+/** What a form of an exchange sends. `documentId` is the id of the document the request writes: a new one for every correction. */
+export type ExchangeInput = { documentId: string; docDate: string; fromCurrency: string; fromAmountMinor: string; toCurrency: string; toAmountMinor: string };
+
 /** The page of a trip, with the server's "today" and the day the periods are closed through, for its forms. */
-export type TripDetail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; totals: TripTotals; today: string; closedThrough: string | null };
+export type TripDetail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; exchanges: Exchange[]; totals: TripTotals; today: string; closedThrough: string | null };
 
 export type TripInput = { truckId: number; driverId: number; number?: number; salaryMinor?: string; odometerStartKm?: number | null };
 /** What the form of a load sends. `documentId` is the id of the accrual the request writes: a new one for every correction. */
@@ -391,6 +461,10 @@ export type WalletMovement = {
   amountMinor: string;
   usdMinor: string;
   trip: { id: number; number: number } | null;
+  /** The form that made the movement: an expense (with its category), or an exchange (it makes two movements). */
+  expenseId: string | null;
+  category: { nameRu: string; nameUz: string; parent: { nameRu: string; nameUz: string } | null } | null;
+  exchangeId: string | null;
   createdAt: string;
   createdBy: string | null;
 };
@@ -438,8 +512,76 @@ export type MyAdvance = {
 /** The driver's own wallet: what he holds, what waits for his confirmation, what moved. */
 export type MyWallet = { today: string; wallet: Wallet; advances: MyAdvance[]; movements: WalletMovement[]; nextBefore: string | null };
 
+/** The driver's trip on the road as his screens show it. `odometerStartKm` is null until somebody has entered it. */
+export type MyTrip = { id: number; number: number; truckPlate: string; startedOn: string; odometerStartKm: number | null };
+
 /** Who the signed-in driver is, and the trip he is on the road with, when there is one. */
-export type MyDriver = { today: string; driver: { id: number; name: string }; trip: { number: number; truckPlate: string; startedOn: string } | null };
+export type MyDriver = { today: string; driver: { id: number; name: string }; trip: MyTrip | null };
+
+/**
+ * A category the driver may pick now. `scope` is where the server will put an expense of it (his trip, the truck of
+ * his trip, or the company): the form only says it. `proof` is what it will ask for afterwards.
+ */
+export type OptionCategory = { id: number; nameRu: string; nameUz: string; scope: ExpenseScope; proof: Proof; hasFuelFields: boolean; hasLoadField: boolean };
+/** A line of the first list of the driver's form: a category to pick, or a heading with the subcategories to pick under it. */
+export type OptionGroup = (OptionCategory & { subcategories: [] }) | { id: number; nameRu: string; nameUz: string; subcategories: OptionCategory[] };
+/** A load of the driver's trip, by its route and client: what a dispatcher's commission is picked by. */
+export type OptionLoad = { id: string; client: string; fromCity: { nameRu: string; nameUz: string }; toCity: { nameRu: string; nameUz: string } };
+
+/**
+ * What the driver's forms offer: the categories with a place now, the currencies in use, his trip with its loads, the
+ * days an entry may carry (`earliestDate` to `today`), and the reference rates of `rates.day`.
+ */
+export type ExpenseOptions = {
+  today: string;
+  earliestDate: string;
+  trip: (MyTrip & { loads: OptionLoad[] }) | null;
+  categories: OptionGroup[];
+  currencies: Array<{ code: string; minorExponent: number; nameRu: string; nameUz: string }>;
+  rates: { day: string; rates: Array<{ currency: string; unitsPerUsd: string | null }> };
+};
+
+/**
+ * An expense as its driver sees it. `documentId` is its current document: a correction and a cancellation send it
+ * back, so he changes what he was shown. `editable`: he may still correct or cancel it.
+ */
+export type MyExpense = {
+  id: string;
+  documentId: string;
+  docDate: string;
+  category: Expense["category"];
+  scope: ExpenseScope;
+  trip: { id: number; number: number } | null;
+  truckPlate: string | null;
+  loadId: string | null;
+  currency: string;
+  amountMinor: string;
+  usdMinor: string;
+  proofStatus: ProofStatus;
+  fuel: Fuel | null;
+  hasFuelFields: boolean;
+  hasLoadField: boolean;
+  editable: boolean;
+  cancelled: boolean;
+};
+
+/** What the driver's form of an expense sends. The place is not in it: the server decides where the expense goes. */
+export type MyExpenseInput = { documentId: string; categoryId: number; docDate: string; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number; loadId?: string | null };
+
+/** An exchange as its driver sees it. */
+export type MyExchange = {
+  id: string;
+  documentId: string;
+  docDate: string;
+  trip: { id: number; number: number } | null;
+  fromCurrency: string;
+  fromAmountMinor: string;
+  toCurrency: string;
+  toAmountMinor: string;
+  rate: ExchangeRate;
+  editable: boolean;
+  cancelled: boolean;
+};
 
 /** What the Telegram Login Widget hands to the page; sent to the server as it is, the server checks `hash`. */
 export type TelegramWidgetUser = {
@@ -518,6 +660,12 @@ const ERROR_TEXT = {
   advance_changed: "error.advance_changed",
   trip_mismatch: "error.trip_mismatch",
   no_driver_card: "error.no_driver_card",
+  no_trip: "error.no_trip",
+  locked: "error.locked",
+  changed: "error.changed",
+  date_too_early: "error.date_too_early",
+  already_set: "error.already_set",
+  fuel_required: "error.fuel_required",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -653,7 +801,7 @@ export const addCashMoney = (kind: Exclude<CashKind, "cash_expense">, input: Cas
 export const addCashExpense = (input: CashExpenseInput & { expenseId: string }) =>
   request<{ operation: CashOperation }>("POST", "/api/cash/expenses", input).then((answer) => answer.operation);
 /** Corrects an expense: `input.id` is the id of the new document the correction writes. */
-export const changeCashExpense = (expenseId: string, input: CashExpenseInput) =>
+export const changeCashExpense = (expenseId: string, input: ExpenseCorrection) =>
   request<{ operation: CashOperation }>("PUT", `/api/cash/expenses/${expenseId}`, input).then((answer) => answer.operation);
 export const cancelCashDocument = (id: string) => request<{ operation: CashOperation }>("POST", `/api/cash/documents/${id}/cancel`).then((answer) => answer.operation);
 /** The versions of an operation, oldest first. */
@@ -723,3 +871,46 @@ export const fetchMyWallet = (options: { before?: string | null } = {}) => reque
  */
 export const confirmMyAdvance = (id: string, documentId: string, issueDocumentId: string) =>
   request<{ advance: MyAdvance }>("POST", `/api/me/advances/${id}/confirm`, { documentId, issueDocumentId }).then((answer) => answer.advance);
+
+/** What the driver's forms of an expense and of an exchange offer; with a day, the reference rates of that day. */
+export const fetchExpenseOptions = (day?: string) => request<ExpenseOptions>("GET", day === undefined ? "/api/me/expense-options" : `/api/me/expense-options?day=${encodeURIComponent(day)}`);
+/** The driver's own expenses that stand, newest first. */
+export const fetchMyExpenses = () => request<{ today: string; expenses: MyExpense[]; nextBefore: string | null }>("GET", "/api/me/expenses?limit=200").then((answer) => answer.expenses);
+/** A new expense from the wallet; `id` is the id of the expense itself, which stays when it is corrected. */
+export const addMyExpense = (input: MyExpenseInput & { id: string }) => request<{ expense: MyExpense }>("POST", "/api/me/expenses", input).then((answer) => answer.expense);
+/** `currentDocumentId` is the document the form showed: an expense corrected since is refused with `changed`. */
+export const changeMyExpense = (id: string, input: MyExpenseInput & { currentDocumentId: string }) => request<{ expense: MyExpense }>("PUT", `/api/me/expenses/${id}`, input).then((answer) => answer.expense);
+export const cancelMyExpense = (id: string, currentDocumentId: string) => request<{ expense: MyExpense }>("POST", `/api/me/expenses/${id}/cancel`, { currentDocumentId }).then((answer) => answer.expense);
+/** The driver's own exchanges that stand, newest first. */
+export const fetchMyExchanges = () => request<{ today: string; exchanges: MyExchange[]; nextBefore: string | null }>("GET", "/api/me/exchanges?limit=200").then((answer) => answer.exchanges);
+export const addMyExchange = (input: ExchangeInput & { id: string }) => request<{ exchange: MyExchange }>("POST", "/api/me/exchanges", input).then((answer) => answer.exchange);
+export const changeMyExchange = (id: string, input: ExchangeInput & { currentDocumentId: string }) => request<{ exchange: MyExchange }>("PUT", `/api/me/exchanges/${id}`, input).then((answer) => answer.exchange);
+export const cancelMyExchange = (id: string, currentDocumentId: string) => request<{ exchange: MyExchange }>("POST", `/api/me/exchanges/${id}/cancel`, { currentDocumentId }).then((answer) => answer.exchange);
+/** The odometer at the start of the trip the driver is on the road with, while nobody has entered it. */
+export const setMyOdometer = (odometerStartKm: number) => request<{ trip: MyTrip }>("PATCH", "/api/me/trip", { odometerStartKm }).then((answer) => answer.trip);
+
+/** The expenses that stand, for the owner and the admin: of a driver, of a trip, or (the admin alone) those that wait in "other". */
+export const fetchExpenses = (filter: { driverId?: number; tripId?: number; paidFrom?: "cash" | "wallet"; other?: boolean; before?: string | null; limit?: number } = {}) => {
+  const query = new URLSearchParams();
+  if (filter.driverId !== undefined) query.set("driverId", String(filter.driverId));
+  if (filter.tripId !== undefined) query.set("tripId", String(filter.tripId));
+  if (filter.paidFrom) query.set("paidFrom", filter.paidFrom);
+  if (filter.other) query.set("other", "1");
+  if (filter.before) query.set("before", filter.before);
+  if (filter.limit !== undefined) query.set("limit", String(filter.limit));
+  const text = query.toString();
+  return request<Expenses>("GET", text === "" ? "/api/expenses" : `/api/expenses?${text}`);
+};
+/** The exchanges that stand, for the owner and the admin: of a driver, or of a trip. */
+export const fetchExchanges = (filter: { driverId?: number; tripId?: number; before?: string | null; limit?: number } = {}) => {
+  const query = new URLSearchParams();
+  if (filter.driverId !== undefined) query.set("driverId", String(filter.driverId));
+  if (filter.tripId !== undefined) query.set("tripId", String(filter.tripId));
+  if (filter.before) query.set("before", filter.before);
+  if (filter.limit !== undefined) query.set("limit", String(filter.limit));
+  const text = query.toString();
+  return request<Exchanges>("GET", text === "" ? "/api/exchanges" : `/api/exchanges?${text}`);
+};
+/** The admin corrects an exchange; `currentDocumentId` is the document the form showed. */
+export const changeExchange = (id: string, input: ExchangeInput & { currentDocumentId: string }) => request<{ exchange: Exchange }>("PUT", `/api/exchanges/${id}`, input).then((answer) => answer.exchange);
+export const cancelExchange = (id: string, currentDocumentId: string) => request<{ exchange: Exchange }>("POST", `/api/exchanges/${id}/cancel`, { currentDocumentId }).then((answer) => answer.exchange);

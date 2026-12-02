@@ -203,8 +203,20 @@ describe("the categories an expense form offers", () => {
     expect(short(tree, "owner", "trip")).toEqual(["Топливо: Дизель, AdBlue", "Ремонт: Двигатель", "Шины", "Дорога и граница: Платные дороги, Граница", "Без действующих подкатегорий", "Другое"]);
   });
 
+  it("for the one who moves an expense a driver paid: every leaf tied to the place, whoever picks it in a form of his own", () => {
+    // The insurance is the owner's to pick and the food the driver's: both are places a driver's expense may be moved to.
+    expect(short(tree, "anyone", "truck")).toEqual(["Топливо: Дизель, AdBlue", "Ремонт: Двигатель, Мойка", "Шины", "Страховка", "Без действующих подкатегорий", "Другое"]);
+    expect(short(tree, "anyone", "trip")).toEqual(["Топливо: Дизель, AdBlue", "Ремонт: Двигатель, Мойка", "Шины", "Дорога и граница: Платные дороги, Граница", "Питание", "Без действующих подкатегорий", "Другое"]);
+    expect(short(tree, "anyone", "company")).toEqual(["Ремонт: Аренда бокса", "Связь и офис", "Другое"]);
+    // Everything either of the two may pick, and nothing more: the place still decides.
+    for (const scope of ["trip", "truck", "company"] as const) {
+      const leaves = (who: "owner" | "driver" | "anyone") => pickableCategories(tree, who, scope).flatMap((choice) => (choice.subcategories.length === 0 ? [choice.category.id] : choice.subcategories.map((item) => item.id)));
+      expect(new Set(leaves("anyone")), scope).toEqual(new Set([...leaves("owner"), ...leaves("driver")]));
+    }
+  });
+
   it("never the salary, never a category that is switched off, nor a subcategory of one", () => {
-    for (const who of ["owner", "driver"] as const) {
+    for (const who of ["owner", "driver", "anyone"] as const) {
       for (const scope of ["trip", "truck", "company"] as const) {
         const names = pickableCategories(tree, who, scope).flatMap((choice) => [choice.category.nameRu, ...choice.subcategories.map((item) => item.nameRu)]);
         expect(names, `${who} ${scope}`).not.toContain("Зарплата");

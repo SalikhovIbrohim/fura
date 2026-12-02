@@ -4,6 +4,7 @@ import type { Role } from "./accounts.js";
 import { ADVANCE_CONSTRAINTS, cancelAdvance } from "./advances.js";
 import { lockClients } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
+import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, categoryRule, fuelOfBody, proofAfterMove, requireTripFor, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { cancelPayment } from "./payments.js";
@@ -30,6 +31,12 @@ import { findTrip, requireLiveLoad, requireOpenTrip } from "./trips.js";
  * must be one that is tied to trips. A category with the load field (a dispatcher's commission) asks for a load of
  * that trip, one that stands; any other category takes none.
  *
+ * An expense a driver paid from his wallet (expenses.ts) is not money of the desk and is not in its list. But it is
+ * corrected and cancelled by the owner and the admin through the same two routes as an expense of the desk (PUT
+ * /api/cash/expenses/:expenseId, POST /api/cash/documents/:id/cancel), and shows its history through the third: it
+ * stays paid from the wallet of its driver whatever is corrected, its amount is then what it did to that wallet, and
+ * who may touch it follows the trip otherwise: the admin always, the owner until the trip is confirmed.
+ *
  * The owner and the admin read and write; a driver and the office get 403. Amounts travel as decimal strings of
  * minor units ("123456" is 1 234.56): a JSON number would have been through floating point. The ids of documents and
  * expenses are UUIDs the client makes, so a request sent twice is stored once.
@@ -44,6 +51,12 @@ export type CashKind = (typeof CASH_KINDS)[number];
  */
 export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return"] as const;
 export type CashListedKind = (typeof CASH_LISTED_KINDS)[number];
+/**
+ * The kinds of documents the routes of one document take (its correction, its cancellation, its history): those the
+ * desk lists, and an expense paid from a driver's wallet.
+ */
+export const OPERATION_KINDS = [...CASH_LISTED_KINDS, "driver_expense"] as const;
+export type OperationKind = (typeof OPERATION_KINDS)[number];
 
 const CASH_ROLES: readonly Role[] = ["admin", "owner"];
 
@@ -67,7 +80,8 @@ const EXPENSE_CREATE_BODY = {
   additionalProperties: false,
   properties: { ...EXPENSE_PROPERTIES, expenseId: UUID },
 } as const;
-const EXPENSE_EDIT_BODY = { type: "object", required: EXPENSE_REQUIRED, additionalProperties: false, properties: EXPENSE_PROPERTIES } as const;
+// The fuel fields: only on an expense paid from a wallet, whose category asks for them.
+const EXPENSE_EDIT_BODY = { type: "object", required: EXPENSE_REQUIRED, additionalProperties: false, properties: { ...EXPENSE_PROPERTIES, litersMilli: LITERS, odometerKm: ODOMETER } } as const;
 
 const ID_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
 const EXPENSE_PARAMS = { type: "object", required: ["expenseId"], properties: { expenseId: UUID } } as const;
@@ -92,6 +106,7 @@ const OPERATIONS_QUERY = {
 type MoneyBody = { id: string; docDate: string; currency: string; amountMinor: string };
 type ExpenseBody = MoneyBody & { categoryId: number; scope: Scope; truckId?: number | null; tripId?: number | null; loadId?: string | null };
 type ExpenseCreateBody = ExpenseBody & { expenseId: string };
+type ExpenseEditBody = ExpenseBody & { litersMilli?: string; odometerKm?: number };
 type OperationsQuery = { from?: string; to?: string; limit?: string; before?: string; hidden?: "0" | "1" };
 
 type Named = { id: number; nameRu: string; nameUz: string };
@@ -105,12 +120,14 @@ type Named = { id: number; nameRu: string; nameUz: string };
  * on a trip names the trip (with the number people know it by) and its truck, and `loadId` when it belongs to a load.
  * A payment of a client names the client, and `paymentId` is the payment whose current document this is. Its amount
  * is what came into the desk, in the currency it came in. The issue of an advance and a return from a wallet name the
- * driver; `advanceId` is the advance whose current document of issue this is.
+ * driver; `advanceId` is the advance whose current document of issue this is. An expense paid from a driver's wallet
+ * (kind "driver_expense": never in the list of the desk, answered by the routes of one document) names the driver
+ * too, and its amount is what it did to his wallet.
  */
 export type CashOperation = {
   id: string;
   seq: string;
-  kind: CashListedKind | "reversal";
+  kind: OperationKind | "reversal";
   docDate: string;
   currency: string;
   amountMinor: string;
@@ -130,13 +147,13 @@ export type CashOperation = {
   hiddenAt: string | null;
   hiddenBy: string | null;
   replacedBy: string | null;
-  reverses: { id: string; kind: CashListedKind } | null;
+  reverses: { id: string; kind: OperationKind } | null;
 };
 
 type OperationRow = {
   id: string;
   seq: string;
-  kind: CashListedKind | "reversal";
+  kind: OperationKind | "reversal";
   doc_date: string;
   currency: string;
   amount_minor: string;
@@ -165,7 +182,7 @@ type OperationRow = {
   hidden_by_name: string | null;
   replaced_by_document_id: string | null;
   reverses_document_id: string | null;
-  reverses_kind: CashListedKind | null;
+  reverses_kind: OperationKind | null;
 };
 
 /**
@@ -173,7 +190,8 @@ type OperationRow = {
  * and their reversals. The amounts are those of the cash line; the category, the truck, the trip and the load are
  * those of the expense line of the document itself, so an earlier version of a corrected expense shows what it said
  * then; the client of a payment is that of the line of the client's debt of the document itself, for the same reason,
- * and so is the driver of an advance or of a return: that of the line of advance_pending or of the wallet.
+ * and so is the driver of an advance or of a return: that of the line of advance_pending or of the wallet. An expense
+ * paid from a wallet has no line of the cash account: its amounts are those of its wallet line.
  */
 const OPERATIONS_SQL = `
   SELECT d.id, d.seq, d.kind, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date,
@@ -190,7 +208,7 @@ const OPERATIONS_SQL = `
     JOIN LATERAL (
            SELECT l.currency_code AS currency, sum(l.amount_minor) AS amount_minor, sum(l.usd_minor) AS usd_minor
              FROM entry_lines l
-            WHERE l.document_id = d.id AND l.account = 'cash'
+            WHERE l.document_id = d.id AND l.account = CASE WHEN COALESCE(target.kind, d.kind) = 'driver_expense' THEN 'driver_wallet' ELSE 'cash' END
             GROUP BY l.currency_code
             ORDER BY l.currency_code
             LIMIT 1
@@ -256,10 +274,10 @@ function toOperation(row: OperationRow): CashOperation {
 
 type Queryable = pg.Pool | pg.PoolClient;
 
-/** The documents of the cash desk among those named, in the order of writing. */
+/** The documents of the cash desk, and the expenses paid from wallets, among those named, in the order of writing. */
 async function operationsById(db: Queryable, companyId: string, ids: readonly string[]): Promise<CashOperation[]> {
   if (ids.length === 0) return [];
-  const result = await db.query<OperationRow>(`${OPERATIONS_SQL} AND d.id = ANY($3::uuid[]) ORDER BY d.seq`, [companyId, [...CASH_LISTED_KINDS], [...ids]]);
+  const result = await db.query<OperationRow>(`${OPERATIONS_SQL} AND d.id = ANY($3::uuid[]) ORDER BY d.seq`, [companyId, [...OPERATION_KINDS], [...ids]]);
   return result.rows.map(toOperation);
 }
 
@@ -267,20 +285,7 @@ async function operationsById(db: Queryable, companyId: string, ids: readonly st
 const CONSTRAINTS: Record<string, Refusal> = {
   ...DOCUMENT_CONSTRAINTS,
   ...ADVANCE_CONSTRAINTS,
-  expenses_pkey: conflict("id_conflict"),
-  expenses_company_id_key: conflict("id_conflict"),
-  expenses_document_key: conflict("id_conflict"),
-  expenses_category_active: conflict("inactive"),
-  expenses_category_leaf: conflict("category_not_allowed"),
-  expenses_category_salary: conflict("category_not_allowed"),
-  expenses_category_fkey: notFound(),
-  expenses_truck_fkey: notFound(),
-  expenses_trip_fkey: notFound(),
-  expenses_trip_truck_fkey: notFound(),
-  expenses_load_fkey: notFound(),
-  // A load of another trip is, for this expense, no load at all.
-  expenses_load_trip_fkey: notFound(),
-  expenses_currency_fkey: badRequest(),
+  ...EXPENSE_CONSTRAINTS,
 };
 
 export type CashRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string };
@@ -327,9 +332,12 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
 
   /**
    * A category an expense of the cash desk may go to: of this company, in use (and its category too, when it is a
-   * subcategory), a leaf, one the owner may pick, tied to what the expense is tied to. Never the salary.
+   * subcategory), a leaf, one the owner may pick, tied to what the expense is tied to. Never the salary. With
+   * `wallet`, the category an expense a driver paid is moved to by the owner or the admin: the same, except that who
+   * may pick it in a form of his own is not asked (the driver had no right entry to pick, and the one who corrects
+   * knows where the expense belongs).
    */
-  const requireCategory = async (client: pg.PoolClient, companyId: string, categoryId: number, scope: Scope): Promise<void> => {
+  const requireCategory = async (client: pg.PoolClient, companyId: string, categoryId: number, scope: Scope, wallet = false): Promise<void> => {
     const found = await client.query<{
       is_active: boolean;
       allow_owner: boolean;
@@ -353,7 +361,7 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     if (!category) throw notFound();
     if (!category.is_active || category.parent_active === false) throw conflict("inactive");
     const tied = scope === "trip" ? category.scope_trip : scope === "truck" ? category.scope_truck : category.scope_company;
-    if (category.system_code === "salary" || !category.allow_owner || category.has_subcategories || !tied) throw conflict("category_not_allowed");
+    if (category.system_code === "salary" || (!wallet && !category.allow_owner) || category.has_subcategories || !tied) throw conflict("category_not_allowed");
   };
 
   /** What an expense is tied to, as its body says it. */
@@ -398,11 +406,17 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     return trip.truckId;
   };
 
-  /** Dr expense (the category; the truck when it is tied to one; the trip and the load when it is of a trip) / Cr cash. */
-  const expenseLines = (body: ExpenseBody, place: Place, truckId: string | number | null): LineInput[] => [
-    { account: "expense", currency: body.currency, amountMinor: BigInt(body.amountMinor), categoryId: body.categoryId, tripId: place.tripId, truckId, loadId: place.loadId },
-    { account: "cash", currency: body.currency, amountMinor: -BigInt(body.amountMinor) },
-  ];
+  /**
+   * Dr expense (the category; the truck when it is tied to one; the trip and the load when it is of a trip) / Cr cash.
+   * With `driverId`, an expense paid from that driver's wallet: the expense line names him, and the credit is his wallet.
+   */
+  const expenseLines = (body: ExpenseBody, place: Place, truckId: string | number | null, driverId: string | null = null): LineInput[] =>
+    driverId !== null
+      ? walletExpenseLines({ ...body, driverId }, { tripId: place.tripId, truckId, loadId: place.loadId })
+      : [
+          { account: "expense", currency: body.currency, amountMinor: BigInt(body.amountMinor), categoryId: body.categoryId, tripId: place.tripId, truckId, loadId: place.loadId },
+          { account: "cash", currency: body.currency, amountMinor: -BigInt(body.amountMinor) },
+        ];
 
   // The balance: every currency the company works with, and any other that has ever moved through the desk.
   app.get("/api/cash", cashiers, async (request) => {
@@ -526,22 +540,37 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     return reply.code(result.created ? 201 : 200).send({ operation: result.operation });
   });
 
-  // The correction: the old document is reversed, a new one is written, the expense is changed and pointed at it.
-  app.put<{ Params: { expenseId: string }; Body: ExpenseBody }>(
+  // The correction: the old document is reversed, a new one is written, the expense is changed and pointed at it. An
+  // expense of the desk and an expense a driver paid from his wallet are both corrected here; whose money it was is
+  // not for a correction to change.
+  app.put<{ Params: { expenseId: string }; Body: ExpenseEditBody }>(
     "/api/cash/expenses/:expenseId",
     { ...cashiers, schema: { params: EXPENSE_PARAMS, body: EXPENSE_EDIT_BODY } },
     async (request, reply) => {
       const body = request.body;
       const companyId = request.auth!.company.id;
+      const role = request.auth!.role;
       const operation = await act(request, reply, async (client) => {
         const place = placeOf(body);
+        const fuel = fuelOfBody(body);
         // Locked first: two corrections of one expense go one after the other.
-        const found = await client.query<{ document_id: string; category_id: string; scope: string; trip_id: string | null; truck_id: string | null; load_id: string | null; currency_code: string }>(
-          "SELECT document_id, category_id, scope, trip_id, truck_id, load_id, currency_code FROM expenses WHERE company_id = $1 AND id = $2 AND paid_from = 'cash' FOR UPDATE",
-          [companyId, request.params.expenseId],
-        );
+        const found = await client.query<{
+          document_id: string;
+          category_id: string;
+          paid_from: "cash" | "wallet";
+          driver_id: string | null;
+          scope: string;
+          trip_id: string | null;
+          truck_id: string | null;
+          load_id: string | null;
+          currency_code: string;
+          proof_status: "not_required" | "waiting" | "received";
+        }>("SELECT document_id, category_id, paid_from, driver_id, scope, trip_id, truck_id, load_id, currency_code, proof_status FROM expenses WHERE company_id = $1 AND id = $2 FOR UPDATE", [companyId, request.params.expenseId]);
         const expense = found.rows[0];
         if (!expense) throw notFound();
+        const wallet = expense.paid_from === "wallet";
+        // Litres and an odometer are said of what a driver bought on the road: an expense of the desk has none.
+        if (!wallet && fuel !== null) throw badRequest();
         // A commission moved from one load to another touches both: the new one is locked as a load that stands, the
         // old one by the lines of the reversal. Everything else that holds one load and waits for another (the
         // allocation of payments: allocations.ts) has locked the client of the loads first, and so does this: without
@@ -554,9 +583,20 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
             owners.rows.map((row) => row.client_id),
           );
         }
+        /**
+         * A trip the correction changes the figures of. An expense of the desk: the trip must be open. An expense a
+         * driver paid: the admin always may, the owner until the trip is confirmed; and the trip is one of that driver.
+         */
+        const tripOf = async (tripId: number | string) => {
+          if (!wallet) return requireOpenTrip(client, companyId, tripId);
+          const trip = await requireTripFor(client, companyId, tripId, role);
+          if (trip.driverId !== expense.driver_id) throw conflict("trip_mismatch");
+          return trip;
+        };
 
         let documentId = expense.document_id;
         const again = documentId === body.id;
+        const sameCategory = String(body.categoryId) === expense.category_id;
         let truckId: string | number | null;
         if (again) {
           // The expense points at this document already: the same correction, asked for again. It is compared with
@@ -566,29 +606,40 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
           documentId = previous.rows[0].id;
           truckId = await truckOf(client, companyId, place, false);
         } else {
-          // A correction changes the figures of the trip the expense was on and of the trip it goes to: both must be open.
+          // A correction changes the figures of the trip the expense was on and of the trip it goes to: both must take it.
           const sameTrip = String(place.tripId) === String(expense.trip_id);
-          if (expense.trip_id !== null && !sameTrip) await requireOpenTrip(client, companyId, expense.trip_id);
-          truckId = await truckOf(client, companyId, place, true);
+          if (expense.trip_id !== null && !sameTrip) await tripOf(expense.trip_id);
+          truckId = place.tripId === null ? place.truckId : (await tripOf(place.tripId)).truckId;
           // What the correction changes must be allowed now; what it leaves as it was is not asked again, so an old
           // expense whose category or truck has been switched off since can still have its amount corrected.
-          const sameCategory = String(body.categoryId) === expense.category_id;
           if (body.currency !== expense.currency_code) await requireCurrency(client, companyId, body.currency);
-          if (!sameCategory || body.scope !== expense.scope) await requireCategory(client, companyId, body.categoryId, body.scope);
+          if (!sameCategory || body.scope !== expense.scope) await requireCategory(client, companyId, body.categoryId, body.scope, wallet);
           if (place.scope === "truck" && String(place.truckId) !== expense.truck_id) await requireActive(client, "trucks", companyId, place.truckId!);
           if (!sameCategory || !sameTrip || place.loadId !== expense.load_id) await requireLoad(client, companyId, body, place);
+        }
+        // What the category of a wallet expense says of its form: the fuel fields are given, or the expense has them
+        // already (they hang on the expense, and stay with it whatever category it goes through).
+        const rule = wallet ? await categoryRule(client, companyId, body.categoryId) : null;
+        if (wallet && !again) {
+          if (!rule) throw notFound();
+          if (!rule.hasFuelFields && fuel !== null) throw badRequest();
+          // No litres were ever said of this expense: the one who moves it to a fuel category says them.
+          if (rule.hasFuelFields && fuel === null && (await storedFuel(client, companyId, request.params.expenseId)) === null) throw conflict("fuel_required");
         }
         const replaced = await replaceDocument(client, {
           ...acting(request),
           documentId,
-          document: { id: body.id, docDate: body.docDate, tripId: place.tripId, truckId, lines: expenseLines(body, place, truckId) },
+          document: { id: body.id, docDate: body.docDate, tripId: place.tripId, truckId, lines: expenseLines(body, place, truckId, expense.driver_id) },
         });
         if (replaced.created) {
-          // The form keeps its id: files and fuel details hang on it, not on the document.
+          // The form keeps its id: files and fuel details hang on it, not on the document. A proof that is awaited
+          // follows the category: an expense moved to one that asks for none waits for none.
+          const proofStatus = wallet && !sameCategory ? proofAfterMove(expense.proof_status, rule!.proof) : expense.proof_status;
           await client.query(
-            "UPDATE expenses SET document_id = $3, category_id = $4, scope = $5, trip_id = $6, truck_id = $7, load_id = $8, amount_minor = $9, currency_code = $10 WHERE company_id = $1 AND id = $2",
-            [companyId, request.params.expenseId, body.id, body.categoryId, body.scope, place.tripId, truckId, place.loadId, body.amountMinor, body.currency],
+            "UPDATE expenses SET document_id = $3, category_id = $4, scope = $5, trip_id = $6, truck_id = $7, load_id = $8, amount_minor = $9, currency_code = $10, proof_status = $11 WHERE company_id = $1 AND id = $2",
+            [companyId, request.params.expenseId, body.id, body.categoryId, body.scope, place.tripId, truckId, place.loadId, body.amountMinor, body.currency, proofStatus],
           );
+          if (fuel !== null) await saveFuel(client, acting(request), request.params.expenseId, fuel);
         }
         return operationOf(client, companyId, body.id);
       });
@@ -602,9 +653,18 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     const companyId = request.auth!.company.id;
     const { id } = request.params;
     const operation = await act(request, reply, async (client) => {
-      // Only a document of the cash desk is cancelled here; a reversal is none.
+      // Only a document of the cash desk, or an expense paid from a wallet, is cancelled here; a reversal is none.
       const [found] = await operationsById(client, companyId, [id]);
       if (!found || found.kind === "reversal") throw notFound();
+      if (found.kind === "driver_expense") {
+        // An expense a driver paid: the row of the expense first, as every request about it takes it. The admin
+        // always may; the owner until the trip is confirmed. (An earlier version of a corrected expense is no
+        // expense's document any more: the journal says that it is hidden already.)
+        if (found.expenseId !== null) await client.query("SELECT 1 FROM expenses WHERE company_id = $1 AND id = $2 FOR UPDATE", [companyId, found.expenseId]);
+        if (found.trip !== null && found.hiddenAt === null) await requireTripFor(client, companyId, found.trip.id, request.auth!.role);
+        await reverseDocument(client, { ...acting(request), documentId: id });
+        return operationOf(client, companyId, id);
+      }
       // An expense of a trip is cancelled only while the trip is open: it changes the figures of the trip.
       if (found.trip !== null && found.hiddenAt === null) await requireOpenTrip(client, companyId, found.trip.id);
       // A payment of a client is cancelled as its own route cancels it: the loads it had closed are freed for the

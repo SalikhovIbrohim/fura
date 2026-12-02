@@ -188,7 +188,7 @@ describe("advances and the driver's wallet", () => {
         [auto.id, trip.number],
         [none.id, null],
       ]);
-      expect(await kit.myDriver(roadDriver.cookie)).toEqual({ today: TODAY, driver: { id: roadDriver.id, name: "В пути" }, trip: { number: trip.number, truckPlate: trip.plate, startedOn: TODAY } });
+      expect(await kit.myDriver(roadDriver.cookie)).toEqual({ today: TODAY, driver: { id: roadDriver.id, name: "В пути" }, trip: { id: trip.id, number: trip.number, truckPlate: trip.plate, startedOn: TODAY, odometerStartKm: null } });
     });
 
     it("takes a trip of the driver that is created or on the road, and no other", async () => {
@@ -482,7 +482,7 @@ describe("advances and the driver's wallet", () => {
       const mine = await kit.myWallet(driver.cookie);
       expect(mine.wallet).toEqual({ balances: [{ currency: "USD", amountMinor: "45000", usdMinor: "45000", todayUsdMinor: "45000", negative: false }], pending: [], netUsdMinor: "45000", carryingUsdMinor: "45000", pendingUsdMinor: "0", overdrawn: false });
       expect(mine.advances).toEqual([]);
-      const movement: Movement = { documentId: confirmId, kind: "advance_confirm", docDate: TODAY, currency: "USD", amountMinor: "45000", usdMinor: "45000", trip: null, createdAt: later.toISOString(), createdBy: "Гайрат" };
+      const movement: Movement = { documentId: confirmId, kind: "advance_confirm", docDate: TODAY, currency: "USD", amountMinor: "45000", usdMinor: "45000", trip: null, expenseId: null, category: null, exchangeId: null, createdAt: later.toISOString(), createdBy: "Гайрат" };
       expect(mine.movements).toEqual([movement]);
       expect((await kit.driverPage(company, driver.id)).movements).toEqual([movement]);
       // The mirrors hear of the confirmation too.
@@ -747,7 +747,7 @@ describe("advances and the driver's wallet", () => {
       const body = kit.returnBody({ currency: "UZS", amountMinor: "400000000" });
       const answer = await kit.ok<{ movement: Movement }>(await kit.postReturn(company.owner, driver.id, body), 201);
 
-      expect(answer.movement).toEqual({ documentId: body.documentId, kind: "wallet_return", docDate: TODAY, currency: "UZS", amountMinor: "-400000000", usdMinor: "-31250", trip: null, createdAt: NOON.toISOString(), createdBy: "Владелец" });
+      expect(answer.movement).toEqual({ documentId: body.documentId, kind: "wallet_return", docDate: TODAY, currency: "UZS", amountMinor: "-400000000", usdMinor: "-31250", trip: null, expenseId: null, category: null, exchangeId: null, createdAt: NOON.toISOString(), createdBy: "Владелец" });
       expect(await kit.linesOf(body.documentId)).toEqual([
         { account: "cash", currency: "UZS", amount: "400000000", rate: "12800.00000000", usd: "31250", driver: null },
         { account: "driver_wallet", currency: "UZS", amount: "-400000000", rate: "12800.00000000", usd: "-31250", driver: driver.id },
