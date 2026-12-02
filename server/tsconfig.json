@@ -8,7 +8,6 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "allowJs": true,
     "types": ["node"]
   },
   "include": ["src", "test", "vitest.config.ts", "vitest.restricted.config.ts"]

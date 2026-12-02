@@ -92,6 +92,11 @@ export type TestApp = {
 type StartOptions = {
   /** Use this database instead of creating a fresh one (e.g. an unreachable one). */
   databaseUrl?: string;
+  /**
+   * With `databaseUrl`: the connection of the application itself, when the test made the two roles of the database
+   * on its own (`databaseUrl` is then the owner's, for `query`). Nothing is granted here.
+   */
+  appDatabaseUrl?: string;
   webDistDir?: string;
   /** Run as a real server does (NODE_ENV=production): the cross-site session cookie, and no development sign-in. */
   production?: boolean;
@@ -163,7 +168,7 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
   let baseUrl = "";
   try {
     if (blank) await migrate(pool);
-    appUrl = await appConnection(url);
+    appUrl = options.appDatabaseUrl ?? (await appConnection(url));
     if (appUrl !== url) {
       appPool = new pg.Pool({ connectionString: appUrl });
       appPool.on("error", () => {});
