@@ -4,7 +4,7 @@ import type { Role } from "./accounts.js";
 import { ADVANCE_CONSTRAINTS, cancelAdvance } from "./advances.js";
 import { lockClients } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
-import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, categoryRule, fuelOfBody, proofAfterMove, requireTripFor, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
+import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, categoryRule, fuelOfBody, proofAfterMove, requireWalletEditor, requireWalletTrip, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { cancelPayment } from "./payments.js";
@@ -32,10 +32,12 @@ import { findTrip, requireLiveLoad, requireOpenTrip } from "./trips.js";
  * that trip, one that stands; any other category takes none.
  *
  * An expense a driver paid from his wallet (expenses.ts) is not money of the desk and is not in its list. But it is
- * corrected and cancelled by the owner and the admin through the same two routes as an expense of the desk (PUT
+ * corrected and cancelled by the admin through the same two routes as an expense of the desk (PUT
  * /api/cash/expenses/:expenseId, POST /api/cash/documents/:id/cancel), and shows its history through the third: it
- * stays paid from the wallet of its driver whatever is corrected, its amount is then what it did to that wallet, and
- * who may touch it follows the trip otherwise: the admin always, the owner until the trip is confirmed.
+ * stays paid from the wallet of its driver whatever is corrected, and its amount is then what it did to that wallet.
+ * Correcting and cancelling it is the admin's alone, at any time (docs/spec.md, section 10: the driver corrects his own
+ * entries while his trip is on the road, after that only the admin does). The owner reads it, with its history, and
+ * changes nothing of it: 403 `forbidden`.
  *
  * The owner and the admin read and write; a driver and the office get 403. Amounts travel as decimal strings of
  * minor units ("123456" is 1 234.56): a JSON number would have been through floating point. The ids of documents and
@@ -333,7 +335,7 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
   /**
    * A category an expense of the cash desk may go to: of this company, in use (and its category too, when it is a
    * subcategory), a leaf, one the owner may pick, tied to what the expense is tied to. Never the salary. With
-   * `wallet`, the category an expense a driver paid is moved to by the owner or the admin: the same, except that who
+   * `wallet`, the category an expense a driver paid is moved to by the admin: the same, except that who
    * may pick it in a form of his own is not asked (the driver had no right entry to pick, and the one who corrects
    * knows where the expense belongs).
    */
@@ -569,6 +571,8 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         const expense = found.rows[0];
         if (!expense) throw notFound();
         const wallet = expense.paid_from === "wallet";
+        // What a driver entered is his to correct while his trip is on the road, and the admin's after that: never the owner's.
+        if (wallet) requireWalletEditor(role);
         // Litres and an odometer are said of what a driver bought on the road: an expense of the desk has none.
         if (!wallet && fuel !== null) throw badRequest();
         // A commission moved from one load to another touches both: the new one is locked as a load that stands, the
@@ -585,11 +589,11 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         }
         /**
          * A trip the correction changes the figures of. An expense of the desk: the trip must be open. An expense a
-         * driver paid: the admin always may, the owner until the trip is confirmed; and the trip is one of that driver.
+         * driver paid (the admin corrects it, whatever has become of the trip): the trip is one of that driver.
          */
         const tripOf = async (tripId: number | string) => {
           if (!wallet) return requireOpenTrip(client, companyId, tripId);
-          const trip = await requireTripFor(client, companyId, tripId, role);
+          const trip = await requireWalletTrip(client, companyId, tripId);
           if (trip.driverId !== expense.driver_id) throw conflict("trip_mismatch");
           return trip;
         };
@@ -657,11 +661,12 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
       const [found] = await operationsById(client, companyId, [id]);
       if (!found || found.kind === "reversal") throw notFound();
       if (found.kind === "driver_expense") {
-        // An expense a driver paid: the row of the expense first, as every request about it takes it. The admin
-        // always may; the owner until the trip is confirmed. (An earlier version of a corrected expense is no
-        // expense's document any more: the journal says that it is hidden already.)
+        // An expense a driver paid is cancelled by the admin alone, whatever has become of its trip; the owner reads it.
+        requireWalletEditor(request.auth!.role);
+        // The row of the expense first, as every request about it takes it. (An earlier version of a corrected
+        // expense is no expense's document any more: the journal says that it is hidden already.)
         if (found.expenseId !== null) await client.query("SELECT 1 FROM expenses WHERE company_id = $1 AND id = $2 FOR UPDATE", [companyId, found.expenseId]);
-        if (found.trip !== null && found.hiddenAt === null) await requireTripFor(client, companyId, found.trip.id, request.auth!.role);
+        if (found.trip !== null && found.hiddenAt === null) await requireWalletTrip(client, companyId, found.trip.id);
         await reverseDocument(client, { ...acting(request), documentId: id });
         return operationOf(client, companyId, id);
       }

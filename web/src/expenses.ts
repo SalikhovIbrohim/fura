@@ -1,4 +1,4 @@
-import type { CashOperation, Exchange, ExchangeRate, Expense, ExpenseScope, MyTrip, OptionCategory, OptionGroup } from "./api";
+import type { CashOperation, Exchange, ExchangeRate, Expense, ExpenseScope, MyTrip, OptionCategory, OptionGroup, Role } from "./api";
 import type { TextKey } from "./i18n";
 import { isZero, rateHint, type Side } from "./payments";
 import { formatRate } from "./rates";
@@ -159,6 +159,16 @@ export function exchangeHint(given: Side, got: Side, unitsPerUsd: (currency: str
     tone: hint.reference === null ? null : rateTone({ base: hint.base, actual: hint.implied, reference: hint.reference }, given.currency),
   };
 }
+
+/**
+ * Who, on the screens of the owner and the admin, corrects and cancels what a driver entered (an expense from his
+ * wallet, an exchange): the admin alone. The driver corrects his own entries while his trip is on the road, and after
+ * that only the admin does; the owner reads them (the server answers him 403).
+ */
+export const mayChangeDriverEntry = (role: Role): boolean => role === "admin";
+
+/** The line under the expenses of a trip: where an expense a driver paid is corrected, for the one who reads the page. */
+export const tripExpensesHint = (role: Role): TextKey => (mayChangeDriverEntry(role) ? "trips.expenses.hint" : "trips.expenses.hint.owner");
 
 /** What an exchange lost against the reference rate, in a word: a loss (above zero), a gain (below), or nothing. */
 export function fxTone(fxUsdMinor: string): "loss" | "gain" | "none" {

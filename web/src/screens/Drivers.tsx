@@ -251,7 +251,7 @@ function DriverPage({ id, onBack }: { id: number; onBack: () => void }) {
             </Button>
           )}
 
-          {/* What he spent from the wallet and what he exchanged in it: corrected and cancelled from here. */}
+          {/* What he spent from the wallet and what he exchanged in it: the admin corrects and cancels them from here, the owner reads. */}
           {Array.isArray(currencies) && (
             <DriverSpending
               driverId={id}

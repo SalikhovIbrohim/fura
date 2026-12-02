@@ -1009,10 +1009,13 @@ describe("migrations", () => {
         },
       });
 
-      // The owner corrects the toll that was recorded before the migration, as he always could; and the driver's food.
+      // The owner corrects the toll that was recorded before the migration, as he always could. The driver's food is
+      // not his to correct (403, and nothing is written): the admin corrects it.
       const toll = await sent(await putJson(app, `/api/cash/expenses/${expenseIds.toll}`, { id: made.tollAgain, docDate: "2026-11-13", categoryId: Number(tolls), scope: "trip", tripId: Number(tripId), currency: "USD", amountMinor: "4500" }, owner), 200);
       expect(toll.operation).toMatchObject({ kind: "cash_expense", amountMinor: "-4500", expenseId: expenseIds.toll, driver: null });
-      const fee = await sent(await putJson(app, `/api/cash/expenses/${made.fee}`, { id: made.feeAgain, docDate: "2026-11-26", categoryId: Number(food), scope: "trip", tripId: Number(tripId), currency: "UZS", amountMinor: "16000000" }, owner), 200);
+      const feeBody = { id: made.feeAgain, docDate: "2026-11-26", categoryId: Number(food), scope: "trip", tripId: Number(tripId), currency: "UZS", amountMinor: "16000000" };
+      expect(await sent(await putJson(app, `/api/cash/expenses/${made.fee}`, feeBody, owner), 403)).toEqual({ error: "forbidden" });
+      const fee = await sent(await putJson(app, `/api/cash/expenses/${made.fee}`, feeBody, admin), 200);
       expect(fee.operation).toMatchObject({ kind: "driver_expense", amountMinor: "-16000000", usdMinor: "-1250", expenseId: made.fee, driver: { id: Number(driverId), name: "Sardor" } });
 
       // The trip, by hand: 2 500.00 of income; 45.00 + 400.00 + 12.50 spent; 12.63 lost on the exchange.

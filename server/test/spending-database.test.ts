@@ -406,6 +406,9 @@ describe("the database of driver expenses and exchanges", () => {
       });
       expect(await rejected(pool, "DELETE FROM exchanges WHERE id = $1", [made.id])).toEqual(refusal(CHECK, "exchanges_immutable"));
       expect(await rejected(pool, "TRUNCATE exchanges")).toEqual(refusal(CHECK, "exchanges_immutable"));
+      // Nor is it given another id: the exchange its driver recorded would be gone as surely, and its history with it.
+      expect(await rejected(pool, "UPDATE exchanges SET id = $2 WHERE id = $1", [made.id, uuid()])).toEqual(refusal(CHECK, "exchanges_id_fixed"));
+      expect((await pool.query("SELECT document_id FROM exchanges WHERE id = $1", [made.id])).rows).toEqual([{ document_id: made.documentId }]);
       expect((await pool.query("SELECT user_id::int AS user_id, before, after ->> 'to_amount_minor' AS got FROM audit_log WHERE table_name = 'exchanges' AND row_id = $1", [made.id])).rows).toEqual([{ user_id: owner, before: null, got: "900000" }]);
     });
 

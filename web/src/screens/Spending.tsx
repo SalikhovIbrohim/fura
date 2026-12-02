@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
-import { exchangeChanged, exchangeHint, formatLiters, fxTone, operationOfExpense, rateLine } from "@/expenses";
+import { exchangeChanged, exchangeHint, formatLiters, fxTone, mayChangeDriverEntry, operationOfExpense, rateLine } from "@/expenses";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
@@ -28,8 +28,9 @@ import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./
  * the category "other". An expense says who paid, its litres and odometer, and whether a proof is awaited; an exchange
  * says the rate the driver got beside the reference rate of that day, and what the difference cost.
  *
- * An expense a driver paid is corrected and cancelled here by the owner and the admin (the server says until when);
- * an expense of the cash desk is corrected at the cash desk. An exchange is corrected and cancelled by the admin.
+ * What a driver entered (an expense he paid, an exchange) is corrected and cancelled here by the admin alone: the
+ * driver corrects his own entries while his trip is on the road, and after that only the admin does. The owner reads
+ * them and has no action on them. An expense of the cash desk is corrected at the cash desk.
  */
 
 /** The server's "today" and the day the periods are closed through, for the forms. */
@@ -124,11 +125,14 @@ type ExpenseListProps = {
 };
 
 /**
- * A list of expenses. One a driver paid has a menu: it is corrected (the form of the cash desk, which keeps it paid
- * from his wallet) and cancelled from here. One of the cash desk has none: it is corrected at the cash desk.
+ * A list of expenses. One a driver paid has a menu for the admin: it is corrected (the form of the cash desk, which
+ * keeps it paid from his wallet) and cancelled from here. The owner reads it and has no menu. One of the cash desk has
+ * none either: it is corrected at the cash desk.
  */
 export function ExpenseList({ expenses, settings, currencies, loads = [], showPlace = false, label, onChanged, onStale }: ExpenseListProps) {
   const t = useT();
+  const { me } = useSession();
+  const mayChange = mayChangeDriverEntry(me.role);
   const [open, setOpen] = useState<null | { kind: "menu" | "edit"; expense: Expense }>(null);
   return (
     <>
@@ -140,7 +144,7 @@ export function ExpenseList({ expenses, settings, currencies, loads = [], showPl
             exponent={exponentOf(currencies, expense.currency)}
             load={loads.find((load) => load.id === expense.loadId)}
             showPlace={showPlace}
-            onMenu={expense.paidFrom === "wallet" ? () => setOpen({ kind: "menu", expense }) : undefined}
+            onMenu={expense.paidFrom === "wallet" && mayChange ? () => setOpen({ kind: "menu", expense }) : undefined}
           />
         ))}
       </ul>
@@ -204,8 +208,8 @@ function ExpenseMenu({ expense, exponent, onEdit, onCancelled, onStale }: Expens
       if (lost(caught)) return;
       await refused(caught);
       setError(errorTextKey(caught));
-      // Somebody was quicker, or the trip has moved on: the page behind this window is read again.
-      if (["error.already_hidden", "error.wrong_status", "error.not_found"].includes(errorTextKey(caught))) onStale();
+      // Somebody was quicker: the page behind this window is read again.
+      if (["error.already_hidden", "error.not_found"].includes(errorTextKey(caught))) onStale();
     } finally {
       setBusy(false);
     }
@@ -338,7 +342,7 @@ type ExchangeListProps = {
 export function ExchangeList({ exchanges, settings, currencies, showDriver, label, onChanged, onStale }: ExchangeListProps) {
   const t = useT();
   const { me } = useSession();
-  const admin = me.role === "admin";
+  const admin = mayChangeDriverEntry(me.role);
   const [open, setOpen] = useState<null | { kind: "menu" | "edit"; exchange: Exchange }>(null);
   return (
     <>

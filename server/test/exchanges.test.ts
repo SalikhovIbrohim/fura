@@ -600,6 +600,51 @@ describe("currency exchanges by the driver", () => {
       await kit.refused(await putJson(app, `/api/exchanges/${uuid()}`, edit, company.admin), 404, "not_found");
     });
 
+    it("the owner never: while the trip is on the road, after it is closed, and for an exchange outside a trip; the office and a driver have no way in at all", async () => {
+      const onRoad = await kit.newDriver(company, "В пути меняет");
+      const trip = await kit.newTrip(company, onRoad.id);
+      const inTrip = await kit.exchange(onRoad);
+      const atBase = await kit.newDriver(company, "На базе меняет");
+      const outside = await kit.exchange(atBase);
+      const edit = (toAmountMinor: string) => ({ documentId: uuid(), docDate: TODAY, fromCurrency: "USD", fromAmountMinor: "10000", toCurrency: "RUB", toAmountMinor });
+
+      const refusedToAll = async () => {
+        for (const made of [inTrip, outside]) {
+          await kit.refused(await putJson(app, `/api/exchanges/${made.id}`, edit("1"), company.owner), 403, "forbidden");
+          await kit.refused(await postJson(app, `/api/exchanges/${made.id}/cancel`, undefined, company.owner), 403, "forbidden");
+          await kit.refused(await postJson(app, `/api/exchanges/${made.id}/cancel`, { currentDocumentId: made.documentId }, company.owner), 403, "forbidden");
+          for (const cookie of [company.office, colleague.cookie]) {
+            await kit.refused(await putJson(app, `/api/exchanges/${made.id}`, edit("1"), cookie), 403, "forbidden");
+            await kit.refused(await postJson(app, `/api/exchanges/${made.id}/cancel`, undefined, cookie), 403, "forbidden");
+          }
+          // The owner has no way through the driver's own routes either.
+          await kit.refused(await kit.putExchange(company.owner, made.id, kit.exchangeEdit(made, { toAmountMinor: "1" })), 403, "forbidden");
+          await kit.refused(await kit.cancelExchange(company.owner, made.id, made.documentId), 403, "forbidden");
+        }
+        // An exchange that is not there is refused him the same way: the route is not his.
+        await kit.refused(await putJson(app, `/api/exchanges/${uuid()}`, edit("1"), company.owner), 403, "forbidden");
+      };
+
+      // On the road: the driver corrects his own, the owner does not; and he reads both.
+      await refusedToAll();
+      expect(await kit.exchangeRow(inTrip.id)).toMatchObject({ document_id: inTrip.documentId, to_amount_minor: "900000" });
+      const own = kit.exchangeEdit(inTrip, { toAmountMinor: "905000" });
+      await kit.ok(await kit.putExchange(onRoad.cookie, inTrip.id, own));
+      expect((await kit.exchanges(company.owner, `?tripId=${trip.id}`)).exchanges).toMatchObject([{ id: inTrip.id, documentId: own.documentId, toAmountMinor: "905000" }]);
+      expect((await kit.exchanges(company.owner, `?driverId=${atBase.id}`)).exchanges).toMatchObject([{ id: outside.id }]);
+
+      // The driver closed the trip: he may not any more; the owner still may not; the admin may.
+      await kit.closeTrip(trip.id);
+      await kit.refused(await kit.putExchange(onRoad.cookie, inTrip.id, kit.exchangeEdit({ ...inTrip, documentId: own.documentId }, { toAmountMinor: "906000" })), 409, "locked");
+      await refusedToAll();
+      expect(await kit.exchangeRow(inTrip.id)).toMatchObject({ document_id: own.documentId, to_amount_minor: "905000" });
+      expect(await kit.exchangeRow(outside.id)).toMatchObject({ document_id: outside.documentId, to_amount_minor: "900000" });
+      const byAdmin = edit("910000");
+      await kit.ok(await putJson(app, `/api/exchanges/${inTrip.id}`, byAdmin, company.admin));
+      await kit.ok(await postJson(app, `/api/exchanges/${outside.id}/cancel`, undefined, company.admin));
+      expect(await kit.exchangeRow(inTrip.id)).toMatchObject({ document_id: byAdmin.documentId, to_amount_minor: "910000" });
+    });
+
     it("the lists of the owner: by driver, by trip, page by page, and nothing of another company", async () => {
       const lister = await kit.newDriver(company, "Много");
       const made = [];

@@ -8,7 +8,7 @@ import { startTestApp, type TestApp } from "./helpers/test-app.js";
 /**
  * The books of the wallets, the cash desk and the trips under a long random run of everything that moves a wallet:
  * advances issued, confirmed and cancelled, returns and their cancellation, expenses of five kinds of categories
- * recorded by three drivers, corrected by them and by the admin, cancelled by them and by the owner, exchanges
+ * recorded by three drivers, corrected and cancelled by them and by the admin (and never by the owner), exchanges
  * between three currencies recorded, corrected and cancelled, with the reference rates changing under them, the days
  * going by, trips starting and being closed, and a period closed half way.
  *
@@ -305,7 +305,9 @@ describe("the invariant of wallets, expenses and exchanges", () => {
           if (!spent) return;
           const currency = chance(0.4) ? pick(CURRENCIES) : spent.currency;
           const edit = { id: uuid(), docDate: spent.docDate, categoryId: spent.category.id, scope: spent.scope, tripId: spent.tripId, truckId: spent.scope === "truck" ? spent.truckId : null, currency, amountMinor: amountOf(currency) };
-          if (!(await settle("correctByAdmin", await putJson(app, `/api/cash/expenses/${spent.id}`, edit, chance(0.5) ? company.admin : company.owner), spent.cancelled ? "already_hidden" : null))) return;
+          // The owner asks for the same now and then: what a driver entered is not his to change, in whatever state it is.
+          if (chance(0.3)) await settle("correctByOwner", await putJson(app, `/api/cash/expenses/${spent.id}`, { ...edit, id: uuid() }, company.owner), "forbidden");
+          if (!(await settle("correctByAdmin", await putJson(app, `/api/cash/expenses/${spent.id}`, edit, company.admin), spent.cancelled ? "already_hidden" : null))) return;
           const days = corrected(spent, spent.docDate);
           book(spent, -1n);
           Object.assign(spent, { documentId: edit.id, currency, amountMinor: edit.amountMinor, docDate: days.docDate, valueDate: days.valueDate, usd: worth(currency, BigInt(edit.amountMinor), days.valueDate) });
@@ -320,10 +322,12 @@ describe("the invariant of wallets, expenses and exchanges", () => {
           book(spent, -1n);
           spent.cancelled = true;
         },
-        async cancelByOwner() {
+        async cancelByAdmin() {
           const spent = pickForm(expenses);
           if (!spent) return;
-          if (!(await settle("cancelByOwner", await postJson(app, `/api/cash/documents/${spent.documentId}/cancel`, undefined, company.owner), spent.cancelled ? "already_hidden" : null))) return;
+          // The owner first: refused, and the books of the test do not move.
+          await settle("cancelByOwner", await postJson(app, `/api/cash/documents/${spent.documentId}/cancel`, undefined, company.owner), "forbidden");
+          if (!(await settle("cancelByAdmin", await postJson(app, `/api/cash/documents/${spent.documentId}/cancel`, undefined, company.admin), spent.cancelled ? "already_hidden" : null))) return;
           book(spent, -1n);
           spent.cancelled = true;
         },
@@ -415,7 +419,7 @@ describe("the invariant of wallets, expenses and exchanges", () => {
         "correctAnothers",
         "correctByAdmin",
         "cancelOwn",
-        "cancelByOwner",
+        "cancelByAdmin",
         "exchange",
         "exchange",
         "exchange",
@@ -514,10 +518,10 @@ describe("the invariant of wallets, expenses and exchanges", () => {
       }
 
       // The run did all of what it set out to do, on both sides of the closing.
-      for (const name of ["issue", "confirm", "cancelAdvance", "giveBack", "cancelReturn", "spend", "correctOwn", "correctByAdmin", "cancelOwn", "cancelByOwner", "exchange", "correctExchange", "correctExchangeByAdmin", "cancelExchange", "rate"]) {
+      for (const name of ["issue", "confirm", "cancelAdvance", "giveBack", "cancelReturn", "spend", "correctOwn", "correctByAdmin", "cancelOwn", "cancelByAdmin", "exchange", "correctExchange", "correctExchangeByAdmin", "cancelExchange", "rate"]) {
         expect(done[name] ?? 0, `${name}: ${JSON.stringify({ done, refusals })}`).toBeGreaterThan(0);
       }
-      for (const refusal of ["spend: no_trip", "spend: date_too_early", "correctStale: changed", "correctAnothers: not_found", "exchangeAnothers: not_found"]) expect(refusals[refusal] ?? 0, `${refusal}: ${JSON.stringify(refusals)}`).toBeGreaterThan(0);
+      for (const refusal of ["spend: no_trip", "spend: date_too_early", "correctStale: changed", "correctAnothers: not_found", "exchangeAnothers: not_found", "correctByOwner: forbidden", "cancelByOwner: forbidden"]) expect(refusals[refusal] ?? 0, `${refusal}: ${JSON.stringify(refusals)}`).toBeGreaterThan(0);
       expect(Object.keys(refusals).filter((refusal) => refusal.endsWith(": locked")).length, JSON.stringify(refusals)).toBeGreaterThan(0);
       expect(Object.keys(refusals).filter((refusal) => refusal.endsWith(": period_closed")).length, JSON.stringify(refusals)).toBeGreaterThan(0);
 

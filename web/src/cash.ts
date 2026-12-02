@@ -85,7 +85,7 @@ export const magnitude = (minor: string): string => (minor.startsWith("-") ? min
 export type ExpenseScope = "trip" | "truck" | "company";
 /**
  * Who picks the category: the driver in the expense form of a trip, the owner (or the admin) at the cash desk, or
- * "anyone": the owner or the admin moving an expense a driver paid to where it belongs, when the server does not ask
+ * "anyone": the admin moving an expense a driver paid to where it belongs, when the server does not ask
  * whose category it is to pick.
  */
 export type Picker = "driver" | "owner" | "anyone";

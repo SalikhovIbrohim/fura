@@ -20,7 +20,7 @@
 --   * an exchange names a driver of its company, a trip only of that driver, two different currencies the company
 --     works with and two amounts above zero, and points at a document of the company of kind 'exchange' that no
 --     other exchange points at;
---   * the driver and the trip of an exchange do not change, and neither moves to another company;
+--   * the id, the driver and the trip of an exchange do not change, and neither moves to another company;
 --   * nothing of the two tables is deleted.
 --
 -- Nothing here touches a row that exists: the migration applies to a database that holds trips, expenses, advances
@@ -167,14 +167,21 @@ CREATE INDEX exchanges_driver_idx ON exchanges (company_id, driver_id);
 -- The exchanges of a trip, and the check of the keys above when a trip changes its driver.
 CREATE INDEX exchanges_trip_idx ON exchanges (company_id, trip_id) WHERE trip_id IS NOT NULL;
 
--- An exchange stays the exchange of its driver, in the trip he made it in, in its company: a correction changes the
--- day, the currencies and the amounts. It is never deleted: a cancelled one stays, pointing at its hidden document.
+-- An exchange stays the exchange of its driver, in the trip he made it in, in its company, under its own id: a
+-- correction changes the day, the currencies and the amounts. It is never deleted: a cancelled one stays, pointing at
+-- its hidden document.
 CREATE FUNCTION exchanges_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'exchange %: exchanges are never deleted, their document is reversed', OLD.id
       USING ERRCODE = 'check_violation', CONSTRAINT = 'exchanges_immutable';
+  END IF;
+  -- Its id is permanent (section 4): given another one, the exchange a driver recorded would be gone as surely as
+  -- by a DELETE, and its history would name a row that is not there.
+  IF NEW.id <> OLD.id THEN
+    RAISE EXCEPTION 'exchange %: the id of an exchange does not change', OLD.id
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'exchanges_id_fixed';
   END IF;
   IF NEW.company_id <> OLD.company_id THEN
     RAISE EXCEPTION 'exchange %: an exchange does not move to another company', OLD.id

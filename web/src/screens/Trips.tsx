@@ -34,6 +34,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { tripExpensesHint } from "@/expenses";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
@@ -296,6 +297,7 @@ type Open = null | { kind: "start" } | { kind: "edit" } | { kind: "load"; load?:
 function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
   const t = useT();
   const lang = useLang();
+  const { me } = useSession();
   const fetcher = useCallback(() => fetchTrip(id), [id]);
   const page = useFresh(fetcher);
   const [currencies] = useLoaded(fetchCurrencies);
@@ -414,7 +416,7 @@ function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                 }}
                 onStale={page.refresh}
               />
-              <p className="text-[13px] text-muted-foreground">{t("trips.expenses.hint")}</p>
+              <p className="text-[13px] text-muted-foreground">{t(tripExpensesHint(me.role))}</p>
             </>
           )}
 

@@ -21,8 +21,8 @@ import { findTrip, requireLiveLoad, type TripRef } from "./trips.js";
  *
  * This file has the rules and the writes of a wallet expense, and the routes of the owner and the admin that read
  * expenses (GET /api/expenses). The driver's own routes are in driver.ts, which calls the functions here with the
- * driver of the session; the owner and the admin correct and cancel a wallet expense through the routes of the cash
- * desk (cash.ts), which use the same rules.
+ * driver of the session; the admin corrects and cancels a wallet expense through the routes of the cash desk
+ * (cash.ts), which use the same rules.
  *
  * WHERE A DRIVER'S EXPENSE GOES (`placeOf`)
  *
@@ -37,7 +37,8 @@ import { findTrip, requireLiveLoad, type TripRef } from "./trips.js";
  *   one of the last three (DRIVER_EDIT_DAYS). After that: 409 `locked`. Another driver's expense is no expense at
  *   all (404). The request names the document the form showed (`currentDocumentId`); an expense corrected since is
  *   not corrected or cancelled unseen (409 `changed`).
- *   The admin: always. The owner: until the trip of the expense is confirmed (`requireTripFor`).
+ *   The admin: always, through the routes of the cash desk (cash.ts). The owner: never. He reads what a driver
+ *   entered and corrects only what he entered himself (docs/spec.md, section 10): 403 `forbidden` (`requireWalletEditor`).
  *   Nobody changes who paid: a wallet expense stays the expense of that driver's wallet (the database keeps it:
  *   expenses_paid_from_fixed, expenses_driver_fixed).
  *
@@ -255,13 +256,20 @@ export async function lockExpense(client: pg.PoolClient, companyId: string, id: 
 }
 
 /**
- * The trip of a wallet expense that the owner or the admin corrects or cancels, held FOR SHARE: the admin always may,
- * the owner until the trip is confirmed (409 `wrong_status`). 404 when the company has no such trip.
+ * Who, besides its driver, corrects or cancels an expense a driver paid from his wallet: the admin alone. The owner
+ * reads it and changes nothing of it (403 `forbidden`), whatever has become of its trip: see the top of this file.
  */
-export async function requireTripFor(client: pg.PoolClient, companyId: string, tripId: number | string, role: Role): Promise<TripRef> {
+export function requireWalletEditor(role: Role): void {
+  if (role !== "admin") throw new Refusal(403, "forbidden");
+}
+
+/**
+ * The trip of a wallet expense that the admin corrects or cancels, held FOR SHARE, in whatever state it is: the admin
+ * always may. 404 when the company has no such trip.
+ */
+export async function requireWalletTrip(client: pg.PoolClient, companyId: string, tripId: number | string): Promise<TripRef> {
   const trip = await findTrip(client, companyId, tripId, "FOR SHARE");
   if (!trip) throw notFound();
-  if (role !== "admin" && trip.status === "confirmed") throw conflict("wrong_status");
   return trip;
 }
 

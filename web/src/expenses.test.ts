@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Expense, OptionCategory, OptionGroup } from "./api";
-import { dayChoices, dayName, destinationOf, exchangeChanged, exchangeHint, formatLiters, fxTone, lastCurrency, leafOf, litersToInput, operationOfExpense, parseLiters, placeInLists, rateLine, rateTone, rememberCurrency, withKept } from "./expenses";
+import { dayChoices, dayName, destinationOf, exchangeChanged, exchangeHint, formatLiters, fxTone, lastCurrency, leafOf, litersToInput, mayChangeDriverEntry, operationOfExpense, parseLiters, placeInLists, rateLine, rateTone, rememberCurrency, tripExpensesHint, withKept } from "./expenses";
 import { DICTIONARY, translate } from "./i18n";
 
 const NBSP = "\u{A0}";
@@ -314,6 +314,23 @@ describe("an expense a driver paid, in the shape the form of the cash desk corre
 
   it("an expense of the cash desk is one of the cash desk", () => {
     expect(operationOfExpense({ ...expense, paidFrom: "cash", driver: null })).toMatchObject({ kind: "cash_expense", driver: null });
+  });
+});
+
+describe("who corrects and cancels what a driver entered, on the screens of the owner and the admin", () => {
+  it("the admin alone: the owner reads an expense from a wallet and an exchange and has no action on them", () => {
+    expect(mayChangeDriverEntry("admin")).toBe(true);
+    expect(mayChangeDriverEntry("owner")).toBe(false);
+    expect(mayChangeDriverEntry("office")).toBe(false);
+    expect(mayChangeDriverEntry("driver")).toBe(false);
+  });
+
+  it("the line under the expenses of a trip tells the owner who does, and the admin where", () => {
+    expect(tripExpensesHint("admin")).toBe("trips.expenses.hint");
+    expect(tripExpensesHint("owner")).toBe("trips.expenses.hint.owner");
+    expect(translate("ru", tripExpensesHint("owner"))).toBe("Расход из кошелька водителя исправляет сам водитель, пока рейс в пути, после этого только админ. Расход из кассы: в разделе «Касса».");
+    expect(translate("uz", tripExpensesHint("owner"))).toContain("faqat admin");
+    expect(DICTIONARY.uz["trips.expenses.hint.owner"]).not.toBe(DICTIONARY.ru["trips.expenses.hint.owner"]);
   });
 });
 

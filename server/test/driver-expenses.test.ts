@@ -859,16 +859,16 @@ describe("driver expenses", () => {
       other = await kit.categoryId(company, "Другое");
     });
 
-    it("the owner corrects it through the route of the cash desk: it stays paid from the wallet of its driver", async () => {
+    it("the admin corrects it through the route of the cash desk: it stays paid from the wallet of its driver", async () => {
       const body = await kit.spend(driver, food, { amountMinor: "4000" });
-      // The owner moves it to "tolls" and makes it 45.00: a category the owner picks for the desk too.
+      // The admin moves it to "tolls" and makes it 45.00.
       const edit = deskBody(trip.id, tolls, { amountMinor: "4500" });
-      const answer = await kit.ok<{ operation: Operation }>(await correct(company.owner, body.id, edit));
+      const answer = await kit.ok<{ operation: Operation }>(await correct(company.admin, body.id, edit));
 
       // What it did to the wallet, with the driver named.
       expect(answer.operation).toMatchObject({ id: edit.id, kind: "driver_expense", currency: "USD", amountMinor: "-4500", usdMinor: "-4500", expenseId: body.id, scope: "trip", driver: { id: driver.id, name: "Платил сам" }, trip: { id: trip.id }, hiddenAt: null });
       expect(await kit.expenseRow(body.id)).toMatchObject({ document_id: edit.id, doc_kind: "driver_expense", paid_from: "wallet", driver_id: driver.id, category_id: tolls, amount_minor: "4500", trip_id: trip.id });
-      expect(await kit.documentOf(edit.id)).toMatchObject({ kind: "driver_expense", created_by: company.ownerUserId });
+      expect(await kit.documentOf(edit.id)).toMatchObject({ kind: "driver_expense", created_by: company.adminUserId });
       expect(await kit.fullLines(edit.id)).toEqual([
         { account: "expense", currency: "USD", amount: "4500", rate: "1.00000000", usd: "4500", driver: driver.id, trip: trip.id, truck: trip.truckId, load: null, category: tolls },
         { account: "driver_wallet", currency: "USD", amount: "-4500", rate: "1.00000000", usd: "-4500", driver: driver.id, trip: null, truck: null, load: null, category: null },
@@ -878,8 +878,8 @@ describe("driver expenses", () => {
       expect(await kit.totals(company.id, "driver_wallet", driver.id)).toEqual({ USD: ["-4500", "-4500"] });
       // The driver sees the correction as his own expense, and the form he had open is stale.
       expect((await kit.myExpenses(driver.cookie)).expenses[0]).toMatchObject({ id: body.id, documentId: edit.id, amountMinor: "4500", category: { id: tolls } });
-      // The same correction again writes nothing; the history shows both versions.
-      await kit.ok(await correct(company.owner, body.id, edit));
+      // The same correction again writes nothing; the history shows both versions, to the owner as well.
+      await kit.ok(await correct(company.admin, body.id, edit));
       const history = await kit.ok<{ versions: Operation[] }>(await get(app, `/api/cash/documents/${edit.id}/history`, company.owner));
       expect(history.versions.map((version) => [version.id, version.kind, version.amountMinor, version.hiddenAt === null])).toEqual([
         [body.documentId, "driver_expense", "-4000", false],
@@ -890,12 +890,12 @@ describe("driver expenses", () => {
     it("a correction does not turn it into an expense of the cash desk, nor change its driver", async () => {
       const body = await kit.spend(driver, food);
       // The route takes no "paid from" and no driver.
-      await kit.refused(await correct(company.owner, body.id, { ...deskBody(trip.id, food), paidFrom: "cash" }), 400, "bad_request");
-      await kit.refused(await correct(company.owner, body.id, { ...deskBody(trip.id, food), driverId: driver.id }), 400, "bad_request");
+      await kit.refused(await correct(company.admin, body.id, { ...deskBody(trip.id, food), paidFrom: "cash" }), 400, "bad_request");
+      await kit.refused(await correct(company.admin, body.id, { ...deskBody(trip.id, food), driverId: driver.id }), 400, "bad_request");
       // A trip of another driver is not a trip this expense can go to.
       const colleague = await kit.newDriver(company, "Чужой рейс");
       const theirs = await kit.newTrip(company, colleague.id);
-      await kit.refused(await correct(company.owner, body.id, deskBody(theirs.id, food)), 409, "trip_mismatch");
+      await kit.refused(await correct(company.admin, body.id, deskBody(theirs.id, food)), 409, "trip_mismatch");
       expect(await kit.expenseRow(body.id)).toMatchObject({ document_id: body.documentId, paid_from: "wallet", driver_id: driver.id, trip_id: trip.id });
       // And an expense of the cash desk stays one of the cash desk: no fuel fields, no wallet.
       const desk = { ...deskBody(trip.id, tolls), expenseId: uuid() };
@@ -906,12 +906,12 @@ describe("driver expenses", () => {
       expect(await kit.expenseRow(desk.expenseId)).toMatchObject({ paid_from: "cash", driver_id: null, doc_kind: "cash_expense" });
     });
 
-    it("the owner may move it to the truck or to the company, and back to a trip of the same driver", async () => {
+    it("the admin may move it to the truck or to the company, and back to a trip of the same driver", async () => {
       const body = await kit.spend(driver, other, { amountMinor: "600" });
       expect((await kit.expenseRow(body.id))!.scope).toBe("trip");
 
       const toTruck = { id: uuid(), docDate: TODAY, categoryId: other, scope: "truck", truckId: trip.truckId, currency: "USD", amountMinor: "600" };
-      await kit.ok(await correct(company.owner, body.id, toTruck));
+      await kit.ok(await correct(company.admin, body.id, toTruck));
       expect(await kit.expenseRow(body.id)).toMatchObject({ scope: "truck", trip_id: null, truck_id: trip.truckId, driver_id: driver.id });
       expect((await kit.fullLines(toTruck.id))[0]).toMatchObject({ account: "expense", trip: null, truck: trip.truckId, driver: driver.id });
 
@@ -920,31 +920,53 @@ describe("driver expenses", () => {
       expect(await kit.expenseRow(body.id)).toMatchObject({ scope: "company", trip_id: null, truck_id: null });
 
       const back = deskBody(trip.id, other, { amountMinor: "600" });
-      await kit.ok(await correct(company.owner, body.id, back));
+      await kit.ok(await correct(company.admin, body.id, back));
       expect(await kit.expenseRow(body.id)).toMatchObject({ scope: "trip", trip_id: trip.id, truck_id: trip.truckId, paid_from: "wallet" });
       // A category that is not tied to where it is put is refused.
-      await kit.refused(await correct(company.owner, body.id, { id: uuid(), docDate: TODAY, categoryId: food, scope: "company", currency: "USD", amountMinor: "600" }), 409, "category_not_allowed");
+      await kit.refused(await correct(company.admin, body.id, { id: uuid(), docDate: TODAY, categoryId: food, scope: "company", currency: "USD", amountMinor: "600" }), 409, "category_not_allowed");
     });
 
-    it("the owner until the trip is confirmed, the admin always: for a correction and a cancellation", async () => {
+    it("the driver while his trip is on the road, the admin always, the owner never: for a correction and a cancellation", async () => {
       const closer = await kit.newDriver(company, "Закрывает рейс");
       const closing = await kit.newTrip(company, closer.id);
       const first = await kit.spend(closer, food, { amountMinor: "1000" });
       const second = await kit.spend(closer, food, { amountMinor: "2000" });
       const third = await kit.spend(closer, food, { amountMinor: "3000" });
+      const standing = async () => [await kit.expenseRow(first.id), await kit.expenseRow(second.id), await kit.expenseRow(third.id)].map((row) => [row!.document_id, row!.amount_minor]);
 
-      // The driver closed the trip: he may not any more, the owner still may.
+      // On the road: the driver corrects and cancels his own; the owner reads and is refused both, and nothing is written.
+      const own = kit.expenseEdit(first, { amountMinor: "1050" });
+      await kit.ok(await kit.putExpense(closer.cookie, first.id, own));
+      await kit.refused(await correct(company.owner, first.id, deskBody(closing.id, food, { amountMinor: "1100" })), 403, "forbidden");
+      await kit.refused(await cancelDocument(company.owner, second.documentId), 403, "forbidden");
+      expect(await standing()).toEqual([
+        [own.documentId, "1050"],
+        [second.documentId, "2000"],
+        [third.documentId, "3000"],
+      ]);
+      expect((await kit.expenses(company.owner, `?tripId=${closing.id}`)).totals).toEqual({ count: 3, usdMinor: "6050" });
+      expect(await kit.ok<{ versions: Operation[] }>(await get(app, `/api/cash/documents/${own.documentId}/history`, company.owner))).toMatchObject({ versions: [{ id: first.documentId }, { id: own.documentId }] });
+
+      // The driver closed the trip: he may not any more, and neither may the owner. Only the admin.
       await kit.closeTrip(closing.id);
-      await kit.refused(await kit.cancelExpense(closer.cookie, first.id, first.documentId), 409, "locked");
-      const byOwner = deskBody(closing.id, food, { amountMinor: "1100" });
-      await kit.ok(await correct(company.owner, first.id, byOwner));
-      await kit.ok(await cancelDocument(company.owner, second.documentId));
+      await kit.refused(await kit.putExpense(closer.cookie, first.id, kit.expenseEdit({ ...first, documentId: own.documentId }, { amountMinor: "1060" })), 409, "locked");
+      await kit.refused(await kit.cancelExpense(closer.cookie, first.id, own.documentId), 409, "locked");
+      await kit.refused(await correct(company.owner, first.id, deskBody(closing.id, food, { amountMinor: "1100" })), 403, "forbidden");
+      await kit.refused(await cancelDocument(company.owner, second.documentId), 403, "forbidden");
+      expect(await kit.tripTotals(company, closing.id)).toMatchObject({ expensesUsdMinor: "6050" });
+      const closed = deskBody(closing.id, food, { amountMinor: "1100" });
+      await kit.ok(await correct(company.admin, first.id, closed));
+      await kit.ok(await cancelDocument(company.admin, second.documentId));
       expect(await kit.tripTotals(company, closing.id)).toMatchObject({ expensesUsdMinor: "4100" });
 
-      // The owner confirmed it: only the admin now.
+      // The owner confirmed it: still only the admin.
       await kit.confirmTrip(closing.id);
-      await kit.refused(await correct(company.owner, first.id, deskBody(closing.id, food, { amountMinor: "1200" })), 409, "wrong_status");
-      await kit.refused(await cancelDocument(company.owner, third.documentId), 409, "wrong_status");
+      await kit.refused(await kit.cancelExpense(closer.cookie, third.id, third.documentId), 409, "locked");
+      await kit.refused(await correct(company.owner, first.id, deskBody(closing.id, food, { amountMinor: "1200" })), 403, "forbidden");
+      await kit.refused(await cancelDocument(company.owner, third.documentId), 403, "forbidden");
+      // An earlier version of a corrected expense and a cancelled one are no more his to touch than one that stands.
+      await kit.refused(await cancelDocument(company.owner, first.documentId), 403, "forbidden");
+      await kit.refused(await cancelDocument(company.owner, second.documentId), 403, "forbidden");
       expect(await kit.tripTotals(company, closing.id)).toMatchObject({ expensesUsdMinor: "4100" });
 
       const byAdmin = deskBody(closing.id, food, { amountMinor: "1300" });
@@ -954,19 +976,49 @@ describe("driver expenses", () => {
       expect(await kit.totals(company.id, "driver_wallet", closer.id)).toEqual({ USD: ["-1300", "-1300"] });
       // An expense of the cash desk on a confirmed trip keeps its own rule: the trip must be open, for the admin too.
       await kit.refused(await postJson(app, "/api/cash/expenses", { ...deskBody(closing.id, tolls), expenseId: uuid() }, company.admin), 409, "wrong_status");
+      // The office and a driver are not let into the routes of the cash desk at all.
+      await kit.refused(await correct(company.office, first.id, deskBody(closing.id, food)), 403, "forbidden");
+      await kit.refused(await cancelDocument(closer.cookie, byAdmin.id), 403, "forbidden");
     });
 
-    it("a cancellation by the owner names the document: an earlier version of a corrected expense is hidden already", async () => {
+    it("the owner changes nothing of an expense a driver paid outside a trip either; what he entered himself stays his", async () => {
+      const atBase = await kit.newDriver(company, "На базе платил");
+      const body = await kit.spend(atBase, other, { amountMinor: "700" });
+      expect(await kit.expenseRow(body.id)).toMatchObject({ scope: "company", trip_id: null, paid_from: "wallet" });
+
+      const edit = { id: uuid(), docDate: TODAY, categoryId: other, scope: "company", currency: "USD", amountMinor: "750" };
+      await kit.refused(await correct(company.owner, body.id, edit), 403, "forbidden");
+      await kit.refused(await cancelDocument(company.owner, body.documentId), 403, "forbidden");
+      expect(await kit.expenseRow(body.id)).toMatchObject({ document_id: body.documentId, amount_minor: "700" });
+      expect(await kit.documentOf(body.documentId)).toMatchObject({ hidden: false, replaced_by: null });
+      // An expense that is not there is no expense, whoever asks: the refusal says nothing of what exists.
+      await kit.refused(await correct(company.owner, uuid(), edit), 404, "not_found");
+      await kit.refused(await cancelDocument(company.owner, uuid()), 404, "not_found");
+
+      // The driver, within his three days, and the admin, always.
+      await kit.ok(await kit.putExpense(atBase.cookie, body.id, kit.expenseEdit(body, { amountMinor: "720" })));
+      await kit.ok(await correct(company.admin, body.id, edit));
+      await kit.ok(await cancelDocument(company.admin, edit.id));
+
+      // What the owner entered himself, from the cash desk, he corrects and cancels as before.
+      const desk = { ...deskBody(trip.id, tolls), expenseId: uuid() };
+      await kit.ok(await postJson(app, "/api/cash/expenses", desk, company.owner), 201);
+      const mine = deskBody(trip.id, tolls, { amountMinor: "2100" });
+      await kit.ok(await correct(company.owner, desk.expenseId, mine));
+      await kit.ok(await cancelDocument(company.owner, mine.id));
+    });
+
+    it("a cancellation by the admin names the document: an earlier version of a corrected expense is hidden already", async () => {
       const body = await kit.spend(driver, food, { amountMinor: "900" });
       const edit = deskBody(trip.id, food, { amountMinor: "950" });
-      await kit.ok(await correct(company.owner, body.id, edit));
+      await kit.ok(await correct(company.admin, body.id, edit));
 
-      await kit.refused(await cancelDocument(company.owner, body.documentId), 409, "already_hidden");
-      const cancelled = await kit.ok<{ operation: Operation }>(await cancelDocument(company.owner, edit.id));
+      await kit.refused(await cancelDocument(company.admin, body.documentId), 409, "already_hidden");
+      const cancelled = await kit.ok<{ operation: Operation }>(await cancelDocument(company.admin, edit.id));
       expect(cancelled.operation).toMatchObject({ id: edit.id, kind: "driver_expense", expenseId: body.id });
       expect(cancelled.operation.hiddenAt).not.toBeNull();
-      await kit.refused(await cancelDocument(company.owner, edit.id), 409, "already_hidden");
-      await kit.refused(await correct(company.owner, body.id, deskBody(trip.id, food)), 409, "already_hidden");
+      await kit.refused(await cancelDocument(company.admin, edit.id), 409, "already_hidden");
+      await kit.refused(await correct(company.admin, body.id, deskBody(trip.id, food)), 409, "already_hidden");
       // An exchange is not a document of these routes.
       const exchange = await kit.exchange(driver);
       await kit.refused(await cancelDocument(company.admin, exchange.documentId), 404, "not_found");
