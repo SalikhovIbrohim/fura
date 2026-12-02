@@ -29,7 +29,9 @@ import { Refusal } from "./reference.js";
  * there for a month-end either, by itself or by the admin's hand: the month waits for the rate the admin types.
  *
  * WHEN. The month that is next is the one after `closed_through`, or, while nothing was ever closed, the month of
- * the earliest document of the company (a company with no documents has nothing to close). A day belongs to its
+ * the earliest document of the company that stands (a company with no documents has nothing to close; a document
+ * that was cancelled and its reversal do not count: an opening balance typed with a wrong year and taken back must
+ * not make a month of ten years ago the next one for ever). A day belongs to its
  * month until it is over: the drivers date their forms "today", and a period closed in the afternoon would refuse
  * what they do in the evening. So the run that goes by itself (`createMonthEnd().tick`, the timer of the server)
  * closes D on the first turn AFTER D has ended in the time zone of the installation, dated D, at the rate of D.
@@ -37,9 +39,13 @@ import { Refusal } from "./reference.js";
  * one after another, oldest first, each in a transaction of its own. The admin may close D by hand from the morning
  * of D on (POST /api/month-end/run).
  *
- * One thing the automatic run leaves to the admin: a month that had ended before the first document of the company
- * was ever written. Those are books that are being entered after the fact (the opening balances of a launch day in
- * the past), and closing the month ten minutes after the first of them would refuse the rest.
+ * Two things the automatic run leaves to the admin. A month that had ended before the first document of the company
+ * was ever written: those are books that are being entered after the fact (the opening balances of a launch day in
+ * the past), and closing the month ten minutes after the first of them would refuse the rest. And a month that had
+ * ended before the server of this company learned to close months at all (`company_settings.auto_close_since`, set
+ * for the companies that were there when migration 0014 was applied): the first start after that update would
+ * otherwise close, twenty seconds in and for ever, every month the company has lived through, before anyone could
+ * enter the opening balances that came with the same update or look at what the closing would write.
  *
  * NOTHING IS COUNTED TWICE. A run that comes late may find a revaluation of a wallet or of a debt dated after D (a
  * trip was confirmed, a client paid): that one was counted from a balance the month-end line now changes. As
@@ -189,17 +195,33 @@ type Period = {
   day: string | null;
   /** The business day the first document of the company was written on; null while it has none. */
   firstWrittenDay: string | null;
+  /** The business day the server began to close the months of this company by itself; null: from the start. */
+  autoSinceDay: string | null;
 };
 
+/** Whether the run that goes by itself leaves the month ending on `day` to the admin: see "WHEN" at the top of this file. */
+function leftToAdmin(period: Period, day: string): boolean {
+  return period.firstWrittenDay === null || period.firstWrittenDay > day || (period.autoSinceDay !== null && period.autoSinceDay > day);
+}
+
 async function periodOf(db: Queryable, companyId: Id, timeZone: string, lock = false): Promise<Period> {
-  const settings = await db.query<{ closed_through: string | null }>(`SELECT to_char(closed_through, 'YYYY-MM-DD') AS closed_through FROM company_settings WHERE company_id = $1${lock ? " FOR UPDATE" : ""}`, [companyId]);
+  const settings = await db.query<{ closed_through: string | null; auto_close_since: Date | null }>(
+    `SELECT to_char(closed_through, 'YYYY-MM-DD') AS closed_through, auto_close_since FROM company_settings WHERE company_id = $1${lock ? " FOR UPDATE" : ""}`,
+    [companyId],
+  );
   if (!settings.rows[0]) throw new Refusal(404, "not_found");
-  const first = await db.query<{ first_day: string | null; first_written: Date | null }>("SELECT to_char(min(doc_date), 'YYYY-MM-DD') AS first_day, min(created_at) AS first_written FROM documents WHERE company_id = $1", [companyId]);
+  // The documents that stand. One that was cancelled and its reversal are dated the same day while nothing is closed
+  // (and this is only read while nothing is closed), so leaving both out changes no balance of any day.
+  const first = await db.query<{ first_day: string | null; first_written: Date | null }>(
+    "SELECT to_char(min(doc_date), 'YYYY-MM-DD') AS first_day, min(created_at) AS first_written FROM documents WHERE company_id = $1 AND hidden_at IS NULL AND kind <> 'reversal'",
+    [companyId],
+  );
   const closedThrough = settings.rows[0].closed_through;
   const firstDay = first.rows[0]?.first_day ?? null;
   const day = closedThrough !== null ? lastDayOfMonth(dayAfter(closedThrough)) : firstDay !== null ? lastDayOfMonth(firstDay) : null;
   const firstWritten = first.rows[0]?.first_written ?? null;
-  return { closedThrough, day, firstWrittenDay: firstWritten === null ? null : businessDay(firstWritten, timeZone) };
+  const autoSince = settings.rows[0].auto_close_since;
+  return { closedThrough, day, firstWrittenDay: firstWritten === null ? null : businessDay(firstWritten, timeZone), autoSinceDay: autoSince === null ? null : businessDay(autoSince, timeZone) };
 }
 
 /** Holds every wallet and every debt of the company still: see "NOTHING IS COUNTED TWICE" at the top of this file. */
@@ -229,7 +251,7 @@ export type RunOutcome =
   | { status: "not_due"; day: string | null }
   /** A currency that has a balance has no rate of `day`: nothing was written. */
   | { status: "no_rate"; day: string; currencies: string[] }
-  /** The month had ended before the books of the company were first written: it waits for the admin. */
+  /** The month had ended before the books of the company were first written, or before the server began to close its months: it waits for the admin. */
   | { status: "waits_for_admin"; day: string };
 
 export type RunOptions = {
@@ -292,7 +314,7 @@ export async function closeMonth(pool: pg.Pool, companyId: Id, options: RunOptio
   const day = seen.day;
   // By itself only once the day is over; by hand from the morning of the day itself.
   if (automatic ? today <= day : today < day) return { status: "not_due", day };
-  if (automatic && (seen.firstWrittenDay === null || seen.firstWrittenDay > day)) return { status: "waits_for_admin", day };
+  if (automatic && leftToAdmin(seen, day)) return { status: "waits_for_admin", day };
 
   // The rate of the day, for every currency that needs one: asked of the bank when it is not there.
   const lacking = (await revalue(pool, companyId, await balancesThrough(pool, companyId, day), day, true)).missing;
@@ -501,7 +523,7 @@ export async function monthEndStatus(db: Queryable, companyId: Id, now: Date, ti
     const shown = balances.filter((balance) => balance.amountMinor !== 0n || balance.usdMinor !== 0n);
     const lines = await describe(db, companyId, shown);
     const due = today > day;
-    const waitsFor = !due ? null : missing.length > 0 ? "no_rate" : period.firstWrittenDay === null || period.firstWrittenDay > day ? "admin" : auto ? null : "auto_off";
+    const waitsFor = !due ? null : missing.length > 0 ? "no_rate" : leftToAdmin(period, day) ? "admin" : auto ? null : "auto_off";
     next = { day, autoFrom: dayAfter(day), due, canRun: reached, waitsFor, missingRates: reached ? missing : [], preview: { asOf, provisional: !reached, lines, totalUsdMinor: sumOf(lines) } };
   }
   let last: MonthEndStatus["last"] = null;
@@ -577,7 +599,7 @@ export function createMonthEnd(options: MonthEndOptions): MonthEnd {
         const waiting = lastOutcome && (lastOutcome.status === "no_rate" || lastOutcome.status === "waits_for_admin") ? `${lastOutcome.status}:${lastOutcome.day}:${lastOutcome.status === "no_rate" ? lastOutcome.currencies.join(",") : ""}` : "";
         if (waiting !== "" && said.get(companyId) !== waiting) {
           if (lastOutcome!.status === "no_rate") log.warn({ companyId, day: lastOutcome!.day, currencies: lastOutcome!.currencies }, "Month end: no reference rate of the day, the month stays open until there is one");
-          else log.warn({ companyId, day: lastOutcome!.day }, "Month end: the month ended before the books were started, it waits for the admin to close it");
+          else log.warn({ companyId, day: lastOutcome!.day }, "Month end: the month ended before the books were started or before this server closed months, it waits for the admin to close it");
         }
         said.set(companyId, waiting);
       } catch (error) {

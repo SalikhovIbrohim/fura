@@ -1,7 +1,21 @@
--- Opening balances (ticket 19) and the end of the month (ticket 17). No table and no column: both tickets write
--- documents of kinds the journal has had from the start. One rule is added, and it is about new lines only, so the
--- migration applies to a database that holds documents of every kind.
+-- Opening balances (ticket 19) and the end of the month (ticket 17). No table: both tickets write documents of kinds
+-- the journal has had from the start. One rule is added, and it is about new lines only, and one column of the
+-- settings that every company that is there gets a value of, so the migration applies to a database that holds
+-- documents of every kind.
 --
+-- THE MONTHS THAT ENDED BEFORE THIS MIGRATION WAIT FOR THE ADMIN. From this version on the server closes every month
+-- that has ended by itself, and a closed month never opens again. A company that has kept its books for months would
+-- have all of them closed some seconds after the first start of the new version: before anyone has entered the
+-- opening balances of the wallets and of the debts (which only this version can take) on the launch day they belong
+-- to, and before anyone has looked at what the closing would write. `auto_close_since` is the moment the server
+-- learned to close the months of a company: the run that goes by itself leaves a month that had ended before that
+-- day to the admin, who closes it by hand, and closes the later ones by itself. It is the moment of this migration
+-- for the companies that are there, and NULL (no such limit: the company has never lived without the closing) for
+-- every company made afterwards; no route changes it. The time zone of the installation says which day the moment
+-- falls on (the server reads it, not the database).
+ALTER TABLE company_settings ADD COLUMN auto_close_since timestamptz DEFAULT now();
+ALTER TABLE company_settings ALTER COLUMN auto_close_since DROP DEFAULT;
+
 -- AN OPENING BALANCE IS NO INCOME AND NO EXPENSE. A document of kind 'opening_balance' says what there was on the day
 -- the books began: money in the cash desk, money a driver held, what a client owed, each against the capital of the
 -- owner. Its lines stand on those four accounts and on no other. A line of income, of an expense, of an exchange

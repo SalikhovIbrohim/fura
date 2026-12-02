@@ -14,10 +14,12 @@ const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sq
  * What migration 0013 (the mirrors and the notifications) brought, for the tests of the migrations before it: each of
  * them migrates to today and then looks at what its own migration added and at the rows that were there. The names of
  * the new tables, triggers, indexes and constraints are left out of what those tests count, and the columns 0013 added
- * to tables that were there already are left out of their snapshots (a row of before does not have them).
+ * to tables that were there already are left out of their snapshots (a row of before does not have them). So is the
+ * one column 0014 added to the settings (`auto_close_since`: the moment of that migration for a company that was
+ * there, which the test of 0014 looks at).
  */
 const OF_0013 = /^(notifications|notification_settings)(_|$)|^company_settings_telegram_group_key$|^outbox_messages_(lane|open|sent)_idx$|^outbox_messages_(reason|sent)_check$/;
-const COLUMNS_OF_0013: Record<string, string[]> = { company_settings: ["lang", "telegram_group_is_forum", "telegram_cash_thread_id"], outbox_messages: ["last_error", "sent_at"] };
+const COLUMNS_OF_0013: Record<string, string[]> = { company_settings: ["lang", "telegram_group_is_forum", "telegram_cash_thread_id", "auto_close_since"], outbox_messages: ["last_error", "sent_at"] };
 
 /** The rows of a table in the order of its first two columns, as a snapshot keeps them: see `COLUMNS_OF_0013`. */
 async function rowsOf(db: pg.Pool, table: string): Promise<Array<Record<string, unknown>>> {
@@ -1502,7 +1504,8 @@ describe("migrations", () => {
     ]);
     // The check of the statuses was replaced by one of the same name that knows "skipped".
     expect(constraintsBefore.filter((name) => !constraints.includes(name))).toEqual([]);
-    expect(columns.filter((name) => !columnsBefore.includes(name) && !/^(notifications|notification_settings)\./.test(name))).toEqual([
+    // (The migrations run to today: the one column of 0014, `company_settings.auto_close_since`, is the business of its own test.)
+    expect(columns.filter((name) => !columnsBefore.includes(name) && !/^(notifications|notification_settings)\./.test(name) && name !== "company_settings.auto_close_since")).toEqual([
       "company_settings.lang",
       "company_settings.telegram_cash_thread_id",
       "company_settings.telegram_group_is_forum",
@@ -1754,7 +1757,7 @@ describe("migrations", () => {
     }
   });
 
-  it("add the rule of the opening balances to a database that holds documents of every kind, keep every row, and from then on refuse an opening balance with a line of income, of an expense or of an exchange difference", async () => {
+  it("add the rule of the opening balances to a database that holds documents of every kind, keep every row, and from then on refuse an opening balance with a line of income, of an expense or of an exchange difference; the months that ended before the update are closed by the admin and by nobody else", async () => {
     const db = await open();
     // The production server as it stands before this migration: the first thirteen, a company that has worked.
     await applyOnly(db, ALL.slice(0, 13));
@@ -1838,12 +1841,26 @@ describe("migrations", () => {
     ];
     const schemaBefore = await Promise.all(SCHEMA.map(names));
 
+    const startedAt = Date.now();
     expect(await migrate(db)).toEqual(["0014_opening_balances.sql"]);
 
-    // Not a row has changed, and not a table, a column, an index, a constraint or a trigger was added or taken away.
-    expect(await snapshot()).toEqual(before);
-    expect(await Promise.all(SCHEMA.map(names))).toEqual(schemaBefore);
+    // Not a row has changed but for the one new column of the settings (the moment of this update, for the company
+    // that was there), and not a table, an index, a constraint or a trigger was added or taken away.
+    const after = await snapshot();
+    const since: Date = after.company_settings![0]!.auto_close_since;
+    expect(since.getTime()).toBeGreaterThanOrEqual(startedAt - 60_000);
+    expect(since.getTime()).toBeLessThanOrEqual(Date.now() + 60_000);
+    for (const row of after.company_settings!) delete row.auto_close_since;
+    expect(after).toEqual(before);
+    const schemaAfter = await Promise.all(SCHEMA.map(names));
+    expect(schemaAfter.slice(0, 3)).toEqual(schemaBefore.slice(0, 3));
+    expect(schemaAfter[3]!.filter((name) => !schemaBefore[3]!.includes(name))).toEqual(["company_settings.auto_close_since"]);
+    expect(schemaBefore[3]!.filter((name) => !schemaAfter[3]!.includes(name))).toEqual([]);
     expect(await migrate(db)).toEqual([]);
+    expect((await db.query("SELECT auto_close_since FROM company_settings WHERE company_id = $1", [companyId])).rows).toEqual([{ auto_close_since: since }]);
+    // A company made after the update has never lived without the closing: no such moment.
+    const later = await createCompany(db, { name: "Made after the update" });
+    expect((await db.query("SELECT auto_close_since FROM company_settings WHERE company_id = $1", [later.id])).rows).toEqual([{ auto_close_since: null }]);
 
     // The rule, tried from underneath the server. An opening balance takes the desk, a wallet and a debt against the
     // capital of the owner...
@@ -1892,6 +1909,34 @@ describe("migrations", () => {
       await sent(await postJson(app, `/api/opening/debts/${debtId}/cancel`, undefined, admin), 200);
       expect((await db.query("SELECT d.hidden_at IS NOT NULL AS hidden FROM documents d WHERE d.id = $1", [debtDocumentId])).rows).toEqual([{ hidden: true }]);
       expect((await db.query("SELECT sum(usd_minor)::text AS total FROM entry_lines WHERE company_id = $1", [companyId])).rows).toEqual([{ total: "0" }]);
+
+      // THE MONTHS THAT ENDED BEFORE THE UPDATE. The company has lived through October and November (September was
+      // closed by hand in the settings). The clock of this test is not the clock of the wall, so the moment of the
+      // update is put where the test is: the 2nd of December.
+      await db.query("UPDATE company_settings SET auto_close_since = '2026-12-02T05:00:00Z' WHERE company_id = $1", [companyId]);
+      await db.query("INSERT INTO rates (company_id, currency_code, day, units_per_usd, source) SELECT $1, code, day::date, rate, 'manual' FROM (VALUES ('UZS', 12900), ('RUB', 97)) AS r (code, rate), (VALUES ('2026-10-31'), ('2026-11-30'), ('2026-12-31')) AS d (day)", [companyId]);
+      const closedThrough = async () => (await db.query<{ day: string }>("SELECT to_char(closed_through, 'YYYY-MM-DD') AS day FROM company_settings WHERE company_id = $1", [companyId])).rows[0]!.day;
+      const turn = async () => (await app.monthEnd.tick()).find((result) => result.companyId === String(companyId))!.outcomes;
+      app.setNow(new Date("2026-12-02T05:00:20Z"));
+      // The first turn of the timer after the update, and every one after it: nothing is closed. Without the column
+      // both months were closed here, twenty seconds after the start, for good.
+      expect(await turn()).toEqual([{ status: "waits_for_admin", day: "2026-10-31" }]);
+      expect(await turn()).toEqual([{ status: "waits_for_admin", day: "2026-10-31" }]);
+      expect(await closedThrough()).toBe("2026-09-30");
+      expect((await sent(await get(app, "/api/month-end", admin), 200)).next).toMatchObject({ day: "2026-10-31", due: true, canRun: true, waitsFor: "admin" });
+      // So what came with the update can still be dated where it belongs: the wallet a driver held on the launch day.
+      await sent(await postJson(app, "/api/opening/wallets", { id: randomUUID(), docDate: "2026-10-01", driverId: Number(driverId), currency: "RUB", amountMinor: "950000" }, admin), 201);
+      // The admin closes October; November had ended before the update as well and is his too.
+      expect((await sent(await postJson(app, "/api/month-end/run", { day: "2026-10-31" }, admin), 200)).outcome).toMatchObject({ status: "closed", day: "2026-10-31" });
+      expect(await turn()).toEqual([{ status: "waits_for_admin", day: "2026-11-30" }]);
+      expect((await sent(await postJson(app, "/api/month-end/run", { day: "2026-11-30" }, admin), 200)).outcome).toMatchObject({ status: "closed", day: "2026-11-30" });
+      // December ends after the update: the server closes it by itself, once its last day is over in Tashkent.
+      expect(await turn()).toEqual([{ status: "not_due", day: "2026-12-31" }]);
+      app.setNow(new Date("2026-12-31T18:59:59Z"));
+      expect(await turn()).toEqual([{ status: "not_due", day: "2026-12-31" }]);
+      app.setNow(new Date("2026-12-31T19:00:00Z"));
+      expect(await turn()).toMatchObject([{ status: "closed", day: "2026-12-31" }, { status: "not_due", day: "2027-01-31" }]);
+      expect(await closedThrough()).toBe("2026-12-31");
     } finally {
       await app.close();
     }
