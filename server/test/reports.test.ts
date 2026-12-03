@@ -915,14 +915,15 @@ describe("the reports of the owner on books counted by hand", () => {
       expect(readXlsx(narrowed).sheets[0]!.rows[0]![0]!.v).toContain(lang === "ru" ? "фура 01 B 222 BB · из кошелька: Бахтиёр" : "fura 01 B 222 BB · hamyondan: Бахтиёр");
     }
 
-    // A few cells, said outright: what a person opening the file of the trucks of October sees.
+    // A few cells, said outright: what a person opening the file of the trucks of October sees. An exchange loss is
+    // below zero in every row, as on the screen and as in the row of the company's own difference.
     const trucks = readXlsx(files["trucks-2026-10-01-2026-10-31-ru"]!).sheets[0]!;
     expect(trucks.rows[0]![0]!.v).toBe(`${companyName} · Прибыль по фурам · 01.10.2026 – 31.10.2026 · сформирован 26.11.2026 12:00`);
     expect(trucks.rows.slice(1).map((row) => row.map((cell) => cell?.v ?? null))).toEqual([
       ["Фура", "Доходы, $", "Расходы рейсов, $", "Зарплата, $", "Курсовая разница, $", "Расходы вне рейсов, $", "Прибыль, $"],
-      ["01 A 111 AA", "3000.00", "95.00", "300.00", "7.00", "240.00", "2358.00"],
-      ["01 B 222 BB", "3000.00", "200.00", "0.00", "10.00", "0.00", "2790.00"],
-      ["Итого по фурам", "6000.00", "295.00", "300.00", "17.00", "240.00", "5148.00"],
+      ["01 A 111 AA", "3000.00", "95.00", "300.00", "-7.00", "240.00", "2358.00"],
+      ["01 B 222 BB", "3000.00", "200.00", "0.00", "-10.00", "0.00", "2790.00"],
+      ["Итого по фурам", "6000.00", "295.00", "300.00", "-17.00", "240.00", "5148.00"],
       ["Расходы компании", null, null, null, null, null, "-100.00"],
       ["Курсовая разница компании", null, null, null, null, null, "-594.30"],
       ["Прибыль компании за период", null, null, null, null, null, "4453.70"],
@@ -947,8 +948,8 @@ describe("the reports of the owner on books counted by hand", () => {
       for (const [name, csv] of Object.entries(opened)) expect(csv.split("\n")[0], name).toContain(companyName);
       expect(opened["trucks-2026-10-01-2026-10-31-ru"]!.split("\n").slice(1, 4)).toEqual([
         '"Фура","Доходы, $","Расходы рейсов, $","Зарплата, $","Курсовая разница, $","Расходы вне рейсов, $","Прибыль, $"',
-        '"01 A 111 AA","3,000.00",95.00,300.00,7.00,240.00,"2,358.00"',
-        '"01 B 222 BB","3,000.00",200.00,0.00,10.00,0.00,"2,790.00"',
+        '"01 A 111 AA","3,000.00",95.00,300.00,-7.00,240.00,"2,358.00"',
+        '"01 B 222 BB","3,000.00",200.00,0.00,-10.00,0.00,"2,790.00"',
       ]);
     }
   });
@@ -1090,8 +1091,9 @@ describe("the reports of the owner on books counted by hand", () => {
       `/api/reports/export/summary?ticket=${ticket}`,
       `/api/reports/summary?ticket=${ticket}`,
       `/api/cash?ticket=${ticket}`,
-      // The signature changed by a character, the expiry moved, another session named.
-      `${path}?${query.slice(0, -1)}${query.endsWith("A") ? "B" : "A"}`,
+      // The signature changed by a character (its first: the last has two bits that mean nothing, see
+      // reports-attack.test.ts), the expiry moved, another session named.
+      `${path}?${query.replace(/(\.)([A-Za-z0-9_-])([A-Za-z0-9_-]{42})$/, (_whole, dot: string, first: string, rest: string) => `${dot}${first === "A" ? "B" : "A"}${rest}`)}`,
       link.url.replace(/ticket=([0-9]+)\.([0-9]+)\./, (_whole, session: string, expiry: string) => `ticket=${session}.${Number(expiry) + 600}.`),
       link.url.replace(/ticket=([0-9]+)\./, (_whole, session: string) => `ticket=${Number(session) + 1}.`),
       link.url.replace(/ticket=.*$/, "ticket=1.1.x"),

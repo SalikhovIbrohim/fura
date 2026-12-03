@@ -25,7 +25,7 @@ import { createOutboxWorker, type OutboxRow, type OutboxWorker } from "./outbox.
 import { isApiPath, loggableUrl, pathnameOf } from "./paths.js";
 import { registerPayments } from "./payments.js";
 import { createProofs, registerProofs } from "./proofs.js";
-import { registerReports } from "./reports.js";
+import { registerReports, type Queue } from "./reports.js";
 import { registerRates, startRatesRefresh } from "./rates.js";
 import { createSheetMirror } from "./sheet-mirror.js";
 import { sheetsClient, type ServiceAccount } from "./sheets-api.js";
@@ -104,6 +104,10 @@ export type AppOptions = {
    * first turn after its last day is over.
    */
   monthCloseGraceDays?: number;
+  /** The most lines the file of the trips lists (reports.ts): EXPORT_ROWS_MAX unless a test says less. */
+  reportExportRowsMax?: number;
+  /** What the files of the reports are made through (reports.ts): one at a time unless a test watches the queue. */
+  reportExportQueue?: Queue;
   /**
    * `false`: a month-end never asks the bank for a rate of the last day that is missing; the month waits for the
    * rate the admin types. The real server says so when RATES_AUTO_REFRESH=0 (main.ts). Asked unless said.
@@ -369,7 +373,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerHistory(app, { pool: database.pool });
   await registerMirrors(app, { pool: database.pool, now, timeZone, group: groupMirror, sheet: sheetMirror, notifier, botConfigured: mirrorBot !== null });
   await registerNotifications(app, { pool: database.pool, notifier, botLink: proofs.botLink });
-  await registerReports(app, { pool: database.pool, now, timeZone, monthEnd });
+  await registerReports(app, { pool: database.pool, now, timeZone, monthEnd, exportRowsMax: options.reportExportRowsMax, exportQueue: options.reportExportQueue });
 
   // What the sign-in screen needs before anyone is signed in. Public.
   app.get("/api/config", async () => ({

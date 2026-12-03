@@ -772,6 +772,7 @@ const ERROR_TEXT = {
   already_closed: "error.already_closed",
   bad_period: "error.bad_period",
   period_too_long: "error.period_too_long",
+  report_too_large: "error.report_too_large",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 

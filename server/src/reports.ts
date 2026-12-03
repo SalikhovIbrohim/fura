@@ -51,6 +51,10 @@ import { xlsx } from "./xlsx.js";
  * the server) over the session, the expiry, the report and every parameter. It lets its bearer read that one file
  * with those parameters for ten minutes, while the session lives and its member is active, with the role checked
  * again. Nothing is stored for it. The ticket never reaches the log (paths.ts).
+ *
+ * A FILE IS MADE ONE AT A TIME (`oneAtATime`), a batch of rows at a time (xlsx.ts), so the server keeps answering
+ * everybody else, and the file of the trips lists no more than EXPORT_ROWS_MAX lines (else `report_too_large`, said
+ * already when the link is asked for).
  */
 
 export type Period = { from: string; to: string };
@@ -60,6 +64,33 @@ export const PERIOD_MAX_DAYS = 1827;
 
 /** For how long a link to a file is good. */
 export const TICKET_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * The most lines the file of the trips lists under them (its second sheet): beyond it the file is refused
+ * (`report_too_large`) and the person picks a shorter period. It is the one file that grows with the journal, and its
+ * rows are all in memory while it is made: two hundred thousand of them are about half a gigabyte for a second or two.
+ */
+export const EXPORT_ROWS_MAX = 200_000;
+
+/** What tasks are run through. */
+export type Queue = <Result>(task: () => Promise<Result>) => Promise<Result>;
+
+/**
+ * Runs what it is given one after another, in the order it came: the next starts when the one before has ended, well
+ * or badly. The files of the reports are made through it, so that however many are asked for at once the server
+ * holds the rows of one.
+ */
+export function oneAtATime(): Queue {
+  let last: Promise<unknown> = Promise.resolve();
+  return (task) => {
+    const run = last.then(task);
+    last = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}
 
 /** A sum of one currency: the amount in its minor units and what the journal carries it at in US cents. */
 export type Money = { currency: string; amountMinor: string; usdMinor: string };
@@ -478,6 +509,22 @@ type TripLineRow = {
   wallet_lines: Array<{ currency: string; amountMinor: string }> | null;
 };
 
+/** The lines under trips, each with its document, its trip, and what it reverses or is reversed by. */
+const tripLinesSource = `
+    FROM entry_lines l
+    JOIN documents d ON d.id = l.document_id
+    JOIN trips t ON t.company_id = l.company_id AND t.id = l.trip_id
+    LEFT JOIN documents o ON o.id = d.reverses_document_id
+    LEFT JOIN documents r ON r.reverses_document_id = d.id`;
+
+const tripLinesFilter = (one: boolean): string => `
+   WHERE l.company_id = $1 AND d.company_id = $1 AND l.account IN ('income', 'expense', 'fx_difference')
+     AND ${one ? "l.trip_id = $4" : "l.trip_id IS NOT NULL"}
+     AND d.doc_date BETWEEN $2::date AND $3::date
+     -- A document and its reversal of the same period are nothing together: neither is a row.
+     AND NOT (r.id IS NOT NULL AND r.doc_date BETWEEN $2::date AND $3::date)
+     AND NOT (o.id IS NOT NULL AND o.doc_date BETWEEN $2::date AND $3::date)`;
+
 /**
  * The lines under the trips of a span of days ($2, $3): of every trip, or of the one named ($4). One query: see "THE
  * LIST UNDER A TRIP" at the top of this file for which documents are in it.
@@ -493,11 +540,7 @@ const tripLines = (one: boolean): string => `
            SELECT jsonb_agg(jsonb_build_object('currency', w.currency_code, 'amountMinor', w.amount_minor::text) ORDER BY w.id)
              FROM entry_lines w WHERE w.document_id = l.document_id AND w.account = 'driver_wallet'
          ) END AS wallet_lines
-    FROM entry_lines l
-    JOIN documents d ON d.id = l.document_id
-    JOIN trips t ON t.company_id = l.company_id AND t.id = l.trip_id
-    LEFT JOIN documents o ON o.id = d.reverses_document_id
-    LEFT JOIN documents r ON r.reverses_document_id = d.id
+    ${tripLinesSource}
     LEFT JOIN expense_categories c ON c.company_id = l.company_id AND c.id = l.category_id
     LEFT JOIN expense_categories p ON p.company_id = c.company_id AND p.id = c.parent_id
     LEFT JOIN drivers dr ON dr.company_id = l.company_id AND dr.id = l.driver_id
@@ -505,13 +548,11 @@ const tripLines = (one: boolean): string => `
     LEFT JOIN clients cl ON cl.company_id = ld.company_id AND cl.id = ld.client_id
     LEFT JOIN cities f ON f.company_id = ld.company_id AND f.id = ld.from_city_id
     LEFT JOIN cities g ON g.company_id = ld.company_id AND g.id = ld.to_city_id
-   WHERE l.company_id = $1 AND d.company_id = $1 AND l.account IN ('income', 'expense', 'fx_difference')
-     AND ${one ? "l.trip_id = $4" : "l.trip_id IS NOT NULL"}
-     AND d.doc_date BETWEEN $2::date AND $3::date
-     -- A document and its reversal of the same period are nothing together: neither is a row.
-     AND NOT (r.id IS NOT NULL AND r.doc_date BETWEEN $2::date AND $3::date)
-     AND NOT (o.id IS NOT NULL AND o.doc_date BETWEEN $2::date AND $3::date)
+   ${tripLinesFilter(one)}
    ORDER BY t.number DESC, t.id DESC, d.doc_date, d.seq, l.id`;
+
+/** How many lines the trips of a span of days ($2, $3) have under them: the rows of the second sheet of their file. */
+const tripLinesCount = `SELECT count(*)::int AS lines ${tripLinesSource} ${tripLinesFilter(false)}`;
 
 const namesOf = (ru: string | null, uz: string | null): Names | null => (ru === null || uz === null ? null : { nameRu: ru, nameUz: uz });
 
@@ -539,6 +580,11 @@ function toTripRow(row: TripLineRow): TripRow {
     incomeUsdMinor: (kind === "load" ? -usd : 0n).toString(),
     expenseUsdMinor: (kind === "load" ? 0n : usd).toString(),
   };
+}
+
+/** How many lines `tripRows` would give for the period, without reading them. */
+export async function tripRowsCount(db: Queryable, companyId: string, period: Period): Promise<number> {
+  return (await db.query<{ lines: number }>(tripLinesCount, [companyId, period.from, period.to])).rows[0]?.lines ?? 0;
 }
 
 /** The lines under every trip of the period: the second sheet of the file of the trips. */
@@ -758,15 +804,28 @@ export async function debtsReport(db: Queryable, companyId: string, today: strin
 // ---------------------------------------------------------------------------------------------------------------
 // The routes
 
-export type ReportsOptions = { pool: pg.Pool; now: () => Date; timeZone: string; monthEnd: MonthEnd };
+export type ReportsOptions = {
+  pool: pg.Pool;
+  now: () => Date;
+  timeZone: string;
+  monthEnd: MonthEnd;
+  /** EXPORT_ROWS_MAX unless a test says less. */
+  exportRowsMax?: number;
+  /** What the files are made through: a queue of its own (`oneAtATime`) unless a test watches it. */
+  exportQueue?: Queue;
+};
 
 const NUMBER = { type: "string", pattern: "^[1-9][0-9]{0,15}$" } as const;
 const NO_QUERY = { type: "object", additionalProperties: false, properties: {} } as const;
 const PERIOD_QUERY = { type: "object", required: ["from", "to"], additionalProperties: false, properties: { from: DAY, to: DAY } } as const;
 const EXPENSES_QUERY = { type: "object", required: ["from", "to"], additionalProperties: false, properties: { from: DAY, to: DAY, truckId: NUMBER, driverId: NUMBER } } as const;
 const LANG = { type: "string", enum: LANGS } as const;
-/** `<session>.<expiry in seconds>.<HMAC-SHA256 in base64url>`. */
-const TICKET_PATTERN = "^[1-9][0-9]{0,17}\\.[1-9][0-9]{0,11}\\.[A-Za-z0-9_-]{43}$";
+/**
+ * `<session>.<expiry in seconds>.<HMAC-SHA256 in base64url>`. The 32 bytes of the signature are 43 characters, the
+ * last of which carries four bits and two that are always zero: only the sixteen characters with those two bits zero
+ * end a ticket, so a signature has one spelling (a decoder would take four).
+ */
+const TICKET_PATTERN = "^[1-9][0-9]{0,17}\\.[1-9][0-9]{0,11}\\.[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$";
 const TICKET = new RegExp(TICKET_PATTERN);
 const EXPORT_PARAMS = { type: "object", required: ["report"], properties: { report: { type: "string", enum: REPORTS } } } as const;
 const EXPORT_QUERY = {
@@ -796,6 +855,12 @@ type SessionRow = { session_id: string; token_hash: string; user_id: string; use
 
 export async function registerReports(app: FastifyInstance, options: ReportsOptions) {
   const { pool, now, timeZone, monthEnd } = options;
+  const exportRowsMax = options.exportRowsMax ?? EXPORT_ROWS_MAX;
+  const oneFileAtATime = options.exportQueue ?? oneAtATime();
+  /** The file of the trips is refused when it would list more lines than a file may. */
+  const requireFits = async (db: Queryable, companyId: string, period: Period): Promise<void> => {
+    if ((await tripRowsCount(db, companyId, period)) > exportRowsMax) throw new Refusal(400, "report_too_large");
+  };
   /** The owner and the admin read the reports; a driver and the office do not. */
   const requireReader = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.auth || (request.auth.role !== "admin" && request.auth.role !== "owner")) return reply.code(403).send({ error: "forbidden" });
@@ -880,6 +945,7 @@ export async function registerReports(app: FastifyInstance, options: ReportsOpti
         case "trucks":
           return { report: "trucks", data: await trucksReport(db, companyId, period!) };
         case "trips":
+          await requireFits(db, companyId, period!);
           return { report: "trips", data: await tripsReport(db, companyId, period!), rows: await tripRows(db, companyId, period!) };
         case "expenses":
           return { report: "expenses", data: await expensesReport(db, companyId, period!, await expenseFilter(db, companyId, asked.truckId, asked.driverId)) };
@@ -939,14 +1005,16 @@ export async function registerReports(app: FastifyInstance, options: ReportsOpti
       const auth = request.auth!;
       const { lang: askedLang, ticket: _ticket, ...narrowing } = request.query;
       const lang = askedLang ?? auth.user.lang;
-      const file = await answered(reply, async () => {
-        const report = await read(auth.company.id, { report: request.params.report, ...narrowing });
-        const exponents = await pool.query<{ code: string; minor_exponent: number }>("SELECT code, minor_exponent FROM currencies");
-        const decimals = new Map(exponents.rows.map((row) => [row.code, row.minor_exponent]));
-        const at = now();
-        const sheets = reportSheets(report, { lang, companyName: auth.company.name, generatedAt: at, timeZone, decimals: (currency) => decimals.get(currency) ?? 2 });
-        return { body: xlsx(sheets, at), names: exportFileNames(report.report, lang, spanOf(report)) };
-      });
+      const file = await answered(reply, () =>
+        oneFileAtATime(async () => {
+          const report = await read(auth.company.id, { report: request.params.report, ...narrowing });
+          const exponents = await pool.query<{ code: string; minor_exponent: number }>("SELECT code, minor_exponent FROM currencies");
+          const decimals = new Map(exponents.rows.map((row) => [row.code, row.minor_exponent]));
+          const at = now();
+          const sheets = reportSheets(report, { lang, companyName: auth.company.name, generatedAt: at, timeZone, decimals: (currency) => decimals.get(currency) ?? 2 });
+          return { body: await xlsx(sheets, at), names: exportFileNames(report.report, lang, spanOf(report)) };
+        }),
+      );
       if (!file) return reply;
       return reply
         .header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -967,6 +1035,7 @@ export async function registerReports(app: FastifyInstance, options: ReportsOpti
       const { period } = checked(asked);
       // What the file would refuse is refused here, where the web app can still say why.
       if (asked.report === "expenses") await expenseFilter(pool, auth.company.id, asked.truckId, asked.driverId);
+      if (asked.report === "trips") await requireFits(pool, auth.company.id, period!);
       const session = await sessionOf(auth.sessionId);
       if (!session) throw new Refusal(401, "unauthorized");
       const expires = Math.floor((now().getTime() + TICKET_TTL_MS) / 1000);

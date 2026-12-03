@@ -1233,6 +1233,7 @@ const ru = {
   "reports.period.to": "Конец",
   "reports.period.span": "{from} – {to}",
   "reports.period.incomplete": "Укажите обе даты.",
+  "reports.period.shown": "Сейчас показан период {from} – {to}.",
   "reports.income": "Доходы",
   "reports.truckExpenses": "Расходы по фурам",
   "reports.companyExpenses": "Расходы компании",
@@ -1302,6 +1303,7 @@ const ru = {
   "reports.debts.oldest": "Самый старый неоплаченный груз: {day}, {days} дн.",
   "error.bad_period": "Начало периода позже его конца.",
   "error.period_too_long": "Период длиннее пяти лет. Выберите период короче.",
+  "error.report_too_large": "В этом периоде слишком много записей для одного отчёта. Выберите период короче.",
 } as const;
 
 export type TextKey = keyof typeof ru;
@@ -2533,6 +2535,7 @@ const uz: Record<TextKey, string> = {
   "reports.period.to": "Oxiri",
   "reports.period.span": "{from} – {to}",
   "reports.period.incomplete": "Ikkala sanani kiriting.",
+  "reports.period.shown": "Hozir {from} – {to} davri koʻrsatilgan.",
   "reports.income": "Daromadlar",
   "reports.truckExpenses": "Furalar xarajatlari",
   "reports.companyExpenses": "Kompaniya xarajatlari",
@@ -2602,6 +2605,7 @@ const uz: Record<TextKey, string> = {
   "reports.debts.oldest": "Eng eski toʻlanmagan yuk: {day}, {days} kun.",
   "error.bad_period": "Davr boshlanishi oxiridan kech.",
   "error.period_too_long": "Davr besh yildan uzun. Qisqaroq davrni tanlang.",
+  "error.report_too_large": "Bu davrda bitta hisobot uchun yozuvlar juda koʻp. Qisqaroq davrni tanlang.",
 };
 
 export const DICTIONARY: Record<Lang, Record<TextKey, string>> = { ru, uz };

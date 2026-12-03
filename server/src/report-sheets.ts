@@ -8,6 +8,12 @@ import { decimalOf, type Cell, type Row, type Sheet } from "./xlsx.js";
  * API (reports.ts) and laid out as tables. Nothing is computed here but a sign turned for a line that is subtracted.
  * Every amount goes into its cell as the decimal string the journal gave; see xlsx.ts for what becomes of it.
  *
+ * An exchange difference is written with the sign the screen shows it with: a gain above zero, a loss below. (The
+ * journal, and so the API, has it the other way round, as a cost.) Income and expenses are written as they are named:
+ * both above zero. So in a row: profit = income - expenses - salary + exchange difference - expenses outside trips.
+ * Only among the lines of a trip (the second sheet of the trips) is a difference in the column of what was spent,
+ * like every other line there that takes money away.
+ *
  *   reportSheets(report, context) -> Sheet[]   one sheet per report; the trips have a second one, with their lines
  *   exportFileNames(report, lang, span)        the name of the file: plain ASCII, and in the language of the reader
  */
@@ -71,8 +77,8 @@ function summarySheet(report: SummaryReport, context: SheetContext, t: Texts): S
     line("summary.income", figures.incomeUsdMinor);
     line("summary.truckExpenses", figures.truckExpensesUsdMinor);
     line("summary.companyExpenses", figures.companyExpensesUsdMinor);
-    line("summary.tripFx", figures.tripFxUsdMinor);
-    line("summary.companyFx", figures.companyFxUsdMinor);
+    line("summary.tripFx", negated(figures.tripFxUsdMinor));
+    line("summary.companyFx", negated(figures.companyFxUsdMinor));
     line("summary.profitLine", figures.profitUsdMinor, true);
   };
   profit(report.profit.month);
@@ -111,7 +117,7 @@ function summarySheet(report: SummaryReport, context: SheetContext, t: Texts): S
 }
 
 function trucksSheet(report: TrucksReport, context: SheetContext, t: Texts): Sheet {
-  const figures = (row: TrucksReport["totals"]): Cell[] => [usd(row.incomeUsdMinor), usd(row.tripExpensesUsdMinor), usd(row.salaryUsdMinor), usd(row.fxUsdMinor), usd(row.truckExpensesUsdMinor), usd(row.profitUsdMinor)];
+  const figures = (row: TrucksReport["totals"]): Cell[] => [usd(row.incomeUsdMinor), usd(row.tripExpensesUsdMinor), usd(row.salaryUsdMinor), usd(negated(row.fxUsdMinor)), usd(row.truckExpensesUsdMinor), usd(row.profitUsdMinor)];
   const rows: Row[] = report.trucks.map((row) => ({ cells: [text(row.truck.isActive ? row.truck.plate : t("trucks.inactive", { plate: row.truck.plate })), ...figures(row)] }));
   rows.push({ cells: [text(t("trucks.total")), ...figures(report.totals)], bold: true });
   // The block of the company is taken off the profit: its two lines stand in the last column, below zero.
@@ -155,7 +161,7 @@ export function tripRowText(row: TripRow, context: SheetContext, t: Texts): { ki
 }
 
 function tripsSheets(report: TripsReport, lines: TripRow[], context: SheetContext, t: Texts): Sheet[] {
-  const figures = (row: TripsReport["totals"]): Cell[] => [usd(row.incomeUsdMinor), usd(row.expensesUsdMinor), usd(row.salaryUsdMinor), usd(row.fxUsdMinor), usd(row.profitUsdMinor)];
+  const figures = (row: TripsReport["totals"]): Cell[] => [usd(row.incomeUsdMinor), usd(row.expensesUsdMinor), usd(row.salaryUsdMinor), usd(negated(row.fxUsdMinor)), usd(row.profitUsdMinor)];
   const trips: Sheet = {
     name: t("report.trips"),
     title: titleOf(context, t, t("report.trips"), report),

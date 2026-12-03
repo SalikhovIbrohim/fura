@@ -45,8 +45,8 @@ export function expectedSummary(report: SummaryReport, lang: Lang): ExpectedShee
     rows.push([s(section), s(t("summary.income")), null, null, n(figures.incomeUsdMinor)]);
     rows.push([s(section), s(t("summary.truckExpenses")), null, null, n(figures.truckExpensesUsdMinor)]);
     rows.push([s(section), s(t("summary.companyExpenses")), null, null, n(figures.companyExpensesUsdMinor)]);
-    rows.push([s(section), s(t("summary.tripFx")), null, null, n(figures.tripFxUsdMinor)]);
-    rows.push([s(section), s(t("summary.companyFx")), null, null, n(figures.companyFxUsdMinor)]);
+    rows.push([s(section), s(t("summary.tripFx")), null, null, n(minus(figures.tripFxUsdMinor))]);
+    rows.push([s(section), s(t("summary.companyFx")), null, null, n(minus(figures.companyFxUsdMinor))]);
     rows.push([s(section, true), s(t("summary.profitLine"), true), null, null, n(figures.profitUsdMinor, true)]);
   };
   profit(report.profit.month);
@@ -66,7 +66,7 @@ export function expectedSummary(report: SummaryReport, lang: Lang): ExpectedShee
 
 export function expectedTrucks(report: TrucksReport, lang: Lang): ExpectedSheet[] {
   const t = reportTexts(lang);
-  const figures = (row: TrucksReport["totals"], b = false): ReadCell[] => [n(row.incomeUsdMinor, b), n(row.tripExpensesUsdMinor, b), n(row.salaryUsdMinor, b), n(row.fxUsdMinor, b), n(row.truckExpensesUsdMinor, b), n(row.profitUsdMinor, b)];
+  const figures = (row: TrucksReport["totals"], b = false): ReadCell[] => [n(row.incomeUsdMinor, b), n(row.tripExpensesUsdMinor, b), n(row.salaryUsdMinor, b), n(minus(row.fxUsdMinor), b), n(row.truckExpensesUsdMinor, b), n(row.profitUsdMinor, b)];
   const rows: ReadCell[][] = report.trucks.map((row) => [s(row.truck.isActive ? row.truck.plate : t("trucks.inactive", { plate: row.truck.plate })), ...figures(row)]);
   rows.push([s(t("trucks.total"), true), ...figures(report.totals, true)]);
   rows.push([s(t("trucks.companyExpenses")), ...none(5), n(minus(report.company.expensesUsdMinor))]);
@@ -77,7 +77,7 @@ export function expectedTrucks(report: TrucksReport, lang: Lang): ExpectedSheet[
 
 export function expectedTrips(report: TripsReport, lines: TripRow[], lang: Lang): ExpectedSheet[] {
   const t = reportTexts(lang);
-  const figures = (row: TripsReport["totals"], b = false): ReadCell[] => [n(row.incomeUsdMinor, b), n(row.expensesUsdMinor, b), n(row.salaryUsdMinor, b), n(row.fxUsdMinor, b), n(row.profitUsdMinor, b)];
+  const figures = (row: TripsReport["totals"], b = false): ReadCell[] => [n(row.incomeUsdMinor, b), n(row.expensesUsdMinor, b), n(row.salaryUsdMinor, b), n(minus(row.fxUsdMinor), b), n(row.profitUsdMinor, b)];
   const trips: ReadCell[][] = report.trips.map((row) => [whole(row.trip.number), s(row.truck.plate), s(row.driver.name), row.trip.startedOn === null ? null : d(row.trip.startedOn), ...figures(row)]);
   trips.push([s(t("total"), true), ...none(3), ...figures(report.totals, true)]);
   let [income, expense] = [0n, 0n];

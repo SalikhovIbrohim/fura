@@ -16,6 +16,50 @@ export type PeriodPreset = (typeof PERIOD_PRESETS)[number];
 /** The longest period the server takes: five years, with their leap days. */
 export const PERIOD_MAX_DAYS = 1827;
 
+/**
+ * What a person has the reports set to: the tab, the period (a ready span, or two days picked by hand), what the
+ * expenses are narrowed to, and the trip whose lines are open.
+ */
+export type ReportsView = { tab: ReportName; preset: PeriodPreset; custom: ReportPeriod | null; filter: ExpensesFilter; openedTrip: number | null };
+
+/** Where the reports open: the summary, this month, every expense. */
+export const FIRST_VIEW: ReportsView = { tab: "summary", preset: "month", custom: null, filter: {}, openedTrip: null };
+
+/**
+ * The view the reports were left with, for as long as the page lives. A row of a report leads to the page of a trip,
+ * of a driver or of a client, in another section; the person who comes back finds the tab and the period he left, not
+ * the summary of this month. It is kept for one person in one company (`owner`: both ids): whoever signs in next in
+ * the same window starts from the first view, and is never shown a filter by a truck of another company.
+ */
+let kept: { owner: string; view: ReportsView } | null = null;
+
+export const reportsViewOf = (owner: string): ReportsView => (kept !== null && kept.owner === owner ? kept.view : FIRST_VIEW);
+
+export function keepReportsView(owner: string, view: ReportsView): void {
+  kept = { owner, view };
+}
+
+/**
+ * Another span is picked. The days by hand start from the period that was on the screen (`shown`). The lines of a
+ * trip are those of a period: with another one they are closed.
+ */
+export const withPreset = (view: ReportsView, preset: PeriodPreset, shown: ReportPeriod): ReportsView => ({
+  ...view,
+  preset,
+  custom: preset === "custom" ? shown : view.custom,
+  openedTrip: null,
+});
+
+/** Two good days are picked by hand. */
+export const withCustom = (view: ReportsView, custom: ReportPeriod): ReportsView => ({ ...view, custom, openedTrip: null });
+
+/** A truck of the report of the trucks opens the expenses of that truck, for the same period. */
+export const withExpensesOf = (view: ReportsView, truckId: number): ReportsView => ({ ...view, tab: "expenses", filter: { truckId } });
+
+/** The period of a view on a day: the ready span counted from that day, or the days picked by hand. */
+export const periodOfView = (view: ReportsView, today: string): ReportPeriod =>
+  view.preset === "custom" ? (view.custom ?? presetPeriod("month", today)) : presetPeriod(view.preset, today);
+
 const pad = (value: number): string => String(value).padStart(2, "0");
 const dayOf = (year: number, month: number, date: number): string => {
   // Month 0 is January; a month out of range and the date 0 roll over, as the calendar does.

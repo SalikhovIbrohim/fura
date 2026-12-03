@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { columnName, daySerial, decimalOf, sheetName, xlsx, xmlText, type Sheet } from "../src/xlsx.js";
+import { beforeAll, describe, expect, it } from "vitest";
+import { ROWS_PER_TURN, columnName, daySerial, decimalOf, sheetName, xlsx, xmlText, type Sheet } from "../src/xlsx.js";
 import { hasLibreOffice, hasOpenpyxl, libreOfficeCsv, openpyxlRead, parseXml, readXlsx, unzip, type ReadCell } from "./helpers/xlsx.js";
 
 /**
@@ -76,7 +76,11 @@ const EXPECTED: ReadCell[][] = [
 ];
 
 describe("the writer of .xlsx files", () => {
-  const file = xlsx([tricky, second], AT);
+  let file: Buffer;
+
+  beforeAll(async () => {
+    file = await xlsx([tricky, second], AT);
+  });
 
   it("moves the digits of an amount and computes nothing", () => {
     expect(decimalOf("123456", 2)).toBe("1234.56");
@@ -119,7 +123,7 @@ describe("the writer of .xlsx files", () => {
     expect(xmlText(`${"x".repeat(32_766)}🚚`)).toBe("x".repeat(32_766));
   });
 
-  it("is an archive of well-formed parts with good checksums", () => {
+  it("is an archive of well-formed parts with good checksums", async () => {
     const parts = unzip(file);
     expect([...parts.keys()]).toEqual(["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"]);
     for (const [name, data] of parts) expect(() => parseXml(data.toString("utf8")), name).not.toThrow();
@@ -127,7 +131,46 @@ describe("the writer of .xlsx files", () => {
     const broken = Buffer.from(file);
     broken[60] = broken[60]! ^ 0xff;
     expect(() => unzip(broken)).toThrow();
-    expect(() => xlsx([], AT)).toThrow();
+    await expect(xlsx([], AT)).rejects.toThrow();
+  });
+
+  it("lets the server do other things while a long sheet is written, and writes it whole", async () => {
+    // Twenty batches of rows and one more row: the loop turns between every two batches, so what waits in it (the
+    // requests of everybody else) is served while the file is made. Written in one go, a sheet of a hundred thousand
+    // rows held the server for most of a second.
+    const count = ROWS_PER_TURN * 20 + 1;
+    const long: Sheet = {
+      name: "Long",
+      title: "A long sheet",
+      columns: [{ header: "N", width: 8 }, { header: "Name", width: 20 }, { header: "Amount", width: 14 }, { header: "Day", width: 12 }],
+      rows: Array.from({ length: count }, (_unused, index) => ({ cells: [{ integer: index + 1 }, { text: `=row ${index + 1}` }, { amount: String(index * 7 + 1), decimals: 2 }, { day: "2026-11-26" }] })),
+      totals: [{ text: "Total" }, null, { amount: "12345", decimals: 2 }, null],
+    };
+    let pauses = 0;
+    let between = 0;
+    const made = await xlsx([long], AT, async () => {
+      pauses += 1;
+      // A real turn of the loop: a timer that was due runs here, before the next batch is written.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      between += 1;
+    });
+    // 20 001 rows and the totals are twenty-one batches: a pause between every two, each waited for to its end.
+    expect([pauses, between]).toEqual([20, 20]);
+    // A sheet that fits one batch is written without a pause.
+    let short = 0;
+    await xlsx([tricky, second], AT, async () => {
+      short += 1;
+    });
+    expect(short).toBe(0);
+
+    const sheet = readXlsx(made).sheets[0]!;
+    expect(sheet.rows).toHaveLength(count + 3);
+    expect(sheet.rows[2]).toEqual([n("1"), s("=row 1"), n("0.01"), d("2026-11-26")]);
+    // The rows on both sides of the seam between two batches, and the last one.
+    for (const index of [ROWS_PER_TURN - 1, ROWS_PER_TURN, ROWS_PER_TURN * 20]) {
+      expect(sheet.rows[index + 2], `row ${index + 1}`).toEqual([n(String(index + 1)), s(`=row ${index + 1}`), n(decimalOf(String(index * 7 + 1), 2)!), d("2026-11-26")]);
+    }
+    expect(sheet.rows[count + 2]).toEqual([s("Total", true), null, n("123.45", true), null]);
   });
 
   it("holds exactly what was written: texts as texts, amounts as numbers, days as dates", () => {

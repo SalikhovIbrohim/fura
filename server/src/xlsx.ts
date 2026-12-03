@@ -1,4 +1,5 @@
-import { crc32, deflateRawSync } from "node:zlib";
+import { promisify } from "node:util";
+import { crc32, deflateRaw } from "node:zlib";
 
 /**
  * A small writer of .xlsx files, on Node's own modules and nothing else: the reports are plain tables, and a table
@@ -14,9 +15,13 @@ import { crc32, deflateRawSync } from "node:zlib";
  *   * text is an inline string, so it is text whatever it begins with: a name like "=1+1", "+7 ...", "-x" or "@x" is
  *     never a formula. Characters XML cannot carry are dropped, and the escape of Excel itself (`_x000D_`) is defused.
  *
- *   xlsx(sheets, at) -> Buffer   the file; `at` is the moment the parts of the archive are dated with
+ *   xlsx(sheets, at) -> Promise<Buffer>   the file; `at` is the moment the parts of the archive are dated with
  *
  * The file is a ZIP archive (deflate, CRC-32) of a handful of XML parts: see ECMA-376, part 1.
+ *
+ * The server does other things while a file is made: the rows of a sheet are written a batch at a time (ROWS_PER_TURN),
+ * with a turn of the event loop between two batches, and the packing is done by zlib off the main thread. A sheet of
+ * a hundred thousand rows, written in one go, held every other request of the server for most of a second.
  */
 
 /** A cell: nothing, a text, an amount of money (minor units as a decimal string, with the decimals of its currency), a whole number, or a day (YYYY-MM-DD). */
@@ -34,6 +39,11 @@ export type Sheet = {
   /** The last row, bold; null when the table has none. */
   totals: readonly Cell[] | null;
 };
+
+/** How many rows of a sheet are written before the event loop gets a turn. */
+export const ROWS_PER_TURN = 1_000;
+/** The most rows a sheet of a spreadsheet holds. */
+export const SHEET_ROWS_MAX = 1_048_576;
 
 /** The longest text a cell holds. */
 const TEXT_MAX = 32_767;
@@ -152,32 +162,47 @@ const MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONSHIPS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PACKAGE = "http://schemas.openxmlformats.org/package/2006";
 
-function sheetXml(sheet: Sheet, first: boolean): string {
+/** A turn of the event loop: what waits there (other requests) runs before the next batch of rows. */
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** A sheet as its XML part, in UTF-8. Written a batch of rows at a time: see the top of this file. */
+async function sheetXml(sheet: Sheet, first: boolean, pause: () => Promise<void>): Promise<Buffer> {
   const width = Math.max(sheet.columns.length, 1);
   const lastColumn = columnName(width - 1);
-  const rows: string[] = [];
-  const row = (cells: string): void => {
-    rows.push(`<row r="${rows.length + 1}">${cells}</row>`);
-  };
-  row(`<c r="A1" s="${STYLE.bold}" t="inlineStr"><is><t xml:space="preserve">${xmlText(sheet.title)}</t></is></c>`);
-  row(sheet.columns.map((column, index) => `<c r="${columnName(index)}2" s="${STYLE.bold}" t="inlineStr"><is><t xml:space="preserve">${xmlText(column.header)}</t></is></c>`).join(""));
-  const body = (cells: readonly Cell[], bold: boolean): void => {
-    const number = rows.length + 1;
-    row(cells.slice(0, width).map((cell, index) => cellXml(cell, `${columnName(index)}${number}`, bold)).join(""));
-  };
-  for (const line of sheet.rows) body(line.cells, line.bold === true);
-  if (sheet.totals !== null) body(sheet.totals, true);
+  const lines: ReadonlyArray<{ cells: readonly Cell[]; bold: boolean }> = [...sheet.rows.map((line) => ({ cells: line.cells, bold: line.bold === true })), ...(sheet.totals === null ? [] : [{ cells: sheet.totals, bold: true }])];
+  // The title and the headers are the first two rows.
+  const height = lines.length + 2;
+  if (height > SHEET_ROWS_MAX) throw new RangeError(`a sheet holds ${SHEET_ROWS_MAX} rows at most, not ${height}`);
   const columns = sheet.columns.map((column, index) => `<col min="${index + 1}" max="${index + 1}" width="${Math.min(Math.max(Math.round(column.width), 4), 80)}" customWidth="1"/>`).join("");
-  return (
-    `${XML}<worksheet xmlns="${MAIN}">` +
-    `<dimension ref="A1:${lastColumn}${rows.length}"/>` +
-    `<sheetViews><sheetView workbookViewId="0"${first ? ' tabSelected="1"' : ""}><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A3" sqref="A3"/></sheetView></sheetViews>` +
-    `<sheetFormatPr defaultRowHeight="15"/>` +
-    (columns === "" ? "" : `<cols>${columns}</cols>`) +
-    `<sheetData>${rows.join("")}</sheetData>` +
-    (width > 1 ? `<mergeCells count="1"><mergeCell ref="A1:${lastColumn}1"/></mergeCells>` : "") +
-    `</worksheet>`
-  );
+  const chunks: Buffer[] = [
+    Buffer.from(
+      `${XML}<worksheet xmlns="${MAIN}">` +
+        `<dimension ref="A1:${lastColumn}${height}"/>` +
+        `<sheetViews><sheetView workbookViewId="0"${first ? ' tabSelected="1"' : ""}><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A3" sqref="A3"/></sheetView></sheetViews>` +
+        `<sheetFormatPr defaultRowHeight="15"/>` +
+        (columns === "" ? "" : `<cols>${columns}</cols>`) +
+        `<sheetData>` +
+        `<row r="1"><c r="A1" s="${STYLE.bold}" t="inlineStr"><is><t xml:space="preserve">${xmlText(sheet.title)}</t></is></c></row>` +
+        `<row r="2">${sheet.columns.map((column, index) => `<c r="${columnName(index)}2" s="${STYLE.bold}" t="inlineStr"><is><t xml:space="preserve">${xmlText(column.header)}</t></is></c>`).join("")}</row>`,
+      "utf8",
+    ),
+  ];
+  const letters = Array.from({ length: width }, (_unused, index) => columnName(index));
+  for (let start = 0; start < lines.length; start += ROWS_PER_TURN) {
+    if (start > 0) await pause();
+    let batch = "";
+    const end = Math.min(start + ROWS_PER_TURN, lines.length);
+    for (let index = start; index < end; index += 1) {
+      const line = lines[index]!;
+      const number = index + 3;
+      let cells = "";
+      for (let column = 0; column < width && column < line.cells.length; column += 1) cells += cellXml(line.cells[column]!, `${letters[column]!}${number}`, line.bold);
+      batch += `<row r="${number}">${cells}</row>`;
+    }
+    chunks.push(Buffer.from(batch, "utf8"));
+  }
+  chunks.push(Buffer.from(`</sheetData>` + (width > 1 ? `<mergeCells count="1"><mergeCell ref="A1:${lastColumn}1"/></mergeCells>` : "") + `</worksheet>`, "utf8"));
+  return Buffer.concat(chunks);
 }
 
 function stylesXml(): string {
@@ -215,8 +240,10 @@ function dosTime(at: Date): { time: number; date: number } {
   };
 }
 
+const deflate = promisify(deflateRaw);
+
 /** A ZIP archive of the parts, each deflated: the local headers with the data, the central directory, and its end. */
-export function zip(parts: readonly Part[], at: Date): Buffer {
+export async function zip(parts: readonly Part[], at: Date): Promise<Buffer> {
   const { time, date } = dosTime(at);
   const chunks: Buffer[] = [];
   const directory: Buffer[] = [];
@@ -224,8 +251,8 @@ export function zip(parts: readonly Part[], at: Date): Buffer {
   for (const part of parts) {
     const name = Buffer.from(part.name, "utf8");
     // The level zlib has by default: on a sheet of 85 000 rows the tightest level (9) takes three times as long for a
-    // file a tenth smaller, and the server does nothing else while it packs.
-    const packed = deflateRawSync(part.data, { level: 6 });
+    // file a tenth smaller. Packed by zlib's own threads: the server answers other requests meanwhile.
+    const packed = await deflate(part.data, { level: 6 });
     const checksum = crc32(part.data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
@@ -266,8 +293,8 @@ export function zip(parts: readonly Part[], at: Date): Buffer {
   return Buffer.concat([...chunks, ...directory, end]);
 }
 
-/** See the top of this file. */
-export function xlsx(sheets: readonly Sheet[], at: Date): Buffer {
+/** See the top of this file. `pause` is what is waited for between two batches of rows: a turn of the event loop. */
+export async function xlsx(sheets: readonly Sheet[], at: Date, pause: () => Promise<void> = turn): Promise<Buffer> {
   if (sheets.length === 0) throw new Error("a workbook has at least one sheet");
   const names = new Set<string>();
   const tabs = sheets.map((sheet) => {
@@ -276,6 +303,8 @@ export function xlsx(sheets: readonly Sheet[], at: Date): Buffer {
     return name;
   });
   const part = (name: string, text: string): Part => ({ name, data: Buffer.from(text, "utf8") });
+  const written: Part[] = [];
+  for (const [index, sheet] of sheets.entries()) written.push({ name: `xl/worksheets/sheet${index + 1}.xml`, data: await sheetXml(sheet, index === 0, pause) });
   const parts: Part[] = [
     part(
       "[Content_Types].xml",
@@ -302,7 +331,7 @@ export function xlsx(sheets: readonly Sheet[], at: Date): Buffer {
         `</Relationships>`,
     ),
     part("xl/styles.xml", stylesXml()),
-    ...sheets.map((sheet, index) => part(`xl/worksheets/sheet${index + 1}.xml`, sheetXml(sheet, index === 0))),
+    ...written,
   ];
   return zip(parts, at);
 }

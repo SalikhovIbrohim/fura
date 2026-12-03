@@ -1,7 +1,34 @@
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { errorTextKey, REPORTS } from "./api";
+import { errorTextKey, REPORTS, type Me } from "./api";
 import { DICTIONARY, type TextKey } from "./i18n";
-import { absoluteUrl, daysIn, downloadWay, exportRequest, hasPeriod, isDay, negated, PERIOD_MAX_DAYS, PERIOD_PRESETS, periodProblem, presetPeriod, signOf, singleCurrency, tripRowKey } from "./reports";
+import {
+  absoluteUrl,
+  daysIn,
+  downloadWay,
+  exportRequest,
+  FIRST_VIEW,
+  hasPeriod,
+  isDay,
+  keepReportsView,
+  negated,
+  PERIOD_MAX_DAYS,
+  PERIOD_PRESETS,
+  periodOfView,
+  periodProblem,
+  presetPeriod,
+  reportsViewOf,
+  signOf,
+  singleCurrency,
+  tripRowKey,
+  withCustom,
+  withExpensesOf,
+  withPreset,
+  type ReportsView,
+} from "./reports";
+import { Reports } from "./screens/Reports";
+import { SessionProvider, type Session } from "./session";
 
 describe("the period of a report", () => {
   it("counts the ready spans as whole calendar spans from the day of the server", () => {
@@ -46,8 +73,79 @@ describe("the period of a report", () => {
     expect(errorTextKey("period_too_long")).toBe("error.period_too_long");
   });
 
+  it("has words in both languages for a file of the trips that would be too long", () => {
+    expect(errorTextKey("report_too_large")).toBe("error.report_too_large");
+    for (const lang of ["ru", "uz"] as const) expect(DICTIONARY[lang]["error.report_too_large"].length, lang).toBeGreaterThan(20);
+  });
+
   it("offers this month first and the days by hand last", () => {
     expect(PERIOD_PRESETS).toEqual(["month", "lastMonth", "quarter", "year", "custom"]);
+  });
+});
+
+describe("the view the reports were left with", () => {
+  const october = { from: "2026-10-01", to: "2026-10-31" };
+  const left: ReportsView = { tab: "trips", preset: "lastMonth", custom: null, filter: { truckId: 4 }, openedTrip: 12 };
+  /** The buttons of the tabs as the screen draws them for a person: which report each is, and whether it is the open one. */
+  const tabsFor = (companyId: number, userId: number): Record<string, boolean> => {
+    const me = { user: { id: userId, name: "Owner", lang: "ru" }, company: { id: companyId, name: "Fleet", appName: "Logistics" }, role: "owner" } as unknown as Me;
+    const session = { me, sections: ["reports"], tabs: ["reports"], open: () => {}, target: null } as unknown as Session;
+    const html = renderToString(createElement(SessionProvider, { value: session }, createElement(Reports)));
+    const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>/g)].map(([tag]) => [/data-report-tab="(\w+)"/.exec(tag)?.[1] ?? "?", tag.includes('aria-selected="true"')] as const);
+    return Object.fromEntries(tabs);
+  };
+  const only = (name: string) => ({ summary: false, trucks: false, trips: false, expenses: false, debts: false, [name]: true });
+
+  it("opens on the summary of this month, with every expense and no trip opened", () => {
+    expect(FIRST_VIEW).toEqual({ tab: "summary", preset: "month", custom: null, filter: {}, openedTrip: null });
+    expect(reportsViewOf("1:1")).toEqual(FIRST_VIEW);
+    expect(periodOfView(FIRST_VIEW, "2026-11-26")).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+  });
+
+  it("is found again by the same person in the same company, and by nobody else", () => {
+    keepReportsView("3:7", left);
+    expect(reportsViewOf("3:7")).toEqual(left);
+    // Another person in the same window, or the same person in another company, starts from the beginning: the
+    // filter by a truck of one company is never asked of another.
+    expect(reportsViewOf("3:8")).toEqual(FIRST_VIEW);
+    expect(reportsViewOf("4:7")).toEqual(FIRST_VIEW);
+    expect(reportsViewOf("3:7")).toEqual(left);
+    keepReportsView("4:7", FIRST_VIEW);
+    expect(reportsViewOf("3:7")).toEqual(FIRST_VIEW);
+  });
+
+  it("is what the screen opens with for the person who comes back from the page of a trip", () => {
+    keepReportsView("3:7", left);
+    expect(tabsFor(3, 7)).toEqual(only("trips"));
+    expect(tabsFor(3, 8)).toEqual(only("summary"));
+    keepReportsView("3:7", { ...left, tab: "debts" });
+    expect(tabsFor(3, 7)).toEqual(only("debts"));
+    keepReportsView("3:7", FIRST_VIEW);
+    expect(tabsFor(3, 7)).toEqual(only("summary"));
+  });
+
+  it("keeps a ready span as a span, so that it moves with the calendar, and the days picked by hand as days", () => {
+    expect(periodOfView(left, "2026-11-26")).toEqual(october);
+    expect(periodOfView(left, "2026-12-01")).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+    const byHand = withCustom(withPreset(left, "custom", october), { from: "2026-09-15", to: "2026-10-14" });
+    expect(periodOfView(byHand, "2026-11-26")).toEqual({ from: "2026-09-15", to: "2026-10-14" });
+    expect(periodOfView(byHand, "2027-03-01")).toEqual({ from: "2026-09-15", to: "2026-10-14" });
+    // The days by hand that were never picked are this month.
+    expect(periodOfView({ ...FIRST_VIEW, preset: "custom" }, "2026-11-26")).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+  });
+
+  it("starts the days by hand from the period that was on the screen", () => {
+    expect(withPreset(left, "custom", october)).toEqual({ ...left, preset: "custom", custom: october, openedTrip: null });
+    // Going back to a ready span does not forget them.
+    const back = withPreset(withPreset(left, "custom", october), "year", october);
+    expect(back).toEqual({ ...left, preset: "year", custom: october, openedTrip: null });
+  });
+
+  it("closes the lines of a trip when the period changes, and only then", () => {
+    expect(withPreset(left, "quarter", october).openedTrip).toBeNull();
+    expect(withCustom({ ...left, preset: "custom" }, october).openedTrip).toBeNull();
+    expect(withExpensesOf(left, 9)).toEqual({ ...left, tab: "expenses", filter: { truckId: 9 } });
+    expect(withExpensesOf(left, 9).openedTrip).toBe(12);
   });
 });
 

@@ -39,7 +39,7 @@ import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
 import { dayText } from "@/rates";
 import { localName } from "@/reference";
-import { absoluteUrl, downloadWay, exportRequest, negated, PERIOD_PRESETS, periodProblem, presetPeriod, signOf, singleCurrency, tripRowKey, type PeriodPreset } from "@/reports";
+import { absoluteUrl, downloadWay, exportRequest, keepReportsView, negated, PERIOD_PRESETS, periodOfView, periodProblem, reportsViewOf, signOf, singleCurrency, tripRowKey, withCustom, withExpensesOf, withPreset, type PeriodPreset, type ReportsView } from "@/reports";
 import { useSession } from "@/session";
 import { inTelegram, telegramDownloadFile, telegramFileAbilities, telegramOpenLink } from "@/telegram";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
@@ -53,35 +53,30 @@ import { listClass, LoadState, useLoaded } from "./reference/parts";
  *
  * The period is one for the three reports that have one: a person who looks at the trucks of last month and then
  * opens the trips sees the trips of last month. It is counted from the server's "today", which the summary brings.
+ *
+ * The tab, the period, the filter of the expenses and the trip whose lines are open are remembered while the page
+ * lives (@/reports): a row here opens the page of a trip, a driver or a client in another section, and the person
+ * who comes back finds the report he left.
  */
 export function Reports() {
-  const t = useT();
   const { me } = useSession();
-  const [tab, setTab] = useState<ReportName>("summary");
-  const [preset, setPreset] = useState<PeriodPreset>("month");
-  const [custom, setCustom] = useState<ReportPeriod | null>(null);
-  const [filter, setFilter] = useState<ExpensesFilter>({});
+  const owner = `${me.company.id}:${me.user.id}`;
+  const [view, setView] = useState<ReportsView>(() => reportsViewOf(owner));
+  useEffect(() => keepReportsView(owner, view), [owner, view]);
+  const { tab, preset, filter } = view;
+  const setTab = useCallback((next: ReportName) => setView((was) => ({ ...was, tab: next })), []);
+  const setFilter = useCallback((next: ExpensesFilter) => setView((was) => ({ ...was, filter: next })), []);
+  const setOpenedTrip = useCallback((next: number | null) => setView((was) => ({ ...was, openedTrip: next })), []);
   const summary = useFresh(fetchSummaryReport);
   const [currencies] = useLoaded(fetchCurrencies);
   const known = Array.isArray(currencies) ? currencies : [];
   const today = isLoaded(summary.value) ? summary.value.today : null;
-  const period = today === null ? null : preset === "custom" ? (custom ?? presetPeriod("month", today)) : presetPeriod(preset, today);
-  const picker = today !== null && period !== null && (
-    <PeriodPicker
-      preset={preset}
-      period={period}
-      onPreset={(next) => {
-        // The dates of the picker start from the period that was on the screen.
-        if (next === "custom") setCustom(period);
-        setPreset(next);
-      }}
-      onCustom={setCustom}
-    />
+  const period = today === null ? null : periodOfView(view, today);
+  const picker = period !== null && (
+    <PeriodPicker preset={preset} period={period} onPreset={(next) => setView((was) => withPreset(was, next, period))} onCustom={(next) => setView((was) => withCustom(was, next))} />
   );
-  /** A truck of the report of the trucks opens the expenses of that truck, for the same period. */
   const openExpensesOf = useCallback((truckId: number) => {
-    setFilter({ truckId });
-    setTab("expenses");
+    setView((was) => withExpensesOf(was, truckId));
     window.scrollTo(0, 0);
   }, []);
 
@@ -106,7 +101,7 @@ export function Reports() {
                 <>
                   {picker}
                   {name === "trucks" && <Trucks period={period} onExpenses={openExpensesOf} />}
-                  {name === "trips" && <Trips period={period} currencies={known} />}
+                  {name === "trips" && <Trips period={period} currencies={known} opened={view.openedTrip} onOpened={setOpenedTrip} />}
                   {name === "expenses" && <Expenses period={period} filter={filter} onFilter={setFilter} currencies={known} />}
                 </>
               )}
@@ -272,7 +267,8 @@ const PRESET_LABEL: Record<PeriodPreset, TextKey> = {
 /**
  * The period: one of the ready spans, or two days picked by hand. The days of the span are always said under the
  * list. Two days that do not make a period (the first after the last, more than five years) are said so and change
- * nothing: the report stays of the last good period.
+ * nothing: the report stays of the last good period, and the days of that period are said under the refusal, since
+ * the two fields no longer show them.
  */
 function PeriodPicker({ preset, period, onPreset, onCustom }: { preset: PeriodPreset; period: ReportPeriod; onPreset: (preset: PeriodPreset) => void; onCustom: (period: ReportPeriod) => void }) {
   const t = useT();
@@ -308,9 +304,12 @@ function PeriodPicker({ preset, period, onPreset, onCustom }: { preset: PeriodPr
         <Note>{t("reports.period.span", { from: dayText(period.from), to: dayText(period.to) })}</Note>
       )}
       {problem !== null && (
-        <p className={alertVariants({ variant: "destructive" })} role="alert">
-          {t(problem)}
-        </p>
+        <>
+          <p className={alertVariants({ variant: "destructive" })} role="alert">
+            {t(problem)}
+          </p>
+          <Note>{t("reports.period.shown", { from: dayText(period.from), to: dayText(period.to) })}</Note>
+        </>
       )}
     </div>
   );
@@ -634,14 +633,12 @@ function TripLinesOfFigures({ figures }: { figures: { incomeUsdMinor: string; ex
   );
 }
 
-function Trips({ period, currencies }: { period: ReportPeriod; currencies: readonly Currency[] }) {
+function Trips({ period, currencies, opened, onOpened }: { period: ReportPeriod; currencies: readonly Currency[]; opened: number | null; onOpened: (tripId: number | null) => void }) {
   const t = useT();
   const { openTarget } = useSession();
   const fetcher = useCallback(() => fetchTripsReport({ from: period.from, to: period.to }), [period.from, period.to]);
   const { value, reload } = useFresh(fetcher);
   const report = isLoaded(value) ? value : null;
-  const [opened, setOpened] = useState<number | null>(null);
-  useEffect(() => setOpened(null), [period.from, period.to]);
   const linkClass = "flex w-fit cursor-pointer items-center gap-1 rounded-md py-1 text-[15px] font-semibold text-muted-foreground";
   return (
     <>
@@ -665,7 +662,7 @@ function Trips({ period, currencies }: { period: ReportPeriod; currencies: reado
                     </CardTitle>
                     <TripLinesOfFigures figures={row} />
                     <span className="flex flex-wrap items-center justify-between gap-x-4">
-                      <button type="button" className={linkClass} aria-expanded={open} onClick={() => setOpened(open ? null : row.trip.id)}>
+                      <button type="button" className={linkClass} aria-expanded={open} onClick={() => onOpened(open ? null : row.trip.id)}>
                         {open ? t("reports.trips.hide") : t("reports.trips.show")}
                       </button>
                       <button type="button" className={linkClass} onClick={() => openTarget({ kind: "trip", id: row.trip.id })}>

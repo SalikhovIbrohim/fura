@@ -8,6 +8,7 @@ import { migrate } from "../../src/migrate.js";
 import { bankStub, type BankStub } from "./bank.js";
 import type { MonthEnd } from "../../src/month-end.js";
 import type { OutboxRow, OutboxWorker } from "../../src/outbox.js";
+import type { Queue } from "../../src/reports.js";
 import { webhookSecretOf, webhookUrlOf } from "../../src/telegram-bot.js";
 import { TEST_BOT_TOKEN, botStub, type BotStub } from "./bot.js";
 import { googleStub, type GoogleStub } from "./google.js";
@@ -132,6 +133,10 @@ type StartOptions = {
   monthClose?: boolean | { firstAfterMs: number; everyMs: number };
   /** The days of grace after the last day of a month before it is closed by itself: none unless said (the real server waits 5). */
   monthCloseGraceDays?: number;
+  /** The most lines the file of the trips lists: two hundred thousand unless said. */
+  reportExportRowsMax?: number;
+  /** What the files of the reports are made through: the server's own queue unless a test watches it. */
+  reportExportQueue?: Queue;
   /** `false`: a month-end never asks the bank for a missing rate (the installation runs with RATES_AUTO_REFRESH=0). */
   monthEndAsksBank?: boolean;
   /** The timer of the daily check of overdue loads: off unless said. */
@@ -208,6 +213,8 @@ export async function startTestApp(options: StartOptions = {}): Promise<TestApp>
       outboxWorker: options.outboxWorker,
       monthClose: options.monthClose,
       monthCloseGraceDays: options.monthCloseGraceDays,
+      reportExportRowsMax: options.reportExportRowsMax,
+      reportExportQueue: options.reportExportQueue,
       monthEndAsksBank: options.monthEndAsksBank,
       dailyNotifications: options.dailyNotifications,
       notifyHour: options.notifyHour,
