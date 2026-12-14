@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { lockClients } from "./allocations.js";
-import type { Proof } from "./categories.js";
+import type { DriverMode, Proof } from "./categories.js";
 import { DAY_PATTERN, businessDay, daysBefore, isDay } from "./days.js";
 import { DRIVER_EDIT_DAYS, categoryOf, driverMayChange, expenseRowOf, expensesWhere, fuelOf, toExpense, type Expense, type ExpenseRow, type ExpenseScope, type Fuel, type ProofStatus } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
@@ -105,6 +105,8 @@ export type CategoryRule = {
   proof: Proof;
   hasFuelFields: boolean;
   hasLoadField: boolean;
+  /** How a driver enters it (docs/spec.md, section 17): from his wallet, by a request, as a debt to an intermediary. */
+  driverMode: DriverMode;
   systemCode: "salary" | "other" | null;
   /** It has subcategories in use: an expense goes to one of them, not to it. */
   hasSubcategories: boolean;
@@ -124,11 +126,12 @@ export async function categoryRule(db: Queryable, companyId: string, categoryId:
     proof: Proof;
     has_fuel_fields: boolean;
     has_load_field: boolean;
+    driver_mode: DriverMode;
     system_code: "salary" | "other" | null;
     has_subcategories: boolean;
   }>(
     `SELECT c.id, c.is_active, p.is_active AS parent_active, c.allow_driver, c.allow_owner, c.scope_trip, c.scope_truck, c.scope_company,
-            c.proof, c.has_fuel_fields, c.has_load_field, c.system_code,
+            c.proof, c.has_fuel_fields, c.has_load_field, COALESCE(to_jsonb(c) ->> 'driver_mode', 'wallet') AS driver_mode, c.system_code,
             EXISTS (SELECT 1 FROM expense_categories s WHERE s.company_id = c.company_id AND s.parent_id = c.id AND s.is_active) AS has_subcategories
        FROM expense_categories c
        LEFT JOIN expense_categories p ON p.company_id = c.company_id AND p.id = c.parent_id
@@ -149,23 +152,28 @@ export async function categoryRule(db: Queryable, companyId: string, categoryId:
     proof: row.proof,
     hasFuelFields: row.has_fuel_fields,
     hasLoadField: row.has_load_field,
+    driverMode: row.driver_mode,
     systemCode: row.system_code,
     hasSubcategories: row.has_subcategories,
   };
 }
 
-/** Whether a category is one a driver may pick now: in use (with the category above it), a leaf, his to pick, and not the salary. */
-export const driverMayPick = (rule: CategoryRule): boolean => rule.isActive && rule.parentActive !== false && rule.allowDriver && !rule.hasSubcategories && rule.systemCode !== "salary";
+/**
+ * Whether a category is one a driver may pick now in a form of that mode (his own expense, a request, a debt to an
+ * intermediary): in use (with the category above it), a leaf, his to pick, entered that way, and not the salary.
+ */
+export const driverMayPick = (rule: CategoryRule, mode: DriverMode = "wallet"): boolean =>
+  rule.isActive && rule.parentActive !== false && rule.allowDriver && !rule.hasSubcategories && rule.systemCode !== "salary" && rule.driverMode === mode;
 
 /**
  * A category a driver records an expense in, with its row held until the transaction ends. 404 for a category of
  * another company, 409 `inactive` for one that is switched off, 409 `category_not_allowed` for one he may not pick.
  */
-export async function requireDriverCategory(client: pg.PoolClient, companyId: string, categoryId: number): Promise<CategoryRule> {
+export async function requireDriverCategory(client: pg.PoolClient, companyId: string, categoryId: number, mode: DriverMode = "wallet"): Promise<CategoryRule> {
   const rule = await categoryRule(client, companyId, categoryId, true);
   if (!rule) throw notFound();
   if (!rule.isActive || rule.parentActive === false) throw conflict("inactive");
-  if (!driverMayPick(rule)) throw conflict("category_not_allowed");
+  if (!driverMayPick(rule, mode)) throw conflict("category_not_allowed");
   return rule;
 }
 
@@ -687,7 +695,7 @@ type OptionCategory = {
 export type DriverCategoryOption = (OptionCategory & { subcategories: [] }) | { id: number; nameRu: string; nameUz: string; subcategories: OptionCategory[] };
 
 /** The categories a driver may record an expense in now, in the order of the reference list: see `placeOf`. */
-export async function driverCategories(db: Queryable, companyId: string, trip: Pick<DriverTrip, "id" | "truckId"> | null): Promise<DriverCategoryOption[]> {
+export async function driverCategories(db: Queryable, companyId: string, trip: Pick<DriverTrip, "id" | "truckId"> | null, mode: DriverMode = "wallet"): Promise<DriverCategoryOption[]> {
   const rows = await db.query<{
     id: string;
     parent_id: string | null;
@@ -700,10 +708,12 @@ export async function driverCategories(db: Queryable, companyId: string, trip: P
     proof: Proof;
     has_fuel_fields: boolean;
     has_load_field: boolean;
+    driver_mode: DriverMode;
     system_code: string | null;
   }>(
-    `SELECT id, parent_id, name_ru, name_uz, allow_driver, scope_trip, scope_truck, scope_company, proof, has_fuel_fields, has_load_field, system_code
-       FROM expense_categories
+    `SELECT id, parent_id, name_ru, name_uz, allow_driver, scope_trip, scope_truck, scope_company, proof, has_fuel_fields, has_load_field,
+            COALESCE(to_jsonb(c) ->> 'driver_mode', 'wallet') AS driver_mode, system_code
+       FROM expense_categories c
       WHERE company_id = $1 AND is_active
       ORDER BY (system_code IS NOT NULL), id`,
     [companyId],
@@ -711,7 +721,7 @@ export async function driverCategories(db: Queryable, companyId: string, trip: P
   type Row = (typeof rows.rows)[number];
   const leaf = (row: Row): OptionCategory | null => {
     const place = placeOf({ scopeTrip: row.scope_trip, scopeTruck: row.scope_truck, scopeCompany: row.scope_company }, trip);
-    if (!row.allow_driver || row.system_code === "salary" || !place) return null;
+    if (!row.allow_driver || row.system_code === "salary" || row.driver_mode !== mode || !place) return null;
     return { id: idOf(row.id), nameRu: row.name_ru, nameUz: row.name_uz, scope: place.scope, proof: row.proof, hasFuelFields: row.has_fuel_fields, hasLoadField: row.has_load_field };
   };
   const options: DriverCategoryOption[] = [];

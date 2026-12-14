@@ -7,7 +7,7 @@ import { JournalError, MIRROR_CHANNELS, accountTotalsBy, documentVersions, getDo
 import { noteTripClosed } from "./notify.js";
 import { NoRateError, rateOn } from "./rates.js";
 import { ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
-import { ODOMETER, SALARY, tripOf, type TripStatus } from "./trips.js";
+import { ODOMETER, SALARY, TRIP_NUMBER_MAX, tripOf, type TripStatus } from "./trips.js";
 
 /**
  * The end of a trip, and the driver's salary. The driver presses "close the trip" and says the odometer; the owner
@@ -139,6 +139,49 @@ async function close(client: pg.PoolClient, acting: Acting, trip: OnTheRoad, odo
   );
   // The owners are told that the trip waits for them: a row each, delivered by the worker after the commit (notify.ts).
   await noteTripClosed(client, acting, trip.id);
+  await openNextTrip(client, acting, trip.id);
+}
+
+/** Whether the company works in rounds from Tashkent to Tashkent (company_settings.round_trips). */
+export async function roundTrips(db: Queryable, companyId: string | number): Promise<boolean> {
+  // Read through the row as JSON: a server started against a database that is still being migrated (the tests of the
+  // migrations do it) finds no such column, and that is a company that does not work in rounds yet.
+  return (await db.query<{ round_trips: boolean | null }>("SELECT (to_jsonb(s) ->> 'round_trips')::boolean AS round_trips FROM company_settings s WHERE company_id = $1", [companyId])).rows[0]?.round_trips ?? false;
+}
+
+/**
+ * The trip after this one (docs/spec.md, section 17): a trip ends in Tashkent, and the next one is opened at once for
+ * the same truck and driver, "created", with no salary, when the company works in rounds (company_settings.round_trips). It goes on the road when the driver enters the odometer as he
+ * leaves Tashkent (driver.ts, POST /api/me/trip/start) or when the owner starts it. Not opened when the truck or the
+ * driver already has a trip that is "created": the owner has planned the next round himself.
+ */
+async function openNextTrip(client: pg.PoolClient, acting: Acting, tripId: string): Promise<void> {
+  if (!(await roundTrips(client, acting.companyId))) return;
+  await client.query(
+    `INSERT INTO trips (company_id, created_by, number, truck_id, driver_id, salary_minor)
+     SELECT t.company_id, $3, (SELECT COALESCE(max(number), 0) + 1 FROM trips WHERE company_id = $1), t.truck_id, t.driver_id, 0
+       FROM trips t
+      WHERE t.company_id = $1 AND t.id = $2
+        AND (SELECT COALESCE(max(number), 0) + 1 FROM trips WHERE company_id = $1) <= $4
+        AND NOT EXISTS (SELECT 1 FROM trips o WHERE o.company_id = $1 AND o.status = 'created' AND (o.truck_id = t.truck_id OR o.driver_id = t.driver_id))`,
+    [acting.companyId, tripId, acting.actor, TRIP_NUMBER_MAX],
+  );
+}
+
+/**
+ * Whether the driver has handed everything back (docs/spec.md, section 17): nothing in his wallet in any currency and
+ * no advance he has not confirmed. 409 `wallet_not_settled` otherwise. The caller holds the row of the driver.
+ */
+async function requireSettledWallet(client: pg.PoolClient, companyId: string, driverId: string): Promise<void> {
+  if (!(await roundTrips(client, companyId))) return;
+  const open = await client.query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM (
+       SELECT l.account, l.currency_code FROM entry_lines l
+        WHERE l.company_id = $1 AND l.driver_id = $2 AND l.account IN ('driver_wallet', 'advance_pending')
+        GROUP BY l.account, l.currency_code HAVING sum(l.amount_minor) <> 0) open`,
+    [companyId, driverId],
+  );
+  if (open.rows[0]!.n !== "0") throw conflict("wallet_not_settled");
 }
 
 /**
@@ -283,6 +326,7 @@ export async function confirmTrip(client: pg.PoolClient, acting: Acting, tripId:
     return { confirmed: false, salaryDocumentId: trip.salary_document_id, revaluationDocumentId: revaluation?.kind === "revaluation" ? revaluation.id : null };
   }
 
+  await requireSettledWallet(client, companyId, trip.driver_id);
   const today = businessDay(acting.at, acting.timeZone);
   const salaryMinor = asked ?? trip.salary_minor;
   if (await documentExists(client, body.revaluationDocumentId)) throw conflict("id_conflict");

@@ -276,10 +276,8 @@ function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
   const driverOptions = (crewFixed && editing ? [editing.driver] : freeDrivers(driverList, busy, editing?.driver.id ?? null)).map((driver) => ({ value: String(driver.id), label: driver.name }));
 
   function pickDriver(next: string) {
+    // The salary is the owner's to say when he confirms the trip (docs/spec.md, section 17): the card proposes none.
     setDriverId(next);
-    // The salary of the card of the driver, for the person to change if this trip pays otherwise.
-    const card = driverList.find((driver) => String(driver.id) === next);
-    if (card && !editing) setSalary(centsToDollars(card.defaultSalaryMinor));
   }
 
   const submit = (event: FormEvent) =>

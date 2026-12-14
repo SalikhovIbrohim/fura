@@ -188,7 +188,7 @@ describe("advances and the driver's wallet", () => {
         [auto.id, trip.number],
         [none.id, null],
       ]);
-      expect(await kit.myDriver(roadDriver.cookie)).toEqual({ today: TODAY, driver: { id: roadDriver.id, name: "В пути" }, trip: { id: trip.id, number: trip.number, truckPlate: trip.plate, startedOn: TODAY, odometerStartKm: null } });
+      expect(await kit.myDriver(roadDriver.cookie)).toEqual({ today: TODAY, driver: { id: roadDriver.id, name: "В пути" }, trip: { id: trip.id, number: trip.number, truckPlate: trip.plate, startedOn: TODAY, odometerStartKm: null }, nextTrip: null });
     });
 
     it("takes a trip of the driver that is created or on the road, and no other", async () => {

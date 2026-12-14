@@ -73,7 +73,12 @@ export type CategorySettings = {
   proof: Proof;
   hasFuelFields: boolean;
   hasLoadField: boolean;
+  /** How a driver enters it (docs/spec.md, section 17): from his own money, by a request to the owner, as a debt to an intermediary. */
+  driverMode: DriverMode;
 };
+
+export const DRIVER_MODES = ["wallet", "request", "supplier"] as const;
+export type DriverMode = (typeof DRIVER_MODES)[number];
 
 /** A category, or a subcategory (`parentId` says of which). `systemCode` marks the two the app itself uses. */
 export type Category = CategorySettings & {
@@ -577,7 +582,8 @@ export type MyWallet = { today: string; wallet: Wallet; advances: MyAdvance[]; m
 export type MyTrip = { id: number; number: number; truckPlate: string; startedOn: string; odometerStartKm: number | null };
 
 /** Who the signed-in driver is, and the trip he is on the road with, when there is one. */
-export type MyDriver = { today: string; driver: { id: number; name: string }; trip: MyTrip | null };
+/** `nextTrip`: the trip opened for him when he closed the last one, waiting for him to leave Tashkent (null while he is on the road). */
+export type MyDriver = { today: string; driver: { id: number; name: string }; trip: MyTrip | null; nextTrip?: { id: number; number: number; truckPlate: string } | null };
 
 /**
  * A trip in the driver's own list: where it stands, the odometer, the salary accrued for it once it is confirmed
@@ -731,6 +737,7 @@ const ERROR_TEXT = {
   category_not_allowed: "error.category_not_allowed",
   inactive: "error.inactive",
   wrong_status: "error.wrong_status",
+  wallet_not_settled: "error.wallet_not_settled",
   trip_in_use: "error.trip_in_use",
   truck_busy: "error.truck_busy",
   driver_busy: "error.driver_busy",
@@ -1127,6 +1134,7 @@ export const fetchMyTrips = () => request<{ today: string; trips: MyTripSummary[
 /** The driver's own salary. */
 export const fetchMySalary = () => request<MySalary>("GET", "/api/me/salary?limit=10");
 /** The odometer at the start of the trip the driver is on the road with, while nobody has entered it. */
+export const startMyTrip = (odometerStartKm: number) => request<{ trip: MyTrip }>("POST", "/api/me/trip/start", { odometerStartKm }).then((answer) => answer.trip);
 export const setMyOdometer = (odometerStartKm: number) => request<{ trip: MyTrip }>("PATCH", "/api/me/trip", { odometerStartKm }).then((answer) => answer.trip);
 
 /** The expenses that stand, for the owner and the admin: of a driver, of a trip, or (the admin alone) those that wait in "other". */
@@ -1254,7 +1262,7 @@ export type MirrorsStatus = {
 };
 
 /** What the admin sets for the company: the language of the mirrors, the Google sheet, the days a client has to pay a load. */
-export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number };
+export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number; roundTrips: boolean };
 
 export const fetchMirrorsStatus = () => request<MirrorsStatus>("GET", "/api/mirrors/status");
 /** The rows of a channel that were given up are tried again. Answers how many. */
@@ -1431,3 +1439,36 @@ export type ExportRequest = { report: ReportName; from?: string; to?: string; tr
  */
 export type ExportLink = { url: string; fileName: string; expiresAt: string };
 export const createExportLink = (body: ExportRequest) => request<ExportLink>("POST", "/api/reports/export-links", body);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Requests for payment (docs/spec.md, section 17): the driver asks for the fuel or the crossing, the owner pays.
+
+export type RequestStatus = "pending" | "approved" | "rejected" | "cancelled" | "paid";
+export type PaymentRequest = {
+  id: string;
+  status: RequestStatus;
+  driver: { id: number; name: string };
+  trip: { id: number; number: number; truckPlate: string };
+  category: { id: number; nameRu: string; nameUz: string };
+  currency: string;
+  amountMinor: string;
+  litersMilli: string | null;
+  odometerKm: number | null;
+  createdAt: string;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  expenseId: string | null;
+};
+export type RequestOptions = { trip: { id: number; number: number; truckPlate: string } | null; categories: OptionGroup[] };
+export type RequestInput = { id: string; categoryId: number; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number };
+export type PayInput = { documentId: string; expenseId: string; docDate: string; currency?: string; amountMinor?: string };
+
+export const fetchRequestOptions = () => request<RequestOptions>("GET", "/api/me/request-options");
+export const fetchMyRequests = () => request<{ requests: PaymentRequest[] }>("GET", "/api/me/payment-requests").then((answer) => answer.requests);
+export const askPayment = (input: RequestInput) => request<{ request: PaymentRequest }>("POST", "/api/me/payment-requests", input).then((answer) => answer.request);
+export const cancelMyRequest = (id: string) => request<{ request: PaymentRequest }>("POST", `/api/me/payment-requests/${encodeURIComponent(id)}/cancel`).then((answer) => answer.request);
+/** Without a status: the requests that wait for the owner (pending and approved). */
+export const fetchPaymentRequests = (status?: RequestStatus) =>
+  request<{ requests: PaymentRequest[] }>("GET", status === undefined ? "/api/payment-requests" : `/api/payment-requests?status=${status}`).then((answer) => answer.requests);
+export const decidePaymentRequest = (id: string, decision: "approve" | "reject") => request<{ request: PaymentRequest }>("POST", `/api/payment-requests/${encodeURIComponent(id)}/${decision}`).then((answer) => answer.request);
+export const payPaymentRequest = (id: string, input: PayInput) => request<{ request: PaymentRequest }>("POST", `/api/payment-requests/${encodeURIComponent(id)}/pay`, input).then((answer) => answer.request);

@@ -5,6 +5,8 @@ import {
   errorTextKey,
   fetchCategories,
   PROOFS,
+  DRIVER_MODES,
+  type DriverMode,
   type Category,
   type CategoryInput,
   type CategoryNode,
@@ -41,6 +43,7 @@ const NEW_SETTINGS: CategorySettings = {
   proof: "none",
   hasFuelFields: false,
   hasLoadField: false,
+  driverMode: "wallet",
 };
 
 const settingsOf = (category: CategorySettings): CategorySettings => ({
@@ -52,6 +55,7 @@ const settingsOf = (category: CategorySettings): CategorySettings => ({
   proof: category.proof,
   hasFuelFields: category.hasFuelFields,
   hasLoadField: category.hasLoadField,
+  driverMode: category.driverMode,
 });
 
 /** The check boxes of the settings, by group, each with its words. */
@@ -315,6 +319,14 @@ function CategoryForm({ category, parent, onSaved }: { category?: Category; pare
       </Field>
       <Field group label={t("reference.categories.extra")}>
         <div className="grid">{boxes(EXTRAS)}</div>
+      </Field>
+      <Field label={t("category.driverMode")}>
+        <Select
+          aria-label={t("category.driverMode")}
+          value={settings.driverMode}
+          onChange={(next) => setSettings((current) => ({ ...current, driverMode: next as DriverMode }))}
+          options={DRIVER_MODES.map((mode) => ({ value: mode, label: t(`category.driverMode.${mode}`) }))}
+        />
       </Field>
     </FormFrame>
   );

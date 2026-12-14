@@ -10,6 +10,7 @@ import {
   fetchExpenseOptions,
   isApiError,
   setMyOdometer,
+  startMyTrip,
   type ExpenseOptions,
   type MyExchange,
   type MyExpense,
@@ -477,6 +478,40 @@ export function OdometerCard({ trip, onSaved }: { trip: MyTrip; onSaved: () => v
       )}
       <Button type="submit" size="lg" className="h-[60px] text-[19px]" disabled={state.busy}>
         {state.busy ? t("common.saving") : t("odometer.prompt.submit")}
+      </Button>
+    </form>
+  );
+}
+
+/** The trip that waits for him to leave Tashkent (docs/spec.md, section 17): the odometer, and it is on the road. */
+export function DepartCard({ trip, onStarted }: { trip: { id: number; number: number; truckPlate: string }; onStarted: () => void }) {
+  const t = useT();
+  const state = useSubmit();
+  const [reading, setReading] = useState("");
+  const submit = (event: FormEvent) =>
+    state.submit(event, (): TextKey | Promise<void> => {
+      const km = parseOdometer(reading);
+      if (km === null || km === false) return "expense.badOdometer";
+      return startMyTrip(km).then(onStarted, (error: unknown) => {
+        // Started meanwhile (by the owner, or a second tap): the screen shows the trip as it stands.
+        if (isApiError(error, "no_trip")) onStarted();
+        throw error;
+      });
+    });
+  return (
+    <form className="glass-card grid gap-3 rounded-[26px] border-2 border-primary/20 px-5 py-5" onSubmit={submit} noValidate data-depart={trip.id}>
+      <label className="grid gap-2 text-[19px] font-semibold">
+        {t("depart.title")}
+        <span className="text-[15px] font-normal text-muted-foreground">{t("depart.text", { number: trip.number, plate: trip.truckPlate })}</span>
+        <Input name="odometerStart" type="text" inputMode="numeric" autoComplete="off" placeholder="0" maxLength={12} required className={bigField} value={reading} onChange={(event) => setReading(event.target.value)} />
+      </label>
+      {state.error && (
+        <p className={alertVariants({ variant: "destructive" })} role="alert">
+          {t(state.error)}
+        </p>
+      )}
+      <Button type="submit" size="lg" className="h-[60px] text-[19px]" disabled={state.busy}>
+        {state.busy ? t("common.saving") : t("depart.submit")}
       </Button>
     </form>
   );

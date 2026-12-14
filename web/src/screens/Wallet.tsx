@@ -38,7 +38,8 @@ import { dayText } from "@/rates";
 import { useSession } from "@/session";
 import { confirmRefusal, money, movementKey, pendingCardKey, signedMoney } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
-import { categoryText, ExchangeCard, ExchangeForm, ExpenseCard, ExpenseForm, OdometerCard } from "./DriverForms";
+import { MyRequests, RequestForm } from "./Requests";
+import { categoryText, DepartCard, ExchangeCard, ExchangeForm, ExpenseCard, ExpenseForm, OdometerCard } from "./DriverForms";
 import { WaitingProofs } from "./Proofs";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
 
@@ -50,7 +51,8 @@ type Open =
   | { kind: "expense"; editing?: MyExpense }
   | { kind: "exchange"; editing?: MyExchange }
   | { kind: "expenseCard"; expense: MyExpense }
-  | { kind: "exchangeCard"; exchange: MyExchange };
+  | { kind: "exchangeCard"; exchange: MyExchange }
+  | { kind: "request" };
 
 /**
  * The driver's own screen, and the first one he sees: the money that was handed to him and waits for his word, what
@@ -139,7 +141,18 @@ export function Wallet() {
 
   return (
     <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.wallet")}>
-      {isLoaded(who.value) && who.value.trip === null && <TripLine />}
+      {isLoaded(who.value) && who.value.trip === null && !who.value.nextTrip && <TripLine />}
+      {/* The next round waits for him to leave Tashkent. */}
+      {isLoaded(who.value) && who.value.trip === null && who.value.nextTrip && (
+        <DepartCard
+          key={who.value.nextTrip.id}
+          trip={who.value.nextTrip}
+          onStarted={() => {
+            toast(t("depart.done"));
+            stale();
+          }}
+        />
+      )}
       {/* The trip he is on the road with, and the one thing he does with it: he closes it when he is back. */}
       {road !== null && (
         <TripCard
@@ -219,10 +232,16 @@ export function Wallet() {
               <Icon name="plus" size={22} />
               {t("wallet.action.expense")}
             </Button>
+            <Button type="button" variant="outline" size="lg" className="h-[56px] text-[18px]" onClick={() => setOpen({ kind: "request" })} data-action="request">
+              {t("wallet.action.request")}
+            </Button>
             <Button type="button" variant="outline" size="lg" className="h-[56px] text-[18px]" onClick={() => setOpen({ kind: "exchange" })} data-action="exchange">
               {t("wallet.action.exchange")}
             </Button>
           </div>
+
+          {/* What he asked the owner to pay, and where each request stands. */}
+          <MyRequests version={page} />
 
           {mySalary !== null && hasSalary(mySalary) && <SalaryCard salary={mySalary} />}
 
@@ -281,6 +300,7 @@ export function Wallet() {
                   onStale={stale}
                 />
               )}
+              {open?.kind === "request" && <RequestForm onSaved={stale} onClose={() => setOpen(null)} />}
               {open?.kind === "expenseCard" && (
                 <ExpenseCard
                   expense={open.expense}

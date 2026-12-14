@@ -21,6 +21,7 @@ type Settings = {
   proof: string;
   hasFuelFields: boolean;
   hasLoadField: boolean;
+  driverMode: string;
 };
 type Category = Settings & { id: number; parentId: number | null; nameRu: string; nameUz: string; systemCode: string | null; isActive: boolean };
 type Node = Category & { subcategories: Category[] };
@@ -35,6 +36,7 @@ const settings = (who: string, scope: string, proof: string, extra = ""): Settin
   proof,
   hasFuelFields: extra === "fuel",
   hasLoadField: extra === "load",
+  driverMode: "wallet",
 });
 
 /** The starting set of a company, in the order of the list. */

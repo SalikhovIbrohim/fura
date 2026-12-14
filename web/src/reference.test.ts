@@ -106,6 +106,7 @@ describe("withCategory", () => {
     proof: "none",
     hasFuelFields: false,
     hasLoadField: false,
+    driverMode: "wallet",
     systemCode,
     isActive: true,
   });

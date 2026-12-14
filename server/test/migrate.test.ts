@@ -8,7 +8,7 @@ import { deliver, update, videoNote } from "./helpers/bot.js";
 import { get, patchJson, postJson, putJson, signInAs } from "./helpers/http.js";
 import { createBlankDatabase, startTestApp } from "./helpers/test-app.js";
 
-const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql", "0011_trip_closing.sql", "0012_attachments.sql", "0013_mirrors.sql", "0014_opening_balances.sql"];
+const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql", "0011_trip_closing.sql", "0012_attachments.sql", "0013_mirrors.sql", "0014_opening_balances.sql", "0015_round_trips.sql", "0016_payment_requests.sql"];
 
 /**
  * What migration 0013 (the mirrors and the notifications) brought, for the tests of the migrations before it: each of
@@ -16,10 +16,16 @@ const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sq
  * the new tables, triggers, indexes and constraints are left out of what those tests count, and the columns 0013 added
  * to tables that were there already are left out of their snapshots (a row of before does not have them). So is the
  * one column 0014 added to the settings (`auto_close_since`: the moment of that migration for a company that was
- * there, which the test of 0014 looks at).
+ * there, which the test of 0014 looks at), the column 0015 added (`round_trips`), and the column 0016 added to the categories (`driver_mode`).
  */
-const OF_0013 = /^(notifications|notification_settings)(_|$)|^company_settings_telegram_group_key$|^outbox_messages_(lane|open|sent)_idx$|^outbox_messages_(reason|sent)_check$/;
-const COLUMNS_OF_0013: Record<string, string[]> = { company_settings: ["lang", "telegram_group_is_forum", "telegram_cash_thread_id", "auto_close_since"], outbox_messages: ["last_error", "sent_at"] };
+/**
+ * The names the migrations after 0014 bring (the requests for payment, the intermediaries, the sale of diesel, the cash
+ * desks: docs/spec.md, section 17). The tests of the older migrations migrate to today and leave them out, as they do
+ * with what 0013 brought; each of those migrations is looked at by its own test.
+ */
+const LATER = /^payment_requests(_|\.|$)|^expense_categories_driver_mode_check$|^expense_categories\.driver_mode$/;
+const OF_0013 = new RegExp(`^(notifications|notification_settings)(_|$)|^company_settings_telegram_group_key$|^outbox_messages_(lane|open|sent)_idx$|^outbox_messages_(reason|sent)_check$|${LATER.source}`);
+const COLUMNS_OF_0013: Record<string, string[]> = { company_settings: ["lang", "telegram_group_is_forum", "telegram_cash_thread_id", "auto_close_since", "round_trips"], outbox_messages: ["last_error", "sent_at"], expense_categories: ["driver_mode"] };
 
 /** The rows of a table in the order of its first two columns, as a snapshot keeps them: see `COLUMNS_OF_0013`. */
 async function rowsOf(db: pg.Pool, table: string): Promise<Array<Record<string, unknown>>> {
@@ -131,6 +137,8 @@ describe("migrations", () => {
       "notifications",
       "outbox_messages",
       "payment_allocations",
+      // What a driver asks the owner to pay (the fuel, the crossing).
+      "payment_requests",
       "payments",
       "rate_fetches",
       "rates",
@@ -273,7 +281,7 @@ describe("migrations", () => {
 
     // Every row is as it was, the subcategory under the system category included, and nothing was added to the history.
     expect((await db.query("SELECT * FROM trucks ORDER BY id")).rows).toEqual(before.trucks);
-    expect((await db.query("SELECT * FROM expense_categories ORDER BY id")).rows).toEqual(before.categories);
+    expect(await rowsOf(db, "expense_categories")).toEqual(before.categories.map((row: Record<string, unknown>) => ({ ...row })));
     expect((await db.query("SELECT count(*)::int AS n FROM audit_log")).rows[0].n).toBe(before.history);
     // The rates start empty, and take a rate.
     expect((await db.query("SELECT count(*)::int AS n FROM rates")).rows).toEqual([{ n: 0 }]);
@@ -1176,7 +1184,7 @@ describe("migrations", () => {
       const [owner, driver] = [await signInAs(deployed, 3002), await signInAs(deployed, 3003)];
       await sent(await postJson(deployed, "/api/cash/contributions", { id: randomUUID(), docDate: "2026-11-05", currency: "USD", amountMinor: "500000" }, owner), 201);
       await sent(await postJson(deployed, "/api/cash/contributions", { id: randomUUID(), docDate: "2026-11-05", currency: "UZS", amountMinor: "1000000000" }, owner), 201);
-      tripId = (await sent(await postJson(deployed, "/api/trips", { truckId: Number(truckId), driverId: Number(driverId), number: 31 }, owner), 201)).trip.id;
+      tripId = (await sent(await postJson(deployed, "/api/trips", { truckId: Number(truckId), driverId: Number(driverId), number: 31, salaryMinor: "30000" }, owner), 201)).trip.id;
       await sent(await postJson(deployed, `/api/trips/${tripId}/start`, { startedOn: "2026-11-10", odometerStartKm: 412000 }, owner), 200);
       await sent(await postJson(deployed, `/api/trips/${tripId}/loads`, { id: randomUUID(), documentId: randomUUID(), clientId: Number(clientId), fromCityId: Number(cities[0]), toCityId: Number(cities[1]), loadDate: "2026-11-12", currency: "USD", amountMinor: "250000" }, owner), 201);
       for (const [currency, amountMinor] of [
@@ -1228,6 +1236,9 @@ describe("migrations", () => {
     try {
       app.setNow(new Date("2026-11-26T07:00:00Z"));
       const [owner, driver] = [await signInAs(app, 3002), await signInAs(app, 3003)];
+      // This test is about the salary and the revaluation of 0011: the rounds of 0015, which keep the money from
+      // staying with a driver after his trip, are the business of their own test.
+      await db.query("UPDATE company_settings SET round_trips = false WHERE company_id = $1", [companyId]);
       expect((await sent(await get(app, "/api/me/trips", driver), 200)).trips).toMatchObject([{ id: tripId, number: 31, status: "in_transit", truckPlate: "01 A 123 BC", salaryMinor: null, expensesCount: 1, expensesUsdMinor: "5000", exchangesCount: 1 }]);
       await sent(await postJson(app, "/api/me/trip/close", { odometerEndKm: 413500 }, driver), 200);
       // Before he confirms the owner sees the fuel that still waits for its proof, and the wallet: 900.00 dollars,
@@ -1477,7 +1488,8 @@ describe("migrations", () => {
     expect(await snapshot()).toEqual(before);
     // What came. Two tables with nothing in them and the guard of one; the columns the worker and the mirrors need,
     // every one with the value it has when nothing was ever configured or sent.
-    const [triggers, indexes, tables, constraints, columns] = [await names(TRIGGERS), await names(INDEXES), await names(TABLE_NAMES), await names(CONSTRAINTS), await names(COLUMNS)];
+    const later = async (sql: string) => (await names(sql)).filter((name) => !LATER.test(name));
+    const [triggers, indexes, tables, constraints, columns] = [await later(TRIGGERS), await later(INDEXES), await later(TABLE_NAMES), await later(CONSTRAINTS), await later(COLUMNS)];
     expect(tables.filter((name) => !tablesBefore.includes(name))).toEqual(["notification_settings", "notifications"]);
     expect(tablesBefore.filter((name) => !tables.includes(name))).toEqual([]);
     expect(triggers.filter((name) => !triggersBefore.includes(name))).toEqual(["notification_settings_audit"]);
@@ -1505,7 +1517,7 @@ describe("migrations", () => {
     // The check of the statuses was replaced by one of the same name that knows "skipped".
     expect(constraintsBefore.filter((name) => !constraints.includes(name))).toEqual([]);
     // (The migrations run to today: the one column of 0014, `company_settings.auto_close_since`, is the business of its own test.)
-    expect(columns.filter((name) => !columnsBefore.includes(name) && !/^(notifications|notification_settings)\./.test(name) && name !== "company_settings.auto_close_since")).toEqual([
+    expect(columns.filter((name) => !columnsBefore.includes(name) && !/^(notifications|notification_settings)\./.test(name) && name !== "company_settings.auto_close_since" && name !== "company_settings.round_trips")).toEqual([
       "company_settings.lang",
       "company_settings.telegram_cash_thread_id",
       "company_settings.telegram_group_is_forum",
@@ -1804,7 +1816,7 @@ describe("migrations", () => {
       await sent(await postJson(deployed, "/api/me/expenses", { id: randomUUID(), documentId: randomUUID(), categoryId: food, docDate: "2026-11-20", currency: "UZS", amountMinor: "25000000" }, driver), 201);
       await sent(await postJson(deployed, "/api/me/exchanges", { id: randomUUID(), documentId: randomUUID(), docDate: "2026-11-20", fromCurrency: "UZS", fromAmountMinor: "125000000", toCurrency: "RUB", toAmountMinor: "9000" }, driver), 201);
       await sent(await postJson(deployed, "/api/me/trip/close", { odometerEndKm: 413500 }, driver), 200);
-      await sent(await postJson(deployed, `/api/trips/${tripId}/confirm`, { salaryDocumentId: randomUUID(), revaluationDocumentId: randomUUID() }, owner), 200);
+      await sent(await postJson(deployed, `/api/trips/${tripId}/confirm`, { salaryDocumentId: randomUUID(), revaluationDocumentId: randomUUID(), salaryMinor: "30000" }, owner), 200);
       void admin;
     } finally {
       await deployed.close();
@@ -1842,25 +1854,32 @@ describe("migrations", () => {
     const schemaBefore = await Promise.all(SCHEMA.map(names));
 
     const startedAt = Date.now();
-    expect(await migrate(db)).toEqual(["0014_opening_balances.sql"]);
+    expect(await migrate(db)).toEqual(["0014_opening_balances.sql", "0015_round_trips.sql", "0016_payment_requests.sql"]);
 
-    // Not a row has changed but for the one new column of the settings (the moment of this update, for the company
-    // that was there), and not a table, an index, a constraint or a trigger was added or taken away.
+    // Not a row has changed but for the two new columns of the settings (the moment of this update, for the company
+    // that was there; and 0015: the company that was there works in rounds, with nothing written to the audit), and
+    // not a table, an index, a constraint or a trigger was added or taken away.
     const after = await snapshot();
     const since: Date = after.company_settings![0]!.auto_close_since;
     expect(since.getTime()).toBeGreaterThanOrEqual(startedAt - 60_000);
     expect(since.getTime()).toBeLessThanOrEqual(Date.now() + 60_000);
-    for (const row of after.company_settings!) delete row.auto_close_since;
+    expect(after.company_settings!.map((row) => row.round_trips)).toEqual([true]);
+    for (const row of after.company_settings!) {
+      delete row.auto_close_since;
+      delete row.round_trips;
+    }
+    // (What 0016 and later add is looked at by their own tests.)
+    for (const row of after.expense_categories!) delete row.driver_mode;
     expect(after).toEqual(before);
-    const schemaAfter = await Promise.all(SCHEMA.map(names));
+    const schemaAfter = await Promise.all(SCHEMA.map(async (sql) => (await names(sql)).filter((name) => !LATER.test(name) && !LATER.test(name.replace(/^[a-z_]+\./, "")))));
     expect(schemaAfter.slice(0, 3)).toEqual(schemaBefore.slice(0, 3));
-    expect(schemaAfter[3]!.filter((name) => !schemaBefore[3]!.includes(name))).toEqual(["company_settings.auto_close_since"]);
+    expect(schemaAfter[3]!.filter((name) => !schemaBefore[3]!.includes(name))).toEqual(["company_settings.auto_close_since", "company_settings.round_trips"]);
     expect(schemaBefore[3]!.filter((name) => !schemaAfter[3]!.includes(name))).toEqual([]);
     expect(await migrate(db)).toEqual([]);
     expect((await db.query("SELECT auto_close_since FROM company_settings WHERE company_id = $1", [companyId])).rows).toEqual([{ auto_close_since: since }]);
     // A company made after the update has never lived without the closing: no such moment.
     const later = await createCompany(db, { name: "Made after the update" });
-    expect((await db.query("SELECT auto_close_since FROM company_settings WHERE company_id = $1", [later.id])).rows).toEqual([{ auto_close_since: null }]);
+    expect((await db.query("SELECT auto_close_since, round_trips FROM company_settings WHERE company_id = $1", [later.id])).rows).toEqual([{ auto_close_since: null, round_trips: false }]);
 
     // The rule, tried from underneath the server. An opening balance takes the desk, a wallet and a debt against the
     // capital of the owner...

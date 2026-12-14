@@ -162,7 +162,7 @@ describe("amountToInput: minor units of the server, for the field a person edits
 });
 
 describe("the categories an expense form offers", () => {
-  const settings = { allowDriver: true, allowOwner: true, scopeTrip: true, scopeTruck: true, scopeCompany: false, proof: "none", hasFuelFields: false, hasLoadField: false } as const;
+  const settings = { allowDriver: true, allowOwner: true, scopeTrip: true, scopeTruck: true, scopeCompany: false, proof: "none", hasFuelFields: false, hasLoadField: false, driverMode: "wallet" } as const;
   let nextId = 1;
   const sub = (parentId: number, nameRu: string, changes: Partial<Category> = {}): Category => ({ id: nextId++, parentId, nameRu, nameUz: nameRu, systemCode: null, isActive: true, ...settings, ...changes });
   const category = (nameRu: string, changes: Partial<Category> = {}, subcategories: Array<[string, Partial<Category>?]> = []): CategoryNode => {

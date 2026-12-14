@@ -26,6 +26,9 @@ import {
 export const PROOFS = ["none", "photo", "photo_or_video"] as const;
 export type Proof = (typeof PROOFS)[number];
 export type SystemCode = "salary" | "other";
+/** How a driver enters a category (docs/spec.md, section 17): from his own money, by a request to the owner, as a debt to an intermediary. */
+export const DRIVER_MODES = ["wallet", "request", "supplier"] as const;
+export type DriverMode = (typeof DRIVER_MODES)[number];
 
 /** What the admin sets on a category: who may pick it, what it is tied to, the proof and the extra fields of its form. */
 export type CategorySettings = {
@@ -37,6 +40,7 @@ export type CategorySettings = {
   proof: Proof;
   hasFuelFields: boolean;
   hasLoadField: boolean;
+  driverMode: DriverMode;
 };
 
 /** A category or a subcategory (`parentId` says of which category). `systemCode` marks the two the system itself uses. */
@@ -67,12 +71,13 @@ type CategoryRow = {
   proof: Proof;
   has_fuel_fields: boolean;
   has_load_field: boolean;
+  driver_mode: DriverMode;
   system_code: SystemCode | null;
   is_active: boolean;
 };
 
 const CATEGORY_COLUMNS =
-  "id, parent_id, name_ru, name_uz, allow_driver, allow_owner, scope_trip, scope_truck, scope_company, proof, has_fuel_fields, has_load_field, system_code, is_active";
+  "id, parent_id, name_ru, name_uz, allow_driver, allow_owner, scope_trip, scope_truck, scope_company, proof, has_fuel_fields, has_load_field, driver_mode, system_code, is_active";
 
 function settingsOf(row: CategoryRow): CategorySettings {
   return {
@@ -84,6 +89,7 @@ function settingsOf(row: CategoryRow): CategorySettings {
     proof: row.proof,
     hasFuelFields: row.has_fuel_fields,
     hasLoadField: row.has_load_field,
+    driverMode: row.driver_mode,
   };
 }
 
@@ -109,6 +115,7 @@ function settingsColumns(settings: CategorySettings): Columns {
     proof: settings.proof,
     has_fuel_fields: settings.hasFuelFields,
     has_load_field: settings.hasLoadField,
+    driver_mode: settings.driverMode,
   };
 }
 
@@ -122,6 +129,7 @@ const DEFAULT_SETTINGS: CategorySettings = {
   proof: "none",
   hasFuelFields: false,
   hasLoadField: false,
+  driverMode: "wallet",
 };
 
 const SETTING_NAMES = Object.keys(DEFAULT_SETTINGS) as Array<keyof CategorySettings>;
@@ -167,6 +175,7 @@ const SETTINGS_PROPERTIES = {
   proof: { type: "string", enum: PROOFS },
   hasFuelFields: BOOLEAN,
   hasLoadField: BOOLEAN,
+  driverMode: { type: "string", enum: DRIVER_MODES },
 } as const;
 
 const CATEGORY_PROPERTIES = { nameRu: NAME, nameUz: NAME, ...SETTINGS_PROPERTIES };

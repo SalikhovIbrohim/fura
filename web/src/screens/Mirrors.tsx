@@ -246,6 +246,23 @@ function CompanyForm({ settings, onSaved }: { settings: CompanySettings; onSaved
           {t("mirrors.dueDays.save")}
         </Button>
       </form>
+      <label className="flex items-start gap-3 border-t border-border pt-3">
+        <input
+          type="checkbox"
+          name="roundTrips"
+          className="mt-1 size-5 flex-none"
+          checked={settings.roundTrips}
+          disabled={busy}
+          onChange={(event) => {
+            const roundTrips = event.target.checked;
+            void run(async () => {
+              onSaved((await saveCompanySettings({ roundTrips })).settings);
+              return t("mirrors.saved");
+            });
+          }}
+        />
+        <span>{t("settings.roundTrips")}</span>
+      </label>
     </div>
   );
 }

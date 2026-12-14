@@ -43,7 +43,9 @@ describe("what a driver is let into", () => {
     "GET /api/me/expenses",
     "GET /api/me/expenses/:id/attachments",
     "GET /api/me/history/:entity/:id",
+    "GET /api/me/payment-requests",
     "GET /api/me/proofs",
+    "GET /api/me/request-options",
     "GET /api/me/salary",
     "GET /api/me/trips",
     "GET /api/me/trips/:id",
@@ -60,7 +62,10 @@ describe("what a driver is let into", () => {
     "POST /api/me/expenses",
     "POST /api/me/expenses/:id/cancel",
     "POST /api/me/expenses/:id/photo",
+    "POST /api/me/payment-requests",
+    "POST /api/me/payment-requests/:id/cancel",
     "POST /api/me/trip/close",
+    "POST /api/me/trip/start",
     "PUT /api/me/exchanges/:id",
     "PUT /api/me/expenses/:id",
   ];
@@ -343,7 +348,7 @@ describe("what a driver is let into", () => {
       expect(mine.wallet.balances).toEqual([]);
       expect(mine.advances.map((advance) => advance.id)).toEqual([own.id]);
       expect(mine.movements).toEqual([]);
-      expect(await kit.myDriver(driver.cookie)).toEqual({ today: TODAY, driver: { id: driver.id, name: "Свой" }, trip: null });
+      expect(await kit.myDriver(driver.cookie)).toEqual({ today: TODAY, driver: { id: driver.id, name: "Свой" }, trip: null, nextTrip: null });
       // The colleague, meanwhile, holds 777.00.
       expect((await kit.myWallet(colleague.cookie)).wallet.netUsdMinor).toBe("77700");
 

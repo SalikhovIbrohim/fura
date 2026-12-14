@@ -27,7 +27,7 @@ import type { GroupMirror } from "./telegram-group.js";
  *     that was just bound gets no old events unless the admin asks for them, and says from which day.
  *
  *   GET and PATCH /api/company-settings               the admin
- *     { lang, googleSheetId, paymentDueDays }: the language of the mirrors, the Google sheet (its id, or the whole
+ *     { lang, googleSheetId, paymentDueDays, roundTrips }: the language of the mirrors, the Google sheet (its id, or the whole
  *     address of the spreadsheet, of which the id is taken), and how many days a client has to pay a load before the
  *     owners are told. Naming a sheet (or another one) skips what was waiting for the sheet from before; the answer
  *     says how many rows that was.
@@ -45,6 +45,7 @@ const SETTINGS_BODY = {
     // An id, or the address of the spreadsheet as the browser shows it; null takes the sheet away.
     googleSheetId: { anyOf: [{ type: "string", minLength: 1, maxLength: 400 }, { type: "null" }] },
     paymentDueDays: { type: "integer", minimum: 0, maximum: 3650 },
+    roundTrips: { type: "boolean" },
   },
 } as const;
 
@@ -73,11 +74,11 @@ export function startOfDay(day: string, timeZone: string): Date {
   return new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10))) - offset);
 }
 
-export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number };
+export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number; roundTrips: boolean };
 
-type SettingsRow = { lang: Lang; google_sheet_id: string | null; payment_due_days: number };
-const SETTINGS_SQL = "SELECT lang, google_sheet_id, payment_due_days FROM company_settings WHERE company_id = $1";
-const toSettings = (row: SettingsRow): CompanySettings => ({ lang: row.lang, googleSheetId: row.google_sheet_id, paymentDueDays: row.payment_due_days });
+type SettingsRow = { lang: Lang; google_sheet_id: string | null; payment_due_days: number; round_trips: boolean };
+const SETTINGS_SQL = "SELECT lang, google_sheet_id, payment_due_days, round_trips FROM company_settings WHERE company_id = $1";
+const toSettings = (row: SettingsRow): CompanySettings => ({ lang: row.lang, googleSheetId: row.google_sheet_id, paymentDueDays: row.payment_due_days, roundTrips: row.round_trips });
 
 /**
  * Names the Google sheet of a company (null takes it away), in one transaction; `actor` null is the command line.
@@ -133,7 +134,7 @@ export async function registerMirrors(app: FastifyInstance, options: MirrorRoute
 
   app.get("/api/company-settings", admins, async (request) => ({ settings: toSettings((await pool.query<SettingsRow>(SETTINGS_SQL, [request.auth!.company.id])).rows[0]!) }));
 
-  app.patch<{ Body: { lang?: Lang; googleSheetId?: string | null; paymentDueDays?: number } }>("/api/company-settings", { ...admins, schema: { body: SETTINGS_BODY } }, async (request, reply) => {
+  app.patch<{ Body: { lang?: Lang; googleSheetId?: string | null; paymentDueDays?: number; roundTrips?: boolean } }>("/api/company-settings", { ...admins, schema: { body: SETTINGS_BODY } }, async (request, reply) => {
     const { company, user } = request.auth!;
     const body = request.body;
     let sheetId: string | null | undefined;
@@ -144,9 +145,9 @@ export async function registerMirrors(app: FastifyInstance, options: MirrorRoute
     }
     let skipped = 0;
     if (sheetId !== undefined) skipped = (await setSheet(pool, company.id, sheetId, user.id))?.skipped ?? 0;
-    if (body.lang !== undefined || body.paymentDueDays !== undefined) {
+    if (body.lang !== undefined || body.paymentDueDays !== undefined || body.roundTrips !== undefined) {
       await withTransaction(pool, user.id, (client) =>
-        client.query("UPDATE company_settings SET lang = COALESCE($2, lang), payment_due_days = COALESCE($3, payment_due_days) WHERE company_id = $1", [company.id, body.lang ?? null, body.paymentDueDays ?? null]),
+        client.query("UPDATE company_settings SET lang = COALESCE($2, lang), payment_due_days = COALESCE($3, payment_due_days), round_trips = COALESCE($4, round_trips) WHERE company_id = $1", [company.id, body.lang ?? null, body.paymentDueDays ?? null, body.roundTrips ?? null]),
       );
     }
     return { settings: toSettings((await pool.query<SettingsRow>(SETTINGS_SQL, [company.id])).rows[0]!), skipped };

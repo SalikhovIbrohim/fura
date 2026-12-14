@@ -297,7 +297,7 @@ describe("trips and loads", () => {
   });
 
   describe("a new trip", () => {
-    it("is created with the next number of the company and the salary of the driver's card", async () => {
+    it("is created with the next number of the company and no salary: the card of the driver proposes none (docs/spec.md, section 17)", async () => {
       const company = await newFleet("Numbers");
 
       const first = (await ok<{ trip: Trip }>(await createTrip(company.owner, { truckId: company.trucks[0], driverId: company.drivers[0] }), 201)).trip;
@@ -309,8 +309,8 @@ describe("trips and loads", () => {
         status: "created",
         truck: { id: company.trucks[0], plate: company.plates[0] },
         driver: { id: company.drivers[0], name: "Сардор" },
-        // 300.00 dollars, from the card of the driver.
-        salaryMinor: "30000",
+        // The owner says the salary when he confirms the trip.
+        salaryMinor: "0",
         odometerStartKm: null,
         odometerEndKm: null,
         startedOn: null,
@@ -320,7 +320,7 @@ describe("trips and loads", () => {
         loadsCount: 0,
         totals: { incomeUsdMinor: "0", expensesUsdMinor: "0", salaryUsdMinor: "0", fxUsdMinor: "0", profitUsdMinor: "0" },
       });
-      expect(second).toMatchObject({ number: 2, salaryMinor: "25000", driver: { name: "Бобур" } });
+      expect(second).toMatchObject({ number: 2, salaryMinor: "0", driver: { name: "Бобур" } });
       expect(await app.query("SELECT created_by::int AS created_by FROM trips WHERE id = $1", [first.id])).toEqual([{ created_by: company.ownerUserId }]);
     });
 
@@ -1424,10 +1424,10 @@ describe("trips and loads", () => {
         expect(await count("SELECT document_id FROM entry_lines WHERE company_id = $1 GROUP BY document_id HAVING sum(usd_minor) <> 0", [company.id]), step).toBe(0);
       };
 
-      // 1. The trip: the first truck, the first driver, 300.00 dollars of salary from his card.
+      // 1. The trip: the first truck, the first driver, no salary until the owner says it at the confirmation.
       const trip = (await ok<{ trip: Trip }>(await createTrip(company.owner, { truckId: company.trucks[0], driverId: company.drivers[0] }), 201)).trip;
       tripId = trip.id;
-      expect(trip).toMatchObject({ number: 1, status: "created", salaryMinor: "30000" });
+      expect(trip).toMatchObject({ number: 1, status: "created", salaryMinor: "0" });
       await check("created", 0, 0, 0, []);
 
       // 2. On its way, on the 24th.

@@ -25,7 +25,7 @@ import {
   type MyExpense,
 } from "./expenses.js";
 import { expensesWhere } from "./expense-view.js";
-import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal } from "./forms.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal, requireActive } from "./forms.js";
 import type { Acting } from "./journal.js";
 import { effectiveRates } from "./rates.js";
 import type { Proofs } from "./proofs.js";
@@ -131,6 +131,18 @@ const CONSTRAINTS: Record<string, Refusal> = {
 };
 /** The same for the closing of his trip, where the reading that does not fit is the one at the end. */
 const CLOSE_CONSTRAINTS: Record<string, Refusal> = { ...CONSTRAINTS, ...CLOSING_CONSTRAINTS };
+const START_CONSTRAINTS: Record<string, Refusal> = { ...CONSTRAINTS, trips_truck_in_transit_key: conflict("truck_busy"), trips_driver_in_transit_key: conflict("driver_busy") };
+
+/** The trip opened for a driver that waits for him to leave (docs/spec.md, section 17), or null. */
+async function createdTrip(db: pg.Pool, companyId: string, driverId: string): Promise<{ id: number; number: number; truckPlate: string } | null> {
+  const found = await db.query<{ id: string; number: number; plate: string }>(
+    `SELECT t.id, t.number, k.plate FROM trips t JOIN trucks k ON k.company_id = t.company_id AND k.id = t.truck_id
+      WHERE t.company_id = $1 AND t.driver_id = $2 AND t.status = 'created' ORDER BY t.number LIMIT 1`,
+    [companyId, driverId],
+  );
+  const row = found.rows[0];
+  return row ? { id: Number(row.id), number: row.number, truckPlate: row.plate } : null;
+}
 
 export type DriverRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string; proofs: Proofs };
 
@@ -174,6 +186,8 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
       driver: { id: Number(driver.id), name: driver.name },
       // With the odometer at its start: the wallet asks for it while it is not there.
       trip: trip ? myTrip(trip) : null,
+      // The trip that waits for him to leave Tashkent (docs/spec.md, section 17), while he has none on the road.
+      nextTrip: trip ? null : await createdTrip(pool, companyId, driver.id),
     };
   });
 
@@ -368,6 +382,36 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
       if (current.odometer_start_km === null) await client.query("UPDATE trips SET odometer_start_km = $3 WHERE company_id = $1 AND id = $2", [companyId, current.id, request.body.odometerStartKm]);
       return myTrip((await tripInTransit(client, companyId, driver.id))!);
     });
+    if (reply.sent) return reply;
+    return { trip };
+  });
+
+  // "I left Tashkent" (docs/spec.md, section 17): the trip opened for him when he closed the last one goes on the
+  // road today, with the odometer he reads now. 409 `no_trip` when none waits for him; `truck_busy` / `driver_busy`
+  // when the truck or he is on the road already (the unique indexes say it).
+  app.post<{ Body: { odometerStartKm: number } }>("/api/me/trip/start", { ...drivers, schema: { body: TRIP_BODY } }, async (request, reply) => {
+    const companyId = request.auth!.company.id;
+    const trip = await act(
+      request,
+      reply,
+      async (client, driver) => {
+        const found = await client.query<{ id: string; truck_id: string }>(
+          "SELECT id, truck_id FROM trips WHERE company_id = $1 AND driver_id = $2 AND status = 'created' ORDER BY number LIMIT 1 FOR UPDATE",
+          [companyId, driver.id],
+        );
+        const next = found.rows[0];
+        if (!next) throw conflict("no_trip");
+        await requireActive(client, "trucks", companyId, next.truck_id);
+        await client.query("UPDATE trips SET status = 'in_transit', started_on = $3::date, odometer_start_km = $4 WHERE company_id = $1 AND id = $2", [
+          companyId,
+          next.id,
+          businessDay(now(), timeZone),
+          request.body.odometerStartKm,
+        ]);
+        return myTrip((await tripInTransit(client, companyId, driver.id))!);
+      },
+      START_CONSTRAINTS,
+    );
     if (reply.sent) return reply;
     return { trip };
   });

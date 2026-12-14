@@ -469,7 +469,7 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
           const inserted = await client.query<{ id: string }>(
             `INSERT INTO trips (company_id, created_by, number, truck_id, driver_id, salary_minor, odometer_start_km)
              VALUES ($1, $2, $3::integer, $4, $5,
-                     COALESCE($6::bigint, (SELECT default_salary_minor FROM drivers WHERE company_id = $1 AND id = $5)),
+                     COALESCE($6::bigint, 0),
                      $7)
              RETURNING id`,
             [companyId, request.auth!.user.id, number, body.truckId, body.driverId, salary, body.odometerStartKm ?? null],
