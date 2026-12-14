@@ -9,6 +9,7 @@ import {
   fetchSummaryReport,
   fetchTripRows,
   fetchTripsReport,
+  fetchDieselReport,
   fetchTrucksReport,
   trucksApi,
   type Currency,
@@ -35,6 +36,7 @@ import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import type { TextKey } from "@/i18n";
+import { formatLiters } from "@/expenses";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
 import { dayText } from "@/rates";
@@ -501,6 +503,9 @@ function Trucks({ period, onExpenses }: { period: ReportPeriod; onExpenses: (tru
   const fetcher = useCallback(() => fetchTrucksReport({ from: period.from, to: period.to }), [period.from, period.to]);
   const { value, reload } = useFresh(fetcher);
   const report = isLoaded(value) ? value : null;
+  const dieselFetcher = useCallback(() => fetchDieselReport({ from: period.from, to: period.to }), [period.from, period.to]);
+  const diesel = useFresh(dieselFetcher);
+  const sold = isLoaded(diesel.value) && diesel.value.trucks.length > 0 ? diesel.value : null;
   return (
     <>
       <LoadState value={value} onRetry={reload} />
@@ -548,6 +553,21 @@ function Trucks({ period, onExpenses }: { period: ReportPeriod; onExpenses: (tru
             <Note>{t("reports.usdNote")}</Note>
           </div>
         </>
+      )}
+      {/* The diesel the owner sold out of the trucks: already inside the income above, shown apart with its litres. */}
+      {sold !== null && (
+        <div className={cardClass} role="group" aria-label={t("reports.diesel.title")} data-trucks="diesel">
+          <CardTitle title={t("reports.diesel.title")} sub={t("reports.diesel.line", { liters: formatLiters(sold.litersMilli) })}>
+            <Usd minor={sold.incomeUsdMinor} />
+          </CardTitle>
+          <Figures>
+            {sold.trucks.map((row) => (
+              <Figure key={row.truck.id} label={`${row.truck.plate} · ${t("reports.diesel.line", { liters: formatLiters(row.litersMilli) })}`} name={`diesel-${row.truck.id}`}>
+                <Usd minor={row.incomeUsdMinor} />
+              </Figure>
+            ))}
+          </Figures>
+        </div>
       )}
       <ExcelButton report="trucks" period={period} disabled={report === null} />
     </>

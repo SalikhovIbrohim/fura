@@ -138,6 +138,7 @@ export const DOCUMENT_KINDS = [
   "owner_contribution",
   "owner_withdrawal",
   "opening_balance",
+  "diesel_sale",
   "reversal",
 ] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
@@ -381,7 +382,7 @@ const ACCOUNT_DIMENSIONS: Record<Account, { required: readonly Dimension[]; opti
   driver_wallet: { required: ["driverId"], optional: [] },
   client_receivable: { required: ["clientId"], optional: ["loadId"] },
   driver_payable: { required: ["driverId"], optional: ["tripId"] },
-  income: { required: ["loadId", "tripId", "truckId"], optional: [] },
+  income: { required: ["tripId", "truckId"], optional: ["loadId"] },
   expense: { required: ["categoryId"], optional: ["tripId", "truckId", "driverId", "loadId"] },
   fx_difference: { required: [], optional: ["tripId", "truckId"] },
 };
@@ -402,6 +403,8 @@ function dimensionsProblem(kind: DocumentKind, account: Account, dimensions: Rec
   if (account === "client_receivable" && dimensions.loadId !== null && kind !== "load_accrual" && kind !== "opening_balance") {
     return "client_receivable names a load only where the load is accrued";
   }
+  // Income of no load is the sale of diesel, and the sale of diesel is income of no load (migration 0018).
+  if (account === "income" && (kind === "diesel_sale") !== (dimensions.loadId === null)) return "income names its load, except in a sale of diesel";
   if (dimensions.loadId !== null && !isUuid(dimensions.loadId)) return "loadId is not a UUID";
   for (const name of DIMENSIONS) {
     if (name !== "loadId" && dimensions[name] !== null && !/^[1-9]\d{0,18}$/.test(dimensions[name])) return `${name} is not an id`;

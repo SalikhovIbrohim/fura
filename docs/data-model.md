@@ -494,7 +494,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 - **`value_date`.** У документа два дня. `doc_date` это день операции: по нему идут учёт и периоды. `value_date` это день, курсы которого дали долларовую оценку строк; обычно это тот же день. Они расходятся, когда правят документ из закрытого месяца: новый документ датируется текущим днём, а оценивается по дню исправляемого (см. «Закрытый месяц»). Колонка, как и остальные, после записи не меняется, а отменяющий документ несёт `value_date` отменяемого.
 - **Рейсы и грузы пришли позже журнала.** В миграции `0006_journal.sql` колонки `trip_id` и `load_id` в `documents`, `entry_lines`, `expenses` и `outbox_messages` существовали без внешних ключей, а `CHECK` с именем `<таблица>_no_trips_yet` держал их пустыми. Миграция `0007_trips.sql` (задача 6) сняла эти четыре проверки и добавила ключи: у каждой необязательной ссылки свой ключ парой с `company_id` (`<таблица>_trip_fkey`, `<таблица>_load_fkey`) и составные ключи пар (`<таблица>_trip_truck_fkey`, `<таблица>_load_trip_fkey`, `entry_lines_load_client_fkey`, `expenses_trip_driver_fkey`). Строки, записанные раньше, имели эти колонки пустыми, поэтому ключи действуют с первого дня. Так же до задачи 12 была пуста `outbox_messages.attachment_id` (`outbox_messages_no_attachments_yet`); миграция `0012_attachments.sql` сняла эту проверку и добавила ключ на `attachments` (раздел 5.6).
 
-Виды документов: `load_accrual`, `client_payment`, `advance_issue`, `advance_confirm`, `exchange`, `driver_expense`, `wallet_return`, `cash_expense`, `salary_accrual`, `salary_payout`, `salary_offset`, `revaluation`, `owner_contribution`, `owner_withdrawal`, `opening_balance`, `reversal`.
+Виды документов: `load_accrual`, `client_payment`, `advance_issue`, `advance_confirm`, `exchange`, `driver_expense`, `wallet_return`, `cash_expense`, `salary_accrual`, `salary_payout`, `salary_offset`, `revaluation`, `owner_contribution`, `owner_withdrawal`, `opening_balance`, `diesel_sale` (продажа солярки, с миграции `0018_diesel_sales.sql`), `reversal`.
 
 **`entry_lines`**
 
@@ -525,7 +525,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `driver_wallet` | Кошелёк водителя | `driver_id` | нет |
 | `client_receivable` | Расчёты с клиентом | `client_id` | `load_id`, только в строке начисления груза |
 | `driver_payable` | Зарплата к выплате, всегда в долларах | `driver_id` | `trip_id` |
-| `income` | Доходы | `load_id`, `trip_id`, `truck_id` | нет |
+| `income` | Доходы | `trip_id`, `truck_id`; `load_id` у дохода груза | нет. Без груза доход пишет только документ `diesel_sale` (продажа солярки), и у него груза нет: триггер `entry_lines_income_load` (миграция `0018_diesel_sales.sql`) |
 | `expense` | Расходы | `category_id` и одно из трёх: `trip_id` с `truck_id`, только `truck_id`, ничего (компания) | `driver_id` (кто заплатил из кошелька), `load_id` |
 | `fx_difference` | Курсовая разница | нет | `trip_id` с `truck_id` |
 | `owner_equity` | Капитал владельца | нет | нет |
@@ -719,6 +719,18 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 
 Запись с посредником (1:N: у посредника много записей) это долг, пока она `pending`: `GET /api/supplier-debts` складывает такие записи по посреднику и валюте. `POST /api/suppliers/:id/pay` в одной транзакции проводит названные записи через `approved` в `paid`, и каждая пишет свой расход кассы, как обычный запрос. Отдельного счёта долга посредникам в журнале нет: до оплаты запись не расход (допущение, раздел 9).
 
+
+**`diesel_sales`** (миграция `0018_diesel_sales.sql`; docs/spec.md, раздел 17): продажа солярки, слитой с фуры. Владелец продаёт сам, деньги приходят в кассу.
+
+| Колонка | Тип | Правило |
+|---|---|---|
+| `id` | uuid | первичный ключ, создаёт клиент |
+| `document_id`, `doc_kind` | uuid, text | 1:1 на документ вида `diesel_sale` (`UNIQUE`, отложенный ключ `(company_id, document_id, doc_kind)`) |
+| `trip_id`, `truck_id` | bigint | рейс и фура этого рейса: ключ `(company_id, trip_id, truck_id)` на `trips`. Сервер берёт названный рейс или последний выехавший рейс фуры |
+| `liters_milli` | bigint | тысячные литра, больше нуля |
+| `amount_minor`, `currency_code` | bigint, text | сумма больше нуля, валюта компании |
+
+Документ: Дт `cash` / Кт `income` (рейс, фура, без груза). Строка не меняется и не удаляется (триггер `diesel_sales_guard`): ошибочную продажу отменяют в кассе (документ сторнируется, строка остаётся на скрытом документе) и вносят заново. Отчёт `GET /api/reports/diesel` считает литры и доход по фурам по действующим документам; в прибыль рейса и фуры доход входит сам, как любой `income`.
 
 **`expenses`**
 
@@ -1219,6 +1231,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | 22. Рейс от Ташкента до Ташкента | таблиц нет: колонка `company_settings.round_trips` (миграция `0015_round_trips.sql`) |
 | 23. Запрос на оплату | `payment_requests`, колонка `expense_categories.driver_mode` (миграция `0016_payment_requests.sql`) |
 | 24. Проход по Узбекистану (посредники) | `suppliers`, колонка `payment_requests.supplier_id` (миграция `0017_suppliers.sql`) |
+| 25. Продажа солярки | `diesel_sales`, вид документа `diesel_sale`, доход без груза (миграция `0018_diesel_sales.sql`) |
 
 Задачи 11, 13, 16, 17, 19 и 20 новых таблиц не создают. Задача 16 (отчёты и Excel) не добавила и миграции: отчёты читают журнал теми индексами, что уже есть (раздел 5.4, «Отчёты»). Задачи 17 и 19 (закрытие месяца и начальные остатки) сделаны вместе и добавили миграцию `0014_opening_balances.sql` без таблиц: одно правило триггера строк журнала о счетах документа `opening_balance` и одна колонка настроек, `company_settings.auto_close_since` (раздел 6). Таблицы `notification_settings` (какие уведомления нужны владельцу) в первоначальном описании модели не было, она пришла с задачей 18; задачи 14 и 15 таблиц не добавили, только колонки. Задача 13 (правки, отмены и история) сделана вместе с задачей 12 и схему не меняет: история читается из журнала и из `audit_log` (раздел 5.4). Задача 11 (закрытие рейса и зарплата) добавила миграцию `0011_trip_closing.sql` без таблиц: три проверки указателя рейса на начисление зарплаты (раздел 5.3) и индекс рейсов водителя. Очередь зеркал появляется в задаче 5 вместе с журналом: запись в неё идёт в одной транзакции с документом, а задачи 14 и 15 добавляют отправку в свои каналы и то, что для неё нужно в очереди (раздел 5.6).
 

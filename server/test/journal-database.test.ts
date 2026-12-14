@@ -405,7 +405,6 @@ describe("the database of the journal", () => {
           [],
           ["load_id", "trip_id"],
           ["load_id", "truck_id"],
-          ["trip_id", "truck_id"],
           ["load_id", "trip_id", "truck_id", "driver_id"],
           ["load_id", "trip_id", "truck_id", "client_id"],
           ["load_id", "trip_id", "truck_id", "category_id"],
@@ -459,6 +458,19 @@ describe("the database of the journal", () => {
             constraint: "entry_lines_dimensions_check",
           });
         }
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    });
+
+    it("income without a load is kept for the sale of diesel (migration 0018): in any other document the trigger of the lines refuses it", async () => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const id = uuid();
+        await insertDocument(client, first, id, "load_accrual");
+        expect(await refusedInside(client, LINE_SQL, lineParams(first, id, "income", "USD", 100, 1, 100, { trip_id: tripId, truck_id: truckId }))).toEqual({ code: CHECK, constraint: "entry_lines_income_load" });
       } finally {
         await client.query("ROLLBACK");
         client.release();

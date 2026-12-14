@@ -1370,6 +1370,19 @@ const ru = {
   "supplier.payAll": "Оплатить всё",
   "supplier.payConfirm": "Да, оплачено",
   "supplier.paidDone": "Долг закрыт, расходы записаны на рейсы",
+
+  "cash.kind.diesel_sale": "Продажа солярки",
+  "cash.action.diesel": "Продажа солярки",
+  "diesel.title": "Продажа солярки",
+  "diesel.lead": "Излишек слили с фуры и продали. Деньги придут в кассу как доход последнего рейса этой фуры.",
+  "diesel.field.truck": "Фура",
+  "diesel.field.liters": "Литры",
+  "diesel.field.amount": "Сумма продажи",
+  "diesel.badTruck": "Выберите фуру.",
+  "diesel.saved": "Продажа солярки записана",
+  "error.truck_no_trip": "У этой фуры ещё нет рейса, который выехал.",
+  "reports.diesel.title": "Продано солярки",
+  "reports.diesel.line": "{liters} л",
 } as const;
 
 export type TextKey = keyof typeof ru;
@@ -2738,6 +2751,19 @@ const uz: Record<TextKey, string> = {
   "supplier.payAll": "Hammasini toʻlash",
   "supplier.payConfirm": "Ha, toʻlandi",
   "supplier.paidDone": "Qarz yopildi, xarajatlar reyslarga yozildi",
+
+  "cash.kind.diesel_sale": "Solyarka sotildi",
+  "cash.action.diesel": "Solyarka sotish",
+  "diesel.title": "Solyarka sotish",
+  "diesel.lead": "Furadan ortiqcha solyarka quyib olinib sotildi. Pul kassaga shu furaning oxirgi reysi daromadi sifatida tushadi.",
+  "diesel.field.truck": "Fura",
+  "diesel.field.liters": "Litr",
+  "diesel.field.amount": "Sotuv summasi",
+  "diesel.badTruck": "Furani tanlang.",
+  "diesel.saved": "Solyarka sotuvi yozildi",
+  "error.truck_no_trip": "Bu furada hali yoʻlga chiqqan reys yoʻq.",
+  "reports.diesel.title": "Sotilgan solyarka",
+  "reports.diesel.line": "{liters} l",
 };
 
 export const DICTIONARY: Record<Lang, Record<TextKey, string>> = { ru, uz };

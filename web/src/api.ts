@@ -113,7 +113,7 @@ export type CashKind = (typeof CASH_KINDS)[number];
  * moves between the desk and the drivers: the issue of an advance, the return of money from a wallet, and a salary
  * paid from the desk.
  */
-export type CashListedKind = CashKind | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout";
+export type CashListedKind = CashKind | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout" | "diesel_sale";
 /**
  * What the routes of one document answer with (a correction, a cancellation, the history): what the desk lists, and
  * an expense a driver paid from his wallet, which is corrected through the same routes and is never in the list.
@@ -756,6 +756,7 @@ const ERROR_TEXT = {
   trip_mismatch: "error.trip_mismatch",
   no_driver_card: "error.no_driver_card",
   no_trip: "error.no_trip",
+  truck_no_trip: "error.truck_no_trip",
   locked: "error.locked",
   changed: "error.changed",
   date_too_early: "error.date_too_early",
@@ -1482,3 +1483,9 @@ export type SupplierDebt = { supplier: { id: number; name: string }; totals: { c
 export const fetchSupplierDebts = () => request<{ debts: SupplierDebt[] }>("GET", "/api/supplier-debts").then((answer) => answer.debts);
 export const paySupplier = (supplierId: number, input: { docDate: string; items: { requestId: string; documentId: string; expenseId: string }[] }) =>
   request<{ requests: PaymentRequest[] }>("POST", `/api/suppliers/${supplierId}/pay`, input).then((answer) => answer.requests);
+
+// The sale of diesel (docs/spec.md, section 17): the owner sold what was drained from a truck.
+export type DieselSaleInput = { id: string; saleId: string; docDate: string; truckId: number; litersMilli: string; currency: string; amountMinor: string };
+export const sellDiesel = (input: DieselSaleInput) => request<{ operation: CashOperation }>("POST", "/api/diesel-sales", input).then((answer) => answer.operation);
+export type DieselReport = ReportPeriod & { trucks: { truck: { id: number; plate: string }; litersMilli: string; incomeUsdMinor: string }[]; litersMilli: string; incomeUsdMinor: string };
+export const fetchDieselReport = (period: ReportPeriod) => request<DieselReport>("GET", `/api/reports/diesel?${periodQuery(period)}`);

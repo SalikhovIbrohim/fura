@@ -260,6 +260,31 @@ export async function snapshot<Result>(pool: pg.Pool, work: (client: pg.PoolClie
   }
 }
 
+/** The diesel the owner sold out of the trucks over a period (docs/spec.md, section 17): litres and income per truck. */
+export type DieselReport = { from: string; to: string; trucks: { truck: { id: number; plate: string }; litersMilli: string; incomeUsdMinor: string }[]; litersMilli: string; incomeUsdMinor: string };
+
+export async function dieselReport(db: Queryable, companyId: string, period: Period): Promise<DieselReport> {
+  // A cancelled sale is one whose document is hidden: it counts for nothing.
+  const rows = await db.query<{ truck_id: string; plate: string; liters: string; usd: string }>(
+    `SELECT s.truck_id::text AS truck_id, k.plate, sum(s.liters_milli)::text AS liters,
+            COALESCE(-sum((SELECT sum(l.usd_minor) FROM entry_lines l WHERE l.document_id = d.id AND l.account = 'income')), 0)::text AS usd
+       FROM diesel_sales s
+       JOIN documents d ON d.company_id = s.company_id AND d.id = s.document_id AND d.hidden_at IS NULL
+       JOIN trucks k ON k.company_id = s.company_id AND k.id = s.truck_id
+      WHERE s.company_id = $1 AND d.doc_date BETWEEN $2::date AND $3::date
+      GROUP BY s.truck_id, k.plate
+      ORDER BY k.plate, s.truck_id`,
+    [companyId, period.from, period.to],
+  );
+  const trucks = rows.rows.map((row) => ({ truck: { id: Number(row.truck_id), plate: row.plate }, litersMilli: row.liters, incomeUsdMinor: row.usd }));
+  return {
+    ...period,
+    trucks,
+    litersMilli: trucks.reduce((sum, row) => sum + BigInt(row.litersMilli), 0n).toString(),
+    incomeUsdMinor: trucks.reduce((sum, row) => sum + BigInt(row.incomeUsdMinor), 0n).toString(),
+  };
+}
+
 /** The period a request asks for, or the refusal of what is none. */
 export function periodOf(from: unknown, to: unknown): Period {
   if (typeof from !== "string" || typeof to !== "string" || !isDay(from) || !isDay(to)) throw badRequest();
@@ -963,6 +988,11 @@ export async function registerReports(app: FastifyInstance, options: ReportsOpti
   app.get<{ Querystring: Period }>("/api/reports/trucks", { ...readers, schema: { querystring: PERIOD_QUERY } }, async (request, reply) => {
     const report = await answered(reply, () => read(request.auth!.company.id, { report: "trucks", ...request.query }));
     return report ? report.data : reply;
+  });
+
+  app.get<{ Querystring: Period }>("/api/reports/diesel", { ...readers, schema: { querystring: PERIOD_QUERY } }, async (request, reply) => {
+    const report = await answered(reply, async () => dieselReport(pool, request.auth!.company.id, periodOf(request.query.from, request.query.to)));
+    return report ?? reply;
   });
 
   app.get<{ Querystring: Period }>("/api/reports/trips", { ...readers, schema: { querystring: PERIOD_QUERY } }, async (request, reply) => {

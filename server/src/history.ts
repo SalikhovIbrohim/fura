@@ -244,6 +244,11 @@ function fieldsOfDocument(row: DocumentRow): HistoryFields {
     case "owner_withdrawal":
       if (cash) fields.amount = moneyOf(cash);
       break;
+    case "diesel_sale":
+      if (cash) fields.amount = moneyOf(cash);
+      put("trip", row.trip_number);
+      put("truck", row.plate);
+      break;
     default:
       break;
   }
@@ -326,6 +331,7 @@ function amountLine(row: DocumentRow): LineJson | undefined {
     case "wallet_return":
     case "owner_contribution":
     case "owner_withdrawal":
+    case "diesel_sale":
       return line("cash");
     default:
       return undefined;

@@ -55,9 +55,9 @@ export type CashKind = (typeof CASH_KINDS)[number];
 /**
  * The kinds of documents the cash desk lists: its own, the payments of clients, which bring money into it, and what
  * moves between the desk and the drivers: the issue of an advance, the return of money from a wallet, and a salary
- * paid from the desk.
+ * paid from the desk; and the sale of diesel drained from a truck, which brings money in as income of its trip.
  */
-export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return", "salary_payout"] as const;
+export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return", "salary_payout", "diesel_sale"] as const;
 export type CashListedKind = (typeof CASH_LISTED_KINDS)[number];
 /**
  * The kinds of documents the routes of one document take (its correction, its cancellation, its history): those the
@@ -110,6 +110,14 @@ const OPERATIONS_QUERY = {
     hidden: { type: "string", enum: ["0", "1"] },
   },
 } as const;
+
+const DIESEL_BODY = {
+  type: "object",
+  required: ["id", "saleId", "docDate", "truckId", "litersMilli", "currency", "amountMinor"],
+  additionalProperties: false,
+  properties: { ...MONEY_PROPERTIES, saleId: UUID, truckId: ID, tripId: { anyOf: [ID, { type: "null" }] }, litersMilli: LITERS },
+} as const;
+type DieselBody = { id: string; saleId: string; docDate: string; truckId: number; tripId?: number | null; litersMilli: string; currency: string; amountMinor: string };
 
 type MoneyBody = { id: string; docDate: string; currency: string; amountMinor: string };
 type ExpenseBody = MoneyBody & { categoryId: number; scope: Scope; truckId?: number | null; tripId?: number | null; loadId?: string | null };
@@ -223,7 +231,7 @@ const OPERATIONS_SQL = `
             LIMIT 1
          ) cash ON true
     LEFT JOIN LATERAL (
-           SELECT l.category_id, l.truck_id, l.trip_id, l.load_id FROM entry_lines l WHERE l.document_id = d.id AND l.account = 'expense' ORDER BY l.id LIMIT 1
+           SELECT l.category_id, l.truck_id, l.trip_id, l.load_id FROM entry_lines l WHERE l.document_id = d.id AND l.account IN ('expense', 'income') ORDER BY l.id LIMIT 1
          ) spent ON true
     LEFT JOIN expense_categories c ON c.company_id = d.company_id AND c.id = spent.category_id
     LEFT JOIN expense_categories p ON p.company_id = d.company_id AND p.id = c.parent_id
@@ -506,6 +514,58 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
   money("/api/cash/contributions", "owner_contribution", "in");
   money("/api/cash/withdrawals", "owner_withdrawal", "out");
 
+  // The sale of diesel (docs/spec.md, section 17): the owner drained what was left in the tanks and sold it. The money
+  // comes into the desk as income of the trip the truck came back from: the trip named, or the latest trip of the
+  // truck that has left (409 `truck_no_trip` when it has none; 409 `wrong_status` for a trip that has not left yet; 404 for
+  // a trip of another truck). Never corrected: a wrong sale is cancelled from the list and recorded anew.
+  app.post<{ Body: DieselBody }>("/api/diesel-sales", { ...cashiers, schema: { body: DIESEL_BODY } }, async (request, reply) => {
+    const body = request.body;
+    const companyId = request.auth!.company.id;
+    const result = await act(request, reply, async (client) => {
+      if (await documentExists(client, body.id)) {
+        // The same request again: only if it is this very sale.
+        const same = await client.query("SELECT 1 FROM diesel_sales WHERE company_id = $1 AND id = $2 AND document_id = $3", [companyId, body.saleId, body.id]);
+        if (same.rowCount !== 1) throw conflict("id_conflict");
+        return { created: false, operation: await operationOf(client, companyId, body.id) };
+      }
+      await requireCurrency(client, companyId, body.currency);
+      const truck = await client.query("SELECT 1 FROM trucks WHERE company_id = $1 AND id = $2", [companyId, body.truckId]);
+      if (truck.rowCount !== 1) throw notFound();
+      const trip = await client.query<{ id: string; status: string }>(
+        body.tripId === undefined || body.tripId === null
+          ? "SELECT id, status FROM trips WHERE company_id = $1 AND truck_id = $2 AND status <> 'created' ORDER BY number DESC LIMIT 1 FOR SHARE"
+          : "SELECT id, status FROM trips WHERE company_id = $1 AND truck_id = $2 AND id = $3 FOR SHARE",
+        body.tripId === undefined || body.tripId === null ? [companyId, body.truckId] : [companyId, body.truckId, body.tripId],
+      );
+      if (!trip.rows[0]) throw body.tripId === undefined || body.tripId === null ? conflict("truck_no_trip") : notFound();
+      if (trip.rows[0].status === "created") throw conflict("wrong_status");
+      const tripId = trip.rows[0].id;
+      const amount = BigInt(body.amountMinor);
+      const posted = await postDocument(client, {
+        ...acting(request),
+        id: body.id,
+        kind: "diesel_sale",
+        docDate: body.docDate,
+        tripId,
+        truckId: body.truckId,
+        lines: [
+          { account: "cash", currency: body.currency, amountMinor: amount },
+          { account: "income", currency: body.currency, amountMinor: -amount, tripId, truckId: body.truckId },
+        ],
+      });
+      const inserted = await client.query(
+        `INSERT INTO diesel_sales (id, company_id, document_id, trip_id, truck_id, liters_milli, amount_minor, currency_code, created_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT DO NOTHING`,
+        [body.saleId, companyId, body.id, tripId, body.truckId, body.litersMilli, body.amountMinor, body.currency, posted.document.createdAt, request.auth!.user.id],
+      );
+      if (inserted.rowCount !== 1) throw conflict("id_conflict");
+      return { created: true, operation: await operationOf(client, companyId, body.id) };
+    });
+    if (reply.sent || !result) return reply;
+    return reply.code(result.created ? 201 : 200).send({ operation: result.operation });
+  });
+
   app.post<{ Body: ExpenseCreateBody }>("/api/cash/expenses", { ...cashiers, schema: { body: EXPENSE_CREATE_BODY } }, async (request, reply) => {
     const body = request.body;
     const companyId = request.auth!.company.id;
@@ -685,7 +745,8 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         return operationOf(client, companyId, id);
       }
       // An expense of a trip changes the figures of the trip: the owner cancels it while the trip is open, the admin always.
-      if (found.trip !== null && found.hiddenAt === null) await requireWritableTrip(client, companyId, found.trip.id, request.auth!.role);
+      // (Not a sale of diesel: the owner sells after the trip is back, and cancels his own wrong entry.)
+      if (found.trip !== null && found.hiddenAt === null && found.kind !== "diesel_sale") await requireWritableTrip(client, companyId, found.trip.id, request.auth!.role);
       // A payment of a client is cancelled as its own route cancels it: the loads it had closed are freed for the
       // other payments of the client. (An earlier version of a corrected payment is no payment's document any more:
       // the journal says that it is hidden already. So does the cancellation, when a correction replaces this very

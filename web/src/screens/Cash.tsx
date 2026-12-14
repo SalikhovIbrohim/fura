@@ -38,6 +38,7 @@ import { toast } from "@/components/ui/toast";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
+import { DieselForm } from "./Diesel";
 import { dayText, momentText } from "@/rates";
 import { localName, newestOnly } from "@/reference";
 import { useSession } from "@/session";
@@ -46,7 +47,7 @@ import { HistoryView } from "./History";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit, type Loaded } from "./reference/parts";
 
 /** The window that is open: a form of a new operation, the correction of an expense, or the menu of an operation. */
-type Open = null | { kind: "new"; of: CashKind } | { kind: "edit"; operation: CashOperation } | { kind: "menu"; operation: CashOperation };
+type Open = null | { kind: "diesel" } | { kind: "new"; of: CashKind } | { kind: "edit"; operation: CashOperation } | { kind: "menu"; operation: CashOperation };
 
 export const isLoaded = <T extends object>(value: Loaded<T>): value is T => typeof value === "object" && value !== null;
 
@@ -206,6 +207,9 @@ export function Cash() {
         <Button type="button" variant="outline" disabled={!ready} onClick={() => setOpen({ kind: "new", of: "owner_withdrawal" })}>
           {t("cash.action.withdrawal")}
         </Button>
+        <Button type="button" variant="outline" className="col-span-2" disabled={!ready} onClick={() => setOpen({ kind: "diesel" })} data-action="diesel">
+          {t("cash.action.diesel")}
+        </Button>
         <Button type="button" variant="outline" className="col-span-2" disabled={!ready} onClick={() => setOpen({ kind: "new", of: "opening_balance" })}>
           {t("cash.action.opening")}
         </Button>
@@ -237,6 +241,7 @@ export function Cash() {
       <Dialog open={open !== null} onOpenChange={(next) => !next && closed()}>
         <DialogContent>
           {open?.kind === "new" && ready && <OperationForm kind={open.of} cash={cash} currencies={known} onDone={() => done(t("cash.saved"))} />}
+          {open?.kind === "diesel" && ready && <DieselForm cash={cash} currencies={known} onDone={() => done(t("diesel.saved"))} />}
           {open?.kind === "edit" && ready && <OperationForm kind="cash_expense" editing={open.operation} cash={cash} currencies={known} onDone={() => done(t("cash.changed"))} />}
           {open?.kind === "menu" && (
             <OperationMenu
