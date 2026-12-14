@@ -171,7 +171,7 @@ export function Wallet() {
       {/* The odometer at the start of the trip, while nobody has entered it. */}
       {road !== null && road.odometerStartKm === null && (
         <OdometerCard
-          key={road.id}
+          key={`odometer-${road.id}`}
           trip={road}
           onSaved={() => {
             toast(t("odometer.saved"));

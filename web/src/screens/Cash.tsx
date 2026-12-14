@@ -272,7 +272,7 @@ export function categoryName(category: NonNullable<CashOperation["category"]>, l
 }
 
 /** What an operation is called: an expense by its category, the others by their kind, a reversal by what it cancels. */
-function operationTitle(operation: CashOperation, t: Translate, lang: Lang): string {
+export function operationTitle(operation: CashOperation, t: Translate, lang: Lang): string {
   const kind = operation.kind === "reversal" ? operation.reverses?.kind : operation.kind;
   const name = kind === "cash_expense" && operation.category !== null ? categoryName(operation.category, lang) : t(`cash.kind.${kind ?? "cash_expense"}`);
   return operation.kind === "reversal" ? t("cash.kind.reversal", { what: name }) : name;
@@ -288,7 +288,7 @@ function signed(minor: string, exponent: number, currency: string): string {
  * What an operation is about, in words. An expense: the trip by its number with its truck, the plate of the truck, or
  * "the company". A payment: the client it came from. An advance and a return from a wallet: the driver.
  */
-function scopeText(operation: CashOperation, t: Translate): string | null {
+export function scopeText(operation: CashOperation, t: Translate): string | null {
   if (operation.client !== null) return operation.client.name;
   if (operation.driver !== null) return operation.driver.name;
   if (operation.trip !== null) return `${t("cash.tripOf", { number: operation.trip.number })}${operation.truck === null ? "" : ` · ${operation.truck.plate}`}`;

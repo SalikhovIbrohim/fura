@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
+import { deskHolders } from "./desk-access.js";
 import type { Role } from "./accounts.js";
 import { ADVANCE_CONSTRAINTS, cancelAdvance } from "./advances.js";
 import { lockClients } from "./allocations.js";
@@ -292,7 +293,7 @@ function toOperation(row: OperationRow): CashOperation {
 type Queryable = pg.Pool | pg.PoolClient;
 
 /** The documents of the cash desk, and the expenses paid from wallets, among those named, in the order of writing. */
-async function operationsById(db: Queryable, companyId: string, ids: readonly string[]): Promise<CashOperation[]> {
+export async function operationsById(db: Queryable, companyId: string, ids: readonly string[]): Promise<CashOperation[]> {
   if (ids.length === 0) return [];
   const result = await db.query<OperationRow>(`${OPERATIONS_SQL} AND d.id = ANY($3::uuid[]) ORDER BY d.seq`, [companyId, [...OPERATION_KINDS], [...ids]]);
   return result.rows.map(toOperation);
@@ -317,6 +318,8 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     }
   };
   const cashiers = { onRequest: [app.authenticate, requireCashier] };
+  // An office member with a desk records too, through his desk (desks.ts); correcting and cancelling stays with the cashiers.
+  const recorders = deskHolders(app, pool);
 
   const acting = (request: FastifyRequest): Acting => ({ companyId: request.auth!.company.id, actor: request.auth!.user.id, at: now(), timeZone });
 
@@ -566,7 +569,7 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     return reply.code(result.created ? 201 : 200).send({ operation: result.operation });
   });
 
-  app.post<{ Body: ExpenseCreateBody }>("/api/cash/expenses", { ...cashiers, schema: { body: EXPENSE_CREATE_BODY } }, async (request, reply) => {
+  app.post<{ Body: ExpenseCreateBody }>("/api/cash/expenses", { ...recorders, schema: { body: EXPENSE_CREATE_BODY } }, async (request, reply) => {
     const body = request.body;
     const companyId = request.auth!.company.id;
     const result = await act(request, reply, async (client) => {

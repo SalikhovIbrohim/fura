@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
+import { deskHolders } from "./desk-access.js";
 import type { Role } from "./accounts.js";
 import { ALLOCATION_CONSTRAINTS, allocate, allocatedOf, lockClients, releasePayment, setAllocations } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
@@ -465,6 +466,8 @@ export async function registerPayments(app: FastifyInstance, options: PaymentRou
     }
   };
   const cashiers = { onRequest: [app.authenticate, requireCashier] };
+  // An office member with a desk records too, through his desk (desks.ts); correcting and cancelling stays with the cashiers.
+  const recorders = deskHolders(app, pool);
 
   const acting = (request: FastifyRequest): Acting => ({ companyId: request.auth!.company.id, actor: request.auth!.user.id, at: now(), timeZone });
 
@@ -663,7 +666,7 @@ export async function registerPayments(app: FastifyInstance, options: PaymentRou
     return { ...settings, payment, loads: loads.rows.map((row) => ({ ...toDebtLoad(row, settings.dueDays), allocatedMinor: held.get(row.id) ?? "0" })) };
   });
 
-  app.post<{ Body: PaymentCreateBody }>("/api/payments", { ...cashiers, schema: { body: PAYMENT_CREATE_BODY } }, async (request, reply) => {
+  app.post<{ Body: PaymentCreateBody }>("/api/payments", { ...recorders, schema: { body: PAYMENT_CREATE_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;
     const { id } = request.body;
     const result = await act(request, reply, async (client) => {

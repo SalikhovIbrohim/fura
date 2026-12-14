@@ -4,11 +4,12 @@ import { useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
 import { useSession } from "@/session";
 import { Cash } from "./Cash";
+import { Desks } from "./Desks";
 import { Drivers } from "./Drivers";
 import { OwnerRequests } from "./Requests";
 import { OtherExpenses } from "./Spending";
 
-type TabKey = "desk" | "requests" | "drivers" | "other";
+type TabKey = "desk" | "requests" | "drivers" | "desks" | "other";
 
 /**
  * The section of the cash desk: the money of the owner, where it is. Three tabs: the desk itself, what the drivers ask
@@ -30,10 +31,11 @@ export function CashSection() {
     // One column that may shrink: nothing inside widens the page.
     <div className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5">
       <Tabs value={tab} onValueChange={(next) => setTab(next as TabKey)}>
-        <TabsList aria-label={t("cash.tabs")} className={cn("grid", admin ? "grid-cols-4" : "grid-cols-3")}>
+        <TabsList aria-label={t("cash.tabs")} className={cn("grid", admin ? "h-auto grid-cols-3 gap-y-1" : "grid-cols-4")}>
           <TabsTrigger value="desk">{t("cash.tab.desk")}</TabsTrigger>
           <TabsTrigger value="requests">{t("cash.tab.requests")}</TabsTrigger>
           <TabsTrigger value="drivers">{t("cash.tab.drivers")}</TabsTrigger>
+          <TabsTrigger value="desks">{t("cash.tab.desks")}</TabsTrigger>
           {admin && <TabsTrigger value="other">{t("cash.tab.other")}</TabsTrigger>}
         </TabsList>
         <TabsContent value="desk">
@@ -44,6 +46,9 @@ export function CashSection() {
         </TabsContent>
         <TabsContent value="drivers">
           <Drivers />
+        </TabsContent>
+        <TabsContent value="desks">
+          <Desks />
         </TabsContent>
         {admin && (
           <TabsContent value="other">

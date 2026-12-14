@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
+import { deskHolders } from "./desk-access.js";
 import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
@@ -336,6 +337,8 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
     }
   };
   const cashiers = { onRequest: [app.authenticate, requireCashier] };
+  // An office member with a desk records too, through his desk (desks.ts); correcting and cancelling stays with the cashiers.
+  const recorders = deskHolders(app, pool);
   const adminOnly = { onRequest: [app.authenticate, app.requireAdmin] };
 
   const acting = (request: FastifyRequest): Acting => ({ companyId: request.auth!.company.id, actor: request.auth!.user.id, at: now(), timeZone });
@@ -413,7 +416,7 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
     return { advances: page.map(toAdvance), nextBefore: result.rows.length > limit && last ? `${last.doc_date}:${last.seq}` : null };
   });
 
-  app.post<{ Body: AdvanceCreateBody }>("/api/advances", { ...cashiers, schema: { body: ADVANCE_CREATE_BODY } }, async (request, reply) => {
+  app.post<{ Body: AdvanceCreateBody }>("/api/advances", { ...recorders, schema: { body: ADVANCE_CREATE_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;
     const body = request.body;
     const result = await act(request, reply, async (client) => {
@@ -628,7 +631,7 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
   // The driver handed money back: Dr the cash desk / Cr his wallet, at the reference rate of the day. Any driver of
   // the company, in use or not (one who has left still brings back what he held), and whatever the wallet holds: it
   // may go below zero.
-  app.post<{ Params: { id: string }; Body: ReturnBody }>("/api/drivers/:id/returns", { ...cashiers, schema: { params: ID_PARAMS, body: RETURN_BODY } }, async (request, reply) => {
+  app.post<{ Params: { id: string }; Body: ReturnBody }>("/api/drivers/:id/returns", { ...recorders, schema: { params: ID_PARAMS, body: RETURN_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;
     const body = request.body;
     const { id } = request.params;

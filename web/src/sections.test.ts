@@ -26,9 +26,9 @@ describe("the sections of a role", () => {
     expect(DICTIONARY.uz[SECTIONS.reports.label]).toBe("Hisobotlar");
   });
 
-  it("gives the driver the wallet and the settings, and the office the home and the settings", () => {
+  it("gives the driver the wallet and the settings, and the office its desk, the home and the settings", () => {
     expect(sectionsOf("driver")).toEqual(["wallet", "settings"]);
-    expect(sectionsOf("office")).toEqual(["home", "settings"]);
+    expect(sectionsOf("office")).toEqual(["desk", "home", "settings"]);
   });
 
   it("keeps the wallet for the driver: it is his first section, and nobody else has it", () => {
@@ -109,8 +109,8 @@ describe("the sections of a role", () => {
     expect(DICTIONARY.uz[SECTIONS.wallet.label]).toBe("Hamyon");
   });
 
-  it("starts a driver at the wallet, the office at the home, the owner and the admin at the reports, and ends every role at the settings", () => {
-    const first = { driver: "wallet", office: "home", owner: "reports", admin: "reports" } as const;
+  it("starts a driver at the wallet, the office at its desk, the owner and the admin at the reports, and ends every role at the settings", () => {
+    const first = { driver: "wallet", office: "desk", owner: "reports", admin: "reports" } as const;
     for (const role of ROLES) {
       const sections = sectionsOf(role);
       expect(sections[0], role).toBe(first[role]);
@@ -122,7 +122,7 @@ describe("the sections of a role", () => {
 describe("the bottom bar of a phone", () => {
   it("holds every section while they fit", () => {
     expect(tabsOf(sectionsOf("owner"))).toEqual(["reports", "cash", "trips", "debts", "settings"]);
-    expect(tabsOf(sectionsOf("office"))).toEqual(["home", "settings"]);
+    expect(tabsOf(sectionsOf("office"))).toEqual(["desk", "home", "settings"]);
     expect(tabsOf(sectionsOf("driver"))).toEqual(["wallet", "settings"]);
   });
 

@@ -757,6 +757,10 @@ const ERROR_TEXT = {
   no_driver_card: "error.no_driver_card",
   no_trip: "error.no_trip",
   truck_no_trip: "error.truck_no_trip",
+  not_enough: "error.not_enough",
+  not_office: "error.not_office",
+  desk_exists: "error.desk_exists",
+  already_decided: "error.already_decided",
   locked: "error.locked",
   changed: "error.changed",
   date_too_early: "error.date_too_early",
@@ -1489,3 +1493,32 @@ export type DieselSaleInput = { id: string; saleId: string; docDate: string; tru
 export const sellDiesel = (input: DieselSaleInput) => request<{ operation: CashOperation }>("POST", "/api/diesel-sales", input).then((answer) => answer.operation);
 export type DieselReport = ReportPeriod & { trucks: { truck: { id: number; plate: string }; litersMilli: string; incomeUsdMinor: string }[]; litersMilli: string; incomeUsdMinor: string };
 export const fetchDieselReport = (period: ReportPeriod) => request<DieselReport>("GET", `/api/reports/diesel?${periodQuery(period)}`);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Cash desks (docs/spec.md, section 17): the owner's desk and the desks of the office.
+
+export type DeskMoney = { currency: string; amountMinor: string };
+export type DeskRef = { id: number; name: string };
+/** A transfer between the owner's desk (null) and a desk of the office; it counts once the receiver confirms it. */
+export type DeskTransfer = { id: string; from: DeskRef | null; to: DeskRef | null; currency: string; amountMinor: string; status: "pending" | "confirmed" | "cancelled"; createdAt: string; createdBy: string | null; decidedAt: string | null };
+export type DesksOverview = { main: DeskMoney[]; desks: Array<DeskRef & { userId: number; member: string; isActive: boolean; balances: DeskMoney[] }>; transfers: DeskTransfer[] };
+/** The desk of the office member who asks; `desk` null while the admin has given him none. */
+export type OfficeDesk = { desk: DeskRef | null; today: string; balances: DeskMoney[]; transfers: DeskTransfer[]; operations: CashOperation[] };
+export type OfficeOptions = {
+  desk: DeskRef;
+  today: string;
+  clients: DeskRef[];
+  trucks: DeskRef[];
+  incomeTypes: Array<{ id: number; nameRu: string; nameUz: string }>;
+  drivers: Array<DeskRef & { trip: { id: number; number: number; truckPlate: string } | null }>;
+  trips: Array<{ id: number; number: number; truckPlate: string; driver: string }>;
+  categories: Array<{ id: number; nameRu: string; nameUz: string; scopeTrip: boolean; scopeTruck: boolean; scopeCompany: boolean }>;
+};
+export const fetchDesks = () => request<DesksOverview>("GET", "/api/desks");
+export const addDesk = (input: { name: string; userId: number }) => request<{ desk: DeskRef }>("POST", "/api/desks", input).then((answer) => answer.desk);
+export const changeDesk = (id: number, input: { name?: string; isActive?: boolean }) => request<{ desk: DeskRef }>("PATCH", `/api/desks/${id}`, input).then((answer) => answer.desk);
+export const fetchOfficeDesk = () => request<OfficeDesk>("GET", "/api/office/desk");
+export const fetchOfficeOptions = () => request<OfficeOptions>("GET", "/api/office/options");
+/** Without `toDeskId`: from the desk of the office member who asks to the owner's desk. */
+export const sendDeskTransfer = (input: { id: string; toDeskId?: number; currency: string; amountMinor: string }) => request<{ transfer: DeskTransfer }>("POST", "/api/desk-transfers", input).then((answer) => answer.transfer);
+export const decideDeskTransfer = (id: string, decision: "confirm" | "cancel") => request<{ transfer: DeskTransfer }>("POST", `/api/desk-transfers/${encodeURIComponent(id)}/${decision}`).then((answer) => answer.transfer);
