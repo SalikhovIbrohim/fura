@@ -3,7 +3,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
 import { Categories } from "./reference/Categories";
-import { Cities, Clients, Drivers, IncomeTypes, Trucks } from "./reference/Lists";
+import { Cities, Clients, Drivers, IncomeTypes, Suppliers, Trucks } from "./reference/Lists";
 import { Rates } from "./reference/Rates";
 
 /** The lists of the section, in the order of the tabs. */
@@ -11,6 +11,7 @@ const LISTS = [
   { key: "trucks", label: "reference.tab.trucks", Screen: Trucks },
   { key: "drivers", label: "reference.tab.drivers", Screen: Drivers },
   { key: "clients", label: "reference.tab.clients", Screen: Clients },
+  { key: "suppliers", label: "reference.tab.suppliers", Screen: Suppliers },
   { key: "cities", label: "reference.tab.cities", Screen: Cities },
   { key: "categories", label: "reference.tab.categories", Screen: Categories },
   { key: "incomeTypes", label: "reference.tab.incomeTypes", Screen: IncomeTypes },
@@ -21,7 +22,7 @@ type ListKey = (typeof LISTS)[number]["key"];
 
 /**
  * The admin's reference lists: everything people later pick from in the forms (there is no free text there), and
- * the exchange rates everything is valued by. Seven lists behind one row of tabs. The row is wider than a phone, so
+ * the exchange rates everything is valued by. Eight lists behind one row of tabs. The row is wider than a phone, so
  * it scrolls sideways inside its own capsule, and the page around it does not; the chosen tab is brought to the
  * middle, which also shows there is more to the side.
  */

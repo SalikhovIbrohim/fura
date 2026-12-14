@@ -52,7 +52,7 @@ export async function requireCurrency(client: pg.PoolClient, companyId: string, 
  * all) and in use. Locked, so it is the same when the form is written. The table is named in the code, never taken
  * from a request.
  */
-export async function requireActive(client: pg.PoolClient, table: "trucks" | "drivers" | "clients" | "cities" | "income_types", companyId: string, id: number | string): Promise<void> {
+export async function requireActive(client: pg.PoolClient, table: "trucks" | "drivers" | "clients" | "suppliers" | "cities" | "income_types", companyId: string, id: number | string): Promise<void> {
   const found = await client.query<{ is_active: boolean }>(`SELECT is_active FROM ${table} WHERE company_id = $1 AND id = $2 FOR SHARE`, [companyId, id]);
   if (!found.rows[0]) throw notFound();
   if (!found.rows[0].is_active) throw conflict("inactive");

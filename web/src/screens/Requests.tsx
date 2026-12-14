@@ -8,12 +8,15 @@ import {
   fetchMyRequests,
   fetchPaymentRequests,
   fetchRequestOptions,
+  fetchSupplierDebts,
   payPaymentRequest,
+  paySupplier,
   type Currency,
   type OptionCategory,
   type PaymentRequest,
   type RequestOptions,
   type RequestStatus,
+  type SupplierDebt,
 } from "@/api";
 import { formatAmount, newId, parseAmount } from "@/cash";
 import { alertVariants } from "@/components/ui/alert";
@@ -52,11 +55,17 @@ const bigField = "h-[58px] text-[20px]";
 const bigList = "h-[58px] text-[19px]";
 
 /** The leaves a driver may ask for, flattened: "Дорога и граница · Казахстан". */
-function leaves(options: RequestOptions, lang: ReturnType<typeof useLang>): Array<{ category: OptionCategory; label: string }> {
-  const list: Array<{ category: OptionCategory; label: string }> = [];
-  for (const group of options.categories) {
-    if (group.subcategories.length === 0 && "scope" in group) list.push({ category: group, label: localName(group, lang) });
-    for (const sub of group.subcategories) list.push({ category: sub, label: `${localName(group, lang)} · ${localName(sub, lang)}` });
+type Leaf = { category: OptionCategory; label: string; viaSupplier: boolean };
+function leaves(options: RequestOptions, lang: ReturnType<typeof useLang>): Leaf[] {
+  const list: Leaf[] = [];
+  for (const [groups, viaSupplier] of [
+    [options.categories, false],
+    [options.supplierCategories, true],
+  ] as const) {
+    for (const group of groups) {
+      if (group.subcategories.length === 0 && "scope" in group) list.push({ category: group, label: localName(group, lang), viaSupplier });
+      for (const sub of group.subcategories) list.push({ category: sub, label: `${localName(group, lang)} · ${localName(sub, lang)}`, viaSupplier });
+    }
   }
   return list;
 }
@@ -74,11 +83,14 @@ export function RequestForm({ onSaved, onClose }: { onSaved: () => void; onClose
   const [liters, setLiters] = useState("");
   const [price, setPrice] = useState("");
   const [odometer, setOdometer] = useState("");
+  const [supplierId, setSupplierId] = useState("");
   const [id] = useState(newId);
 
   if (!isLoaded(options)) return <LoadState value={options} onRetry={reloadOptions} />;
   const choices = leaves(options, lang);
-  const chosen = choices.find((item) => String(item.category.id) === categoryId)?.category ?? null;
+  const leaf = choices.find((item) => String(item.category.id) === categoryId) ?? null;
+  const chosen = leaf?.category ?? null;
+  const viaSupplier = leaf?.viaSupplier ?? false;
   const known: Currency[] = Array.isArray(currencies) ? currencies.filter((item) => item.isActive) : [];
   const exponent = exponentOf(known, currency);
   const counted = chosen?.hasFuelFields ? fuelAmount(parseLiters(liters), parseAmount(price, exponent)) : null;
@@ -97,8 +109,9 @@ export function RequestForm({ onSaved, onClose }: { onSaved: () => void; onClose
         fuel = { litersMilli, odometerKm: km };
       } else amountMinor = parseAmount(amount, exponent);
       if (amountMinor === null) return "request.badAmount";
-      return askPayment({ id, categoryId: chosen.id, currency, amountMinor, ...fuel }).then(() => {
-        toast(t("request.sent"));
+      if (viaSupplier && supplierId === "") return "request.badSupplier";
+      return askPayment({ id, categoryId: chosen.id, currency, amountMinor, ...fuel, ...(viaSupplier && { supplierId: Number(supplierId) }) }).then(() => {
+        toast(t(viaSupplier ? "request.recorded" : "request.sent"));
         onSaved();
         onClose();
       });
@@ -120,6 +133,12 @@ export function RequestForm({ onSaved, onClose }: { onSaved: () => void; onClose
         <p className="text-[17px] text-muted-foreground">{t("request.noCategories")}</p>
       ) : (
         <Select name="categoryId" aria-label={t("request.field.category")} placeholder={t("request.field.category")} className={bigList} value={categoryId} onChange={setCategoryId} options={choices.map((item) => ({ value: String(item.category.id), label: item.label }))} />
+      )}
+      {viaSupplier && (
+        <>
+          <p className="text-[16px] text-muted-foreground">{t("request.supplierHint")}</p>
+          <Select name="supplierId" aria-label={t("request.field.supplier")} placeholder={t("request.field.supplier")} className={bigList} value={supplierId} onChange={setSupplierId} options={options.suppliers.map((item) => ({ value: String(item.id), label: item.name }))} />
+        </>
       )}
       <Select name="currency" aria-label={t("cash.field.currency")} className={bigList} value={currency} onChange={setCurrency} options={known.map((item) => ({ value: item.code, label: `${item.code} · ${localName(item, lang)}` }))} />
       {chosen?.hasFuelFields ? (
@@ -205,14 +224,88 @@ export function MyRequests({ version }: { version: unknown }) {
           <li key={item.id} className="grid gap-1 px-4 py-3" data-request={item.id}>
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold">{localName(item.category, lang)}</span>
-              <Badge variant={item.status === "rejected" ? "destructive" : item.status === "paid" ? "default" : "secondary"}>{t(STATUS_TEXT[item.status])}</Badge>
+              <Badge variant={item.status === "rejected" ? "destructive" : item.status === "paid" ? "default" : "secondary"}>{t(item.supplier !== null && item.status === "pending" ? "request.status.debt" : STATUS_TEXT[item.status])}</Badge>
             </div>
+            {item.supplier !== null && <span className="text-muted-foreground">{item.supplier.name}</span>}
             <RequestLine request={item} currencies={known} />
             {item.status === "pending" && (
               <Button type="button" variant="outline" size="sm" className="justify-self-start" disabled={busy === item.id} onClick={() => void cancel(item.id)}>
                 {t("request.cancel")}
               </Button>
             )}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** What is owed to the intermediaries, per intermediary, and the one button that pays one of them everything. */
+function SupplierDebts({ currencies }: { currencies: readonly Currency[] }) {
+  const t = useT();
+  const lang = useLang();
+  const { lost, refused } = useSession();
+  const debts = useFresh(fetchSupplierDebts);
+  const [asking, setAsking] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The ids of a payment are made once per intermediary and kept until it is through: sent twice, written once.
+  const [ids, setIds] = useState<Record<string, { documentId: string; expenseId: string }>>({});
+  const money = (amountMinor: string, currency: string) => `${formatAmount(amountMinor, exponentOf(currencies, currency))} ${currency}`;
+
+  async function pay(debt: SupplierDebt) {
+    const known = { ...ids };
+    for (const record of debt.records) known[record.id] ??= { documentId: newId(), expenseId: newId() };
+    setIds(known);
+    setBusy(true);
+    try {
+      await paySupplier(debt.supplier.id, { docDate: new Date().toISOString().slice(0, 10), items: debt.records.map((record) => ({ requestId: record.id, ...known[record.id]! })) });
+      toast(t("supplier.paidDone"));
+      setAsking(null);
+    } catch (caught) {
+      if (lost(caught)) return;
+      await refused(caught);
+      toast(t(errorTextKey(caught)), "error");
+    } finally {
+      setBusy(false);
+      debts.refresh();
+    }
+  }
+
+  if (!Array.isArray(debts.value) || debts.value.length === 0) return null;
+  return (
+    <>
+      <h3 className="text-[18px]">{t("supplier.debts.title")}</h3>
+      <ul className={listClass} aria-label={t("supplier.debts.title")}>
+        {debts.value.map((debt) => (
+          <li key={debt.supplier.id} className="grid gap-2 px-4 py-3" data-supplier={debt.supplier.id}>
+            <span className="font-semibold">{debt.supplier.name}</span>
+            <p className="font-semibold tabular-nums">{t("supplier.debts.total", { amount: debt.totals.map((total) => money(total.amountMinor, total.currency)).join(" + ") })}</p>
+            <ul className="grid gap-1 text-sm text-muted-foreground">
+              {debt.records.map((record) => (
+                <li key={record.id} className="flex flex-wrap justify-between gap-x-3">
+                  <span>
+                    {record.driver.name} · {record.trip.truckPlate} · {localName(record.category, lang)}
+                  </span>
+                  <span className="tabular-nums">{money(record.amountMinor, record.currency)}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap gap-2">
+              {asking === debt.supplier.id ? (
+                <>
+                  <Button type="button" size="sm" disabled={busy} onClick={() => void pay(debt)}>
+                    {t("supplier.payConfirm")}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setAsking(null)}>
+                    {t("common.close")}
+                  </Button>
+                </>
+              ) : (
+                <Button type="button" size="sm" onClick={() => setAsking(debt.supplier.id)}>
+                  {t("supplier.payAll")}
+                </Button>
+              )}
+            </div>
           </li>
         ))}
       </ul>
@@ -262,6 +355,8 @@ export function OwnerRequests() {
 
   return (
     <div className="grid gap-3">
+      <SupplierDebts currencies={known} />
+      <h3 className="text-[18px]">{t("request.waiting")}</h3>
       <LoadState value={list.value} onRetry={list.reload} />
       {Array.isArray(list.value) && list.value.length === 0 && <p className="text-muted-foreground">{t("request.none")}</p>}
       {Array.isArray(list.value) && list.value.length > 0 && (

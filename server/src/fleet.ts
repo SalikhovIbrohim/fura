@@ -3,7 +3,7 @@ import type pg from "pg";
 import { lockCompanyMembers } from "./accounts.js";
 import { ID, MAX_MINOR, NAME, Refusal, cleanName, createBody, idOf, minorToNumber, notFound, patchBody, registerList, type Columns } from "./reference.js";
 
-/** The reference lists of the fleet and its people: trucks, drivers, clients, cities. See docs/data-model.md, 5.1 and 5.2. */
+/** The reference lists of the fleet and its people: trucks, drivers, clients, intermediaries, cities. See docs/data-model.md, 5.1 and 5.2. */
 
 export const TRAILER_TYPES = ["tent", "ref"] as const;
 export type TrailerType = (typeof TRAILER_TYPES)[number];
@@ -23,6 +23,7 @@ export type Driver = {
   isActive: boolean;
 };
 export type Client = { id: number; name: string; phone: string | null; isActive: boolean };
+export type Supplier = { id: number; name: string; phone: string | null; isActive: boolean };
 export type City = { id: number; nameRu: string; nameUz: string; isActive: boolean };
 
 const PLATE = { type: "string", minLength: 1, maxLength: 20 } as const;
@@ -35,6 +36,7 @@ const cleanPhone = (value: string | null): string | null => (value === null || v
 type TruckBody = { plate?: string; trailerType?: TrailerType; isActive?: boolean };
 type DriverBody = { name?: string; phone?: string | null; defaultSalaryMinor?: number; userId?: number | null; isActive?: boolean };
 type ClientBody = { name?: string; phone?: string | null; isActive?: boolean };
+type SupplierBody = ClientBody;
 type CityBody = { nameRu?: string; nameUz?: string; isActive?: boolean };
 
 /**
@@ -131,6 +133,24 @@ export async function registerFleet(app: FastifyInstance, options: { pool: pg.Po
     singular: "client",
     table: "clients",
     select: "SELECT t.id, t.name, t.phone, t.is_active FROM clients t",
+    orderBy: "t.is_active DESC, lower(t.name), t.id",
+    toItem: (row) => ({ id: idOf(row.id), name: row.name, phone: row.phone, isActive: row.is_active }),
+    createBody: createBody(clientProperties, ["name"]),
+    patchBody: patchBody(clientProperties),
+    toColumns: (body) => ({
+      ...(body.name !== undefined && { name: cleanName(body.name) }),
+      ...(body.phone !== undefined && { phone: cleanPhone(body.phone) }),
+      ...(body.isActive !== undefined && { is_active: body.isActive }),
+    }),
+  });
+
+  // The intermediaries who pay for a driver on the way and are paid by the owner later (docs/spec.md, section 17).
+  registerList<{ id: string; name: string; phone: string | null; is_active: boolean }, Supplier, SupplierBody>(app, pool, {
+    path: "/api/suppliers",
+    plural: "suppliers",
+    singular: "supplier",
+    table: "suppliers",
+    select: "SELECT t.id, t.name, t.phone, t.is_active FROM suppliers t",
     orderBy: "t.is_active DESC, lower(t.name), t.id",
     toItem: (row) => ({ id: idOf(row.id), name: row.name, phone: row.phone, isActive: row.is_active }),
     createBody: createBody(clientProperties, ["name"]),

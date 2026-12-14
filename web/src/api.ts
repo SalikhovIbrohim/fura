@@ -873,6 +873,8 @@ export type NamedPairInput = { nameRu: string; nameUz: string };
 export const trucksApi = listApi<Truck, TruckInput>("/api/trucks", "trucks", "truck");
 export const driversApi = listApi<Driver, DriverInput>("/api/drivers", "drivers", "driver");
 export const clientsApi = listApi<Client, ClientInput>("/api/clients", "clients", "client");
+export type Supplier = Client;
+export const suppliersApi = listApi<Supplier, ClientInput>("/api/suppliers", "suppliers", "supplier");
 export const citiesApi = listApi<City, NamedPairInput>("/api/cities", "cities", "city");
 export const incomeTypesApi = listApi<IncomeType, NamedPairInput>("/api/income-types", "incomeTypes", "incomeType");
 
@@ -1450,6 +1452,8 @@ export type PaymentRequest = {
   driver: { id: number; name: string };
   trip: { id: number; number: number; truckPlate: string };
   category: { id: number; nameRu: string; nameUz: string };
+  /** The intermediary a record is owed to; null on an ordinary request. */
+  supplier: { id: number; name: string } | null;
   currency: string;
   amountMinor: string;
   litersMilli: string | null;
@@ -1459,8 +1463,8 @@ export type PaymentRequest = {
   decidedBy: string | null;
   expenseId: string | null;
 };
-export type RequestOptions = { trip: { id: number; number: number; truckPlate: string } | null; categories: OptionGroup[] };
-export type RequestInput = { id: string; categoryId: number; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number };
+export type RequestOptions = { trip: { id: number; number: number; truckPlate: string } | null; categories: OptionGroup[]; supplierCategories: OptionGroup[]; suppliers: { id: number; name: string }[] };
+export type RequestInput = { id: string; categoryId: number; supplierId?: number; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number };
 export type PayInput = { documentId: string; expenseId: string; docDate: string; currency?: string; amountMinor?: string };
 
 export const fetchRequestOptions = () => request<RequestOptions>("GET", "/api/me/request-options");
@@ -1472,3 +1476,9 @@ export const fetchPaymentRequests = (status?: RequestStatus) =>
   request<{ requests: PaymentRequest[] }>("GET", status === undefined ? "/api/payment-requests" : `/api/payment-requests?status=${status}`).then((answer) => answer.requests);
 export const decidePaymentRequest = (id: string, decision: "approve" | "reject") => request<{ request: PaymentRequest }>("POST", `/api/payment-requests/${encodeURIComponent(id)}/${decision}`).then((answer) => answer.request);
 export const payPaymentRequest = (id: string, input: PayInput) => request<{ request: PaymentRequest }>("POST", `/api/payment-requests/${encodeURIComponent(id)}/pay`, input).then((answer) => answer.request);
+
+/** The debts to one intermediary: what the drivers wrote down and nobody has paid yet. */
+export type SupplierDebt = { supplier: { id: number; name: string }; totals: { currency: string; amountMinor: string }[]; records: PaymentRequest[] };
+export const fetchSupplierDebts = () => request<{ debts: SupplierDebt[] }>("GET", "/api/supplier-debts").then((answer) => answer.debts);
+export const paySupplier = (supplierId: number, input: { docDate: string; items: { requestId: string; documentId: string; expenseId: string }[] }) =>
+  request<{ requests: PaymentRequest[] }>("POST", `/api/suppliers/${supplierId}/pay`, input).then((answer) => answer.requests);

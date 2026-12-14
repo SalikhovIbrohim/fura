@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentType, type FormEvent } from "react";
 import {
   citiesApi,
   clientsApi,
+  suppliersApi,
   driversApi,
   fetchMembers,
   incomeTypesApi,
@@ -208,7 +209,24 @@ export function Clients() {
   );
 }
 
-function ClientForm({ item, onSaved }: RowFormProps<Client>) {
+export function Suppliers() {
+  return (
+    <ListScreen<Client, ClientInput>
+      api={suppliersApi}
+      lead="reference.suppliers.lead"
+      addLabel="reference.suppliers.add"
+      title={(supplier) => supplier.name}
+      details={(supplier) => supplier.phone && <Detail>{supplier.phone}</Detail>}
+      Form={SupplierForm}
+    />
+  );
+}
+
+const ClientForm = (props: RowFormProps<Client>) => <PartyForm {...props} api={clientsApi} texts={{ new: "reference.clients.new", edit: "reference.clients.edit" }} />;
+const SupplierForm = (props: RowFormProps<Client>) => <PartyForm {...props} api={suppliersApi} texts={{ new: "reference.suppliers.new", edit: "reference.suppliers.edit" }} />;
+
+/** The form of a row that is a name and a phone: a client, an intermediary. */
+function PartyForm({ item, onSaved, api, texts }: RowFormProps<Client> & { api: typeof clientsApi; texts: { new: TextKey; edit: TextKey } }) {
   const t = useT();
   const state = useSubmit();
   const [name, setName] = useState(item?.name ?? "");
@@ -220,12 +238,12 @@ function ClientForm({ item, onSaved }: RowFormProps<Client>) {
       if (cleanName === "") return "reference.badName";
       const cleaned = cleanPhone(phone);
       if (cleaned === false) return "reference.badPhone";
-      return save(clientsApi, item, item && { name: item.name, phone: item.phone }, { name: cleanName, phone: cleaned }, onSaved);
+      return save(api, item, item && { name: item.name, phone: item.phone }, { name: cleanName, phone: cleaned }, onSaved);
     });
 
   return (
     <FormFrame
-      title={t(item ? "reference.clients.edit" : "reference.clients.new")}
+      title={t(item ? texts.edit : texts.new)}
       submitLabel={t(item ? "common.save" : "reference.add.submit")}
       state={state}
       onSubmit={submit}

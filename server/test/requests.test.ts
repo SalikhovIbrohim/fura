@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NOON, RATES, TODAY, type Company } from "./helpers/advances.js";
 import { closingKit } from "./helpers/closing.js";
-import { get, postJson } from "./helpers/http.js";
+import { get, patchJson, postJson } from "./helpers/http.js";
 import { uuid } from "./helpers/journal.js";
 import { startTestApp, type TestApp } from "./helpers/test-app.js";
 
@@ -153,5 +153,107 @@ describe("requests for payment", () => {
     expect(await refuse("DELETE FROM payment_requests WHERE id = $1")).toBe("payment_requests_immutable");
     expect(await refuse("UPDATE payment_requests SET status = 'approved' WHERE id = $1")).toBe("payment_requests_decided_check");
     expect(await refuse("UPDATE payment_requests SET amount_minor = 0 WHERE id = $1")).toBe("payment_requests_amount_check");
+  });
+  describe("intermediaries: the passage through Uzbekistan", () => {
+    let passage: number;
+    let supplier: number;
+    type Debt = { supplier: { id: number; name: string }; totals: { currency: string; amountMinor: string }[]; records: Request[] };
+    const newSupplier = async (of: Company, name: string) => (await kit.ok<{ supplier: { id: number } }>(await postJson(app, "/api/suppliers", { name }, of.admin), 201)).supplier.id;
+    const debtsOf = async (cookie: string) => (await kit.ok<{ debts: Debt[] }>(await get(app, "/api/supplier-debts", cookie))).debts;
+    const paySupplier = (cookie: string, id: number, body: object) => postJson(app, `/api/suppliers/${id}/pay`, body, cookie);
+
+    beforeAll(async () => {
+      passage = await kit.newCategory(company, { allowDriver: true, scopeTrip: true, driverMode: "supplier" });
+      supplier = await newSupplier(company, "Посредник Алишер");
+    });
+
+    it("the driver writes down what the intermediary paid, the debt adds up, the owner pays it at once: expenses of the trips from the cash desk", async () => {
+      const first = await onRoad();
+      const second = await onRoad();
+      const options = await kit.ok<{ categories: Array<{ id: number }>; supplierCategories: Array<{ id: number }>; suppliers: Array<{ id: number; name: string }> }>(await get(app, "/api/me/request-options", first.driver.cookie));
+      expect(options.supplierCategories.map((item) => item.id)).toEqual([passage]);
+      expect(options.categories.map((item) => item.id)).not.toContain(passage);
+      expect(options.suppliers).toEqual([{ id: supplier, name: "Посредник Алишер" }]);
+
+      const [a, b, c] = [uuid(), uuid(), uuid()];
+      await kit.ok(await ask(first.driver.cookie, { id: a, categoryId: passage, supplierId: supplier, currency: "USD", amountMinor: "20000" }), 201);
+      await kit.ok(await ask(second.driver.cookie, { id: b, categoryId: passage, supplierId: supplier, currency: "USD", amountMinor: "30000" }), 201);
+      await kit.ok(await ask(second.driver.cookie, { id: c, categoryId: passage, supplierId: supplier, currency: "KZT", amountMinor: "500000" }), 201);
+      // Not among the requests that wait for an approval.
+      expect((await kit.ok<{ requests: Request[] }>(await get(app, "/api/payment-requests", company.owner))).requests.map((item) => item.id)).not.toContain(a);
+
+      const debt = (await debtsOf(company.owner)).find((item) => item.supplier.id === supplier)!;
+      expect(debt.records.map((item) => item.id).sort()).toEqual([a, b, c].sort());
+      expect(debt.totals).toEqual(expect.arrayContaining([{ currency: "USD", amountMinor: "50000" }, { currency: "KZT", amountMinor: "500000" }]));
+
+      const items = [a, b].map((requestId) => ({ requestId, documentId: uuid(), expenseId: uuid() }));
+      const paid = await kit.ok<{ requests: Request[] }>(await paySupplier(company.owner, supplier, { docDate: TODAY, items }));
+      expect(paid.requests.map((item) => item.status)).toEqual(["paid", "paid"]);
+      const ofA = items.find((item) => item.requestId === a)!;
+      expect(await linesOf(ofA.documentId)).toEqual([
+        { account: "expense", currency: "USD", amount: "20000", trip: first.trip.id, category: passage, driver: null },
+        { account: "cash", currency: "USD", amount: "-20000", trip: null, category: null, driver: null },
+      ]);
+      // The same payment again (its answer was lost) writes nothing new.
+      await kit.ok(await paySupplier(company.owner, supplier, { docDate: TODAY, items }));
+      expect(await app.query("SELECT count(*)::int AS n FROM expenses WHERE id = ANY($1::uuid[])", [items.map((item) => item.expenseId)])).toEqual([{ n: 2 }]);
+      // What is left is the debt.
+      const left = (await debtsOf(company.owner)).find((item) => item.supplier.id === supplier)!;
+      expect(left.records.map((item) => item.id)).toEqual([c]);
+      expect(left.totals).toEqual([{ currency: "KZT", amountMinor: "500000" }]);
+    });
+
+    it("refuses: an intermediary on a category that is asked for, none on a category of intermediaries, one that is switched off, a record of another intermediary", async () => {
+      const { driver } = await onRoad();
+      expect(await (await ask(driver.cookie, { id: uuid(), categoryId: crossing, supplierId: supplier, currency: "USD", amountMinor: "100" })).json()).toEqual({ error: "category_not_allowed" });
+      expect(await (await ask(driver.cookie, { id: uuid(), categoryId: passage, currency: "USD", amountMinor: "100" })).json()).toEqual({ error: "category_not_allowed" });
+      const gone = await newSupplier(company, "Ушедший");
+      await kit.ok(await patchJson(app, `/api/suppliers/${gone}`, { isActive: false }, company.admin));
+      expect(await (await ask(driver.cookie, { id: uuid(), categoryId: passage, supplierId: gone, currency: "USD", amountMinor: "100" })).json()).toEqual({ error: "inactive" });
+
+      const id = uuid();
+      await kit.ok(await ask(driver.cookie, { id, categoryId: passage, supplierId: supplier, currency: "USD", amountMinor: "100" }), 201);
+      const item = { requestId: id, documentId: uuid(), expenseId: uuid() };
+      expect((await paySupplier(company.owner, gone, { docDate: TODAY, items: [item] })).status).toBe(404);
+      expect((await paySupplier(company.owner, supplier, { docDate: TODAY, items: [item, item] })).status).toBe(400);
+      // Nothing was written by the refusals: the record still waits.
+      expect(await app.query("SELECT status FROM payment_requests WHERE id = $1", [id])).toEqual([{ status: "pending" }]);
+    });
+
+    it("who may: the admin keeps the list, the owner and the admin pay, the office, a driver and another company do not; the database keeps the intermediary", async () => {
+      const { driver } = await onRoad();
+      const id = uuid();
+      await kit.ok(await ask(driver.cookie, { id, categoryId: passage, supplierId: supplier, currency: "USD", amountMinor: "100" }), 201);
+      const item = { requestId: id, documentId: uuid(), expenseId: uuid() };
+      expect((await postJson(app, "/api/suppliers", { name: "Чужой" }, company.owner)).status).toBe(403);
+      expect((await postJson(app, "/api/suppliers", { name: "Чужой" }, driver.cookie)).status).toBe(403);
+      expect((await get(app, "/api/supplier-debts", company.office)).status).toBe(403);
+      expect((await get(app, "/api/supplier-debts", driver.cookie)).status).toBe(403);
+      expect((await paySupplier(company.office, supplier, { docDate: TODAY, items: [item] })).status).toBe(403);
+      const stranger = await kit.newCompany("Suppliers elsewhere");
+      expect(await debtsOf(stranger.owner)).toEqual([]);
+      expect((await paySupplier(stranger.owner, supplier, { docDate: TODAY, items: [item] })).status).toBe(404);
+      expect((await kit.ok<{ suppliers: unknown[] }>(await get(app, "/api/suppliers", stranger.admin))).suppliers).toEqual([]);
+      const theirs = await newSupplier(stranger, "Не наш");
+      // An intermediary of another company is no intermediary, for the route and for the database.
+      expect((await ask(driver.cookie, { id: uuid(), categoryId: passage, supplierId: theirs, currency: "USD", amountMinor: "100" })).status).toBe(404);
+      const refuse = async (sql: string, values: unknown[]) => {
+        try {
+          await app.query(sql, values);
+          return "accepted";
+        } catch (error) {
+          return (error as { constraint?: string }).constraint;
+        }
+      };
+      expect(await refuse("UPDATE payment_requests SET supplier_id = NULL WHERE id = $1", [id])).toBe("payment_requests_immutable");
+      expect(
+        await refuse(
+          `INSERT INTO payment_requests (id, company_id, driver_id, trip_id, truck_id, category_id, supplier_id, currency_code, amount_minor)
+           SELECT $2, company_id, driver_id, trip_id, truck_id, category_id, $3, currency_code, amount_minor FROM payment_requests WHERE id = $1`,
+          [id, uuid(), theirs],
+        ),
+      ).toBe("payment_requests_supplier_fkey");
+      await kit.ok(await paySupplier(company.admin, supplier, { docDate: TODAY, items: [item] }));
+    });
   });
 });

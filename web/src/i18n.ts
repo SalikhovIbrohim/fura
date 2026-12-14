@@ -1353,6 +1353,23 @@ const ru = {
   "category.driverMode.wallet": "Из своих денег",
   "category.driverMode.request": "Запросом владельцу",
   "category.driverMode.supplier": "Долгом посреднику",
+
+  "reference.tab.suppliers": "Посредники",
+  "reference.suppliers.lead": "Посредники, которые платят за проход по дороге. Владелец рассчитывается с ними позже одной суммой.",
+  "reference.suppliers.add": "Добавить посредника",
+  "reference.suppliers.new": "Новый посредник",
+  "reference.suppliers.edit": "Изменить посредника",
+  "request.field.supplier": "Кто заплатил (посредник)",
+  "request.badSupplier": "Выберите посредника.",
+  "request.supplierHint": "Это не запрос: запишется долг посреднику, владелец оплатит его позже.",
+  "request.recorded": "Записано в долг посреднику",
+  "request.status.debt": "Долг посреднику",
+  "supplier.debts.title": "Долги посредникам",
+  "supplier.debts.none": "Долгов посредникам нет.",
+  "supplier.debts.total": "К оплате: {amount}",
+  "supplier.payAll": "Оплатить всё",
+  "supplier.payConfirm": "Да, оплачено",
+  "supplier.paidDone": "Долг закрыт, расходы записаны на рейсы",
 } as const;
 
 export type TextKey = keyof typeof ru;
@@ -2704,6 +2721,23 @@ const uz: Record<TextKey, string> = {
   "category.driverMode.wallet": "Oʻz pulidan",
   "category.driverMode.request": "Egasiga soʻrov bilan",
   "category.driverMode.supplier": "Vositachiga qarz sifatida",
+
+  "reference.tab.suppliers": "Vositachilar",
+  "reference.suppliers.lead": "Yoʻlda oʻtish uchun toʻlaydigan vositachilar. Egasi ular bilan keyinroq bitta summa bilan hisob-kitob qiladi.",
+  "reference.suppliers.add": "Vositachi qoʻshish",
+  "reference.suppliers.new": "Yangi vositachi",
+  "reference.suppliers.edit": "Vositachini oʻzgartirish",
+  "request.field.supplier": "Kim toʻladi (vositachi)",
+  "request.badSupplier": "Vositachini tanlang.",
+  "request.supplierHint": "Bu soʻrov emas: vositachiga qarz yoziladi, egasi keyinroq toʻlaydi.",
+  "request.recorded": "Vositachiga qarz sifatida yozildi",
+  "request.status.debt": "Vositachiga qarz",
+  "supplier.debts.title": "Vositachilarga qarzlar",
+  "supplier.debts.none": "Vositachilarga qarz yoʻq.",
+  "supplier.debts.total": "Toʻlash kerak: {amount}",
+  "supplier.payAll": "Hammasini toʻlash",
+  "supplier.payConfirm": "Ha, toʻlandi",
+  "supplier.paidDone": "Qarz yopildi, xarajatlar reyslarga yozildi",
 };
 
 export const DICTIONARY: Record<Lang, Record<TextKey, string>> = { ru, uz };
