@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Updates Safar on this machine to the newest version of the branch, with a way back.
+  Updates MyTruck on this machine to the newest version of the branch, with a way back.
 
 .DESCRIPTION
   Run in PowerShell as administrator, from the checkout:

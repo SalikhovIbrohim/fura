@@ -1,6 +1,6 @@
 {
-  "name": "Safar",
-  "short_name": "Safar",
+  "name": "MyTruck",
+  "short_name": "MyTruck",
   "description": "Управленческий учёт автопарка: рейсы, касса, расходы",
   "lang": "ru",
   "start_url": "/",

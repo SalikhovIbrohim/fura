@@ -1269,7 +1269,7 @@ export type MirrorsStatus = {
 };
 
 /** What the admin sets for the company: the language of the mirrors, the Google sheet, the days a client has to pay a load. */
-export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number; roundTrips: boolean };
+export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number; roundTrips: boolean; appName: string };
 
 export const fetchMirrorsStatus = () => request<MirrorsStatus>("GET", "/api/mirrors/status");
 /** The rows of a channel that were given up are tried again. Answers how many. */

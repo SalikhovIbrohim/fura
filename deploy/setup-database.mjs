@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Prepares PostgreSQL for Safar: the role that owns the tables, the restricted role the application connects as, the
+// Prepares PostgreSQL for MyTruck: the role that owns the tables, the restricted role the application connects as, the
 // database, and the two settings files that hold their passwords. Safe to run again: what exists is kept.
 //
 //   node deploy/setup-database.mjs --settings C:\safar\config\safar.env --port 3100 --origin https://safar.example.uz

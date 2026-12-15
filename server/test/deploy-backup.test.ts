@@ -101,7 +101,7 @@ describe("the copies of the database", () => {
       expect(labelled.copies.map((item: { name: string }) => item.name)).toEqual([copy.name]);
     });
 
-    it("a database that is not Safar's is refused, and no file is left", async () => {
+    it("a database that is not MyTruck's is refused, and no file is left", async () => {
       const blank = await createBlankDatabase();
       const folder = join(installation.root, "not-safar");
       try {
@@ -247,7 +247,7 @@ describe("the copies of the database", () => {
       expect(await problemOf(decryptFile(join(work, "short.enc"), target, passphrase))).toMatch(/could not be decrypted/);
       expect(existsSync(target)).toBe(false);
 
-      expect(await problemOf(decryptFile(copy.path, target, passphrase))).toMatch(/is not an encrypted copy of Safar/);
+      expect(await problemOf(decryptFile(copy.path, target, passphrase))).toMatch(/is not an encrypted copy of MyTruck/);
       expect(await problemOf(decryptFile(encrypted, target, ""))).toMatch(/needs the passphrase it was made with/);
     });
 
@@ -404,7 +404,7 @@ else if (args[0] !== "delete") { console.error("unknown command " + args[0]); pr
       // What Telegram got is the same file, sent to the chat named, with a caption that says it is encrypted.
       const documents = received.filter((item) => item.method === "sendDocument");
       expect(documents).toHaveLength(1);
-      expect(documents[0]).toMatchObject({ chatId: "555000111", fileName: `${name}.enc`, caption: `Safar: копия базы ${installation.database}, ${name}, зашифрована` });
+      expect(documents[0]).toMatchObject({ chatId: "555000111", fileName: `${name}.enc`, caption: `MyTruck: копия базы ${installation.database}, ${name}, зашифрована` });
       expect(documents[0]!.bytes!.equals(await readFile(onRemote))).toBe(true);
 
       // The proof: fetched from Telegram by what the database keeps of it, and put on the remote by company.

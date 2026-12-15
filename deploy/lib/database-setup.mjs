@@ -11,7 +11,7 @@ import { OWNER_SETTINGS_NAME, Problem, connectionUrl, keepCopyOf, readInstallati
 import { ROLE_NAME, clientFor, ensureLoginRole, keepStatementsOutOfTheLog, newPassword, roleReport } from "./roles.mjs";
 
 const OWNER_FILE_HEAD = [
-  "# The connection of the OWNER of the Safar tables: the role that applies the migrations and makes the copies.",
+  "# The connection of the OWNER of the MyTruck tables: the role that applies the migrations and makes the copies.",
   "# Only the scripts of deploy\\windows read this file (update.ps1, backup.ps1, restore.ps1): the service does not,",
   "# and it is readable by administrators only. The application's own, restricted connection is in safar.env.",
 ].join("\n");
@@ -147,12 +147,12 @@ export async function setupDatabase({ settingsPath, templatePath, admin: adminLo
         lines.push(`Created the database "${want.owner.database}", owned by "${want.owner.user}".`);
       } else lines.push(`There is no database "${want.owner.database}" yet: the restore makes it.`);
     } else if (existing.rows[0].encoding !== "UTF8") {
-      throw new Problem(`The database "${want.owner.database}" exists, but stores text as ${existing.rows[0].encoding}, and Safar needs UTF8. If it holds nothing you need, drop it and run this again.`);
+      throw new Problem(`The database "${want.owner.database}" exists, but stores text as ${existing.rows[0].encoding}, and MyTruck needs UTF8. If it holds nothing you need, drop it and run this again.`);
     } else lines.push(`The database "${want.owner.database}" exists already.`);
 
     const open = await openToOthers(admin);
     if (open.length > 0) {
-      lines.push(`Warning: pg_hba.conf lets other computers than this one log in to PostgreSQL:\n  ${open.join("\n  ")}\n  Safar needs only this machine (127.0.0.1 and ::1). On a server shared with other projects, check that these lines are meant.`);
+      lines.push(`Warning: pg_hba.conf lets other computers than this one log in to PostgreSQL:\n  ${open.join("\n  ")}\n  MyTruck needs only this machine (127.0.0.1 and ::1). On a server shared with other projects, check that these lines are meant.`);
     }
   } finally {
     await admin.end().catch(() => {});
@@ -207,7 +207,7 @@ export async function convertToTwoRoles({ settingsPath, admin: adminLogin, appRo
   if (!adminLogin?.password) throw new Problem('Set PGPASSWORD to the password of the PostgreSQL administrator (the "postgres" user): a role is to be made.');
 
   const ownerReport = await reportOf(owner);
-  if (ownerReport.superuser) throw new Problem(`DATABASE_URL names the superuser "${owner.user}". Safar must not run as one, and this script does not make a superuser the owner of an installation: create an ordinary role, give it the tables (REASSIGN OWNED), and name it in DATABASE_URL first.`);
+  if (ownerReport.superuser) throw new Problem(`DATABASE_URL names the superuser "${owner.user}". MyTruck must not run as one, and this script does not make a superuser the owner of an installation: create an ordinary role, give it the tables (REASSIGN OWNED), and name it in DATABASE_URL first.`);
   if (ownerReport.ownedTables !== ownerReport.tables) throw new Problem(`The role "${owner.user}" of DATABASE_URL owns ${ownerReport.ownedTables} of the ${ownerReport.tables} tables: the owner of the tables must be one role. Nothing was changed.`);
 
   const app = { ...owner, user: appRole, password: newPassword() };

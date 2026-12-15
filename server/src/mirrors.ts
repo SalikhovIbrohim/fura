@@ -46,6 +46,8 @@ const SETTINGS_BODY = {
     googleSheetId: { anyOf: [{ type: "string", minLength: 1, maxLength: 400 }, { type: "null" }] },
     paymentDueDays: { type: "integer", minimum: 0, maximum: 3650 },
     roundTrips: { type: "boolean" },
+    // The name of the app in the header and in the title of the page.
+    appName: { type: "string", minLength: 1, maxLength: 40 },
   },
 } as const;
 
@@ -74,11 +76,11 @@ export function startOfDay(day: string, timeZone: string): Date {
   return new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10))) - offset);
 }
 
-export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number; roundTrips: boolean };
+export type CompanySettings = { lang: Lang; googleSheetId: string | null; paymentDueDays: number; roundTrips: boolean; appName: string };
 
-type SettingsRow = { lang: Lang; google_sheet_id: string | null; payment_due_days: number; round_trips: boolean };
-const SETTINGS_SQL = "SELECT lang, google_sheet_id, payment_due_days, round_trips FROM company_settings WHERE company_id = $1";
-const toSettings = (row: SettingsRow): CompanySettings => ({ lang: row.lang, googleSheetId: row.google_sheet_id, paymentDueDays: row.payment_due_days, roundTrips: row.round_trips });
+type SettingsRow = { lang: Lang; google_sheet_id: string | null; payment_due_days: number; round_trips: boolean; app_name: string };
+const SETTINGS_SQL = "SELECT lang, google_sheet_id, payment_due_days, round_trips, app_name FROM company_settings WHERE company_id = $1";
+const toSettings = (row: SettingsRow): CompanySettings => ({ lang: row.lang, googleSheetId: row.google_sheet_id, paymentDueDays: row.payment_due_days, roundTrips: row.round_trips, appName: row.app_name });
 
 /**
  * Names the Google sheet of a company (null takes it away), in one transaction; `actor` null is the command line.
@@ -134,7 +136,7 @@ export async function registerMirrors(app: FastifyInstance, options: MirrorRoute
 
   app.get("/api/company-settings", admins, async (request) => ({ settings: toSettings((await pool.query<SettingsRow>(SETTINGS_SQL, [request.auth!.company.id])).rows[0]!) }));
 
-  app.patch<{ Body: { lang?: Lang; googleSheetId?: string | null; paymentDueDays?: number; roundTrips?: boolean } }>("/api/company-settings", { ...admins, schema: { body: SETTINGS_BODY } }, async (request, reply) => {
+  app.patch<{ Body: { lang?: Lang; googleSheetId?: string | null; paymentDueDays?: number; roundTrips?: boolean; appName?: string } }>("/api/company-settings", { ...admins, schema: { body: SETTINGS_BODY } }, async (request, reply) => {
     const { company, user } = request.auth!;
     const body = request.body;
     let sheetId: string | null | undefined;
@@ -143,11 +145,13 @@ export async function registerMirrors(app: FastifyInstance, options: MirrorRoute
       // What was pasted is neither an id of a spreadsheet nor its address.
       if (body.googleSheetId !== null && sheetId === null) return reply.code(400).send({ error: "bad_sheet_id" });
     }
+    const appName = body.appName?.trim();
+    if (appName === "") return reply.code(400).send({ error: "bad_request" });
     let skipped = 0;
     if (sheetId !== undefined) skipped = (await setSheet(pool, company.id, sheetId, user.id))?.skipped ?? 0;
-    if (body.lang !== undefined || body.paymentDueDays !== undefined || body.roundTrips !== undefined) {
+    if (body.lang !== undefined || body.paymentDueDays !== undefined || body.roundTrips !== undefined || appName !== undefined) {
       await withTransaction(pool, user.id, (client) =>
-        client.query("UPDATE company_settings SET lang = COALESCE($2, lang), payment_due_days = COALESCE($3, payment_due_days), round_trips = COALESCE($4, round_trips) WHERE company_id = $1", [company.id, body.lang ?? null, body.paymentDueDays ?? null, body.roundTrips ?? null]),
+        client.query("UPDATE company_settings SET lang = COALESCE($2, lang), payment_due_days = COALESCE($3, payment_due_days), round_trips = COALESCE($4, round_trips), app_name = COALESCE($5, app_name) WHERE company_id = $1", [company.id, body.lang ?? null, body.paymentDueDays ?? null, body.roundTrips ?? null, appName ?? null]),
       );
     }
     return { settings: toSettings((await pool.query<SettingsRow>(SETTINGS_SQL, [company.id])).rows[0]!), skipped };

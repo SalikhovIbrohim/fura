@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 /**
- * The Telegram Bot API, as much of it as Safar uses: the bot writes to a driver, takes the files he sends, and hands
+ * The Telegram Bot API, as much of it as MyTruck uses: the bot writes to a driver, takes the files he sends, and hands
  * a file back to the owner's browser. Nothing here knows about expenses; proofs.ts does.
  *
  *   botClient({ token, apiBase?, fetch?, timeoutMs? }) -> BotClient

@@ -1,10 +1,10 @@
-<!-- The Safar server as a Windows service, run by WinSW (https://github.com/winsw/winsw).
+<!-- The MyTruck server as a Windows service, run by WinSW (https://github.com/winsw/winsw).
      install.ps1 fills in the names written in capitals and writes this next to a copy of WinSW named __ID__.exe.
      The service reads only the settings file: the owner's connection (safar-owner.env) is not for it. -->
 <service>
   <id>__ID__</id>
   <name>__ID__</name>
-  <description>Safar: the application server (Node.js).</description>
+  <description>MyTruck: the application server (Node.js).</description>
   <executable>__NODE__</executable>
   <arguments>--env-file="__SETTINGS__" server/dist/main.js</arguments>
   <workingdirectory>__APP__</workingdirectory>

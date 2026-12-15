@@ -171,7 +171,7 @@ export async function migrateAtStart(databaseUrl: string, migrationDatabaseUrl: 
     }
     if (state.canApply) return await migrate(pool);
     throw new DatabaseSetupError(
-      `The database is behind this version of Safar: ${state.pending.length} migration(s) have not been applied (${state.pending.join(", ")}), ` +
+      `The database is behind this version of MyTruck: ${state.pending.length} migration(s) have not been applied (${state.pending.join(", ")}), ` +
         `and the role "${state.role}" the server connects as may not change the schema (it is the application role, and that is how it should be). ` +
         "Apply them as the owner of the tables, then start the server again: " +
         "node --env-file=<settings file> --env-file=<owner settings file> server/dist/admin/cli.js migrate " +

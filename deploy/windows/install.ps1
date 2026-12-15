@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Installs Safar on this machine, or completes an installation that is there. Safe to run again.
+  Installs MyTruck on this machine, or completes an installation that is there. Safe to run again.
 
 .DESCRIPTION
   Run in PowerShell as administrator, from the checkout (C:\safar\app):

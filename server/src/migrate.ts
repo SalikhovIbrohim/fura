@@ -7,7 +7,7 @@ const migrationsDir = new URL("../migrations/", import.meta.url);
 // Arbitrary constant: makes two instances starting at once apply migrations one at a time.
 const LOCK_ID = 7_302_001;
 
-/** The database is not set up the way Safar needs: the message is for the person who runs the server. */
+/** The database is not set up the way MyTruck needs: the message is for the person who runs the server. */
 export class DatabaseSetupError extends Error {}
 
 /**
@@ -35,14 +35,14 @@ async function assertUtf8(client: pg.ClientBase): Promise<void> {
   const row = result.rows[0];
   if (row && row.encoding !== "UTF8") {
     throw new DatabaseSetupError(
-      `The database "${row.database}" stores text as ${row.encoding}, and Safar needs UTF8: ` +
+      `The database "${row.database}" stores text as ${row.encoding}, and MyTruck needs UTF8: ` +
         "names in Russian and Uzbek would fail to save. Create the database with ENCODING 'UTF8' TEMPLATE template0.",
     );
   }
 }
 
 const newerVersionMessage = (names: string[]) =>
-  `The database was changed by a newer version of Safar (${names.join(", ")}) than this one. ` +
+  `The database was changed by a newer version of MyTruck (${names.join(", ")}) than this one. ` +
   "Restore the copy of the database made before the update, or install the newer version again.";
 
 /**

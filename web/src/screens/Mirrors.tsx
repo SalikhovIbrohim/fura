@@ -206,6 +206,7 @@ function CompanyForm({ settings, onSaved }: { settings: CompanySettings; onSaved
   const t = useT();
   const { busy, run } = useAction(() => {});
   const [days, setDays] = useState(String(settings.paymentDueDays));
+  const [appName, setAppName] = useState(settings.appName);
 
   const setLang = (lang: Lang) => {
     if (lang === settings.lang) return;
@@ -229,8 +230,30 @@ function CompanyForm({ settings, onSaved }: { settings: CompanySettings; onSaved
     });
   };
 
+  const saveAppName = (event: FormEvent) => {
+    event.preventDefault();
+    const name = appName.trim();
+    if (name === "") return;
+    void run(async () => {
+      await saveCompanySettings({ appName: name });
+      // The header and the title of the page read the name with the session: load the app again.
+      window.location.reload();
+      return t("mirrors.saved");
+    });
+  };
+
   return (
     <div className={card} data-company-settings>
+      <form className="grid gap-2 border-b border-border pb-3" onSubmit={saveAppName} noValidate>
+        <Label>
+          {t("settings.appName")}
+          <Input name="appName" type="text" autoComplete="off" maxLength={40} required value={appName} onChange={(event) => setAppName(event.target.value)} />
+        </Label>
+        <p className={small}>{t("settings.appName.hint")}</p>
+        <Button type="submit" variant="outline" className="justify-self-start" disabled={busy || appName.trim() === "" || appName.trim() === settings.appName}>
+          {t("settings.appName.save")}
+        </Button>
+      </form>
       <div className="grid gap-2">
         <span className="font-semibold">{t("mirrors.lang")}</span>
         <Segmented label={t("mirrors.lang")} size="sm" className="w-full min-[480px]:w-[280px]" value={settings.lang} onChange={setLang} options={LANGS.map((code) => ({ value: code, label: t(`lang.${code}`) }))} />

@@ -317,7 +317,7 @@ describe("the migrations with two roles", () => {
       (caught: unknown) => caught,
     );
     expect(error).toBeInstanceOf(DatabaseSetupError);
-    expect((error as Error).message).toMatch(new RegExp(`^The database is behind this version of Safar: \\d+ migration\\(s\\) have not been applied \\(0001_foundation\\.sql, .*\\), and the role "${role}" the server connects as may not change the schema`));
+    expect((error as Error).message).toMatch(new RegExp(`^The database is behind this version of MyTruck: \\d+ migration\\(s\\) have not been applied \\(0001_foundation\\.sql, .*\\), and the role "${role}" the server connects as may not change the schema`));
     expect((error as Error).message).toContain("server/dist/admin/cli.js migrate");
     // Nothing was made: not even the record of the migrations.
     expect((await owner.query("SELECT to_regclass('public.schema_migrations') AS t")).rows[0].t).toBeNull();
@@ -330,7 +330,7 @@ describe("the migrations with two roles", () => {
       timeout: 30_000,
     });
     expect(run.status).toBe(1);
-    expect(run.stderr).toMatch(/^The server does not start: The database is behind this version of Safar: /m);
+    expect(run.stderr).toMatch(/^The server does not start: The database is behind this version of MyTruck: /m);
     expect(run.stderr).not.toMatch(/\n\s+at /);
     expect(run.stdout).toBe("");
   });

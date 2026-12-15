@@ -47,7 +47,7 @@ describe("the database", () => {
       [firstId],
     );
 
-    expect(settings).toEqual([{ app_name: "Safar", payment_due_days: 30, closed_through: null, telegram_group_id: null, google_sheet_id: null, created_by: null }]);
+    expect(settings).toEqual([{ app_name: "MyTruck", payment_due_days: 30, closed_through: null, telegram_group_id: null, google_sheet_id: null, created_by: null }]);
     expect(currencies.map((row) => row.currency_code)).toEqual(["BYN", "CNY", "KGS", "KZT", "RUB", "USD", "UZS"]);
     expect(currencies.every((row) => row.is_active)).toBe(true);
   });
@@ -187,7 +187,7 @@ describe("the database", () => {
       ).rejects.toThrow("changed my mind");
 
       expect(await count()).toBe(before);
-      expect(await app.query("SELECT app_name FROM company_settings WHERE company_id = $1", [firstId])).toEqual([{ app_name: "Safar" }]);
+      expect(await app.query("SELECT app_name FROM company_settings WHERE company_id = $1", [firstId])).toEqual([{ app_name: "MyTruck" }]);
     });
 
     it("rejects a change by a user who is not a member of the company it changes", async () => {
@@ -195,7 +195,7 @@ describe("the database", () => {
         withTransaction(pool, outsiderUserId, (client) => client.query("UPDATE company_settings SET app_name = 'Taken' WHERE company_id = $1", [firstId])),
       ).rejects.toMatchObject({ code: FOREIGN_KEY });
 
-      expect(await app.query("SELECT app_name FROM company_settings WHERE company_id = $1", [firstId])).toEqual([{ app_name: "Safar" }]);
+      expect(await app.query("SELECT app_name FROM company_settings WHERE company_id = $1", [firstId])).toEqual([{ app_name: "MyTruck" }]);
     });
 
     it("writes a person's own change only into the company it was made from, and nowhere when no company is named", async () => {

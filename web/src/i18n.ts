@@ -6,7 +6,7 @@ export const LANGS = ["ru", "uz"] as const;
 export type Lang = (typeof LANGS)[number];
 
 const ru = {
-  "app.name": "Safar",
+  "app.name": "MyTruck",
   "app.tagline": "Учёт автопарка",
 
   "lang.ru": "Русский",
@@ -1445,12 +1445,16 @@ const ru = {
 
   "error.desk_exists": "У этого сотрудника уже есть касса.",
   "error.already_decided": "Эта передача уже подтверждена или отменена. Обновите страницу.",
+
+  "settings.appName": "Название приложения",
+  "settings.appName.hint": "Его видят все в шапке и в заголовке страницы.",
+  "settings.appName.save": "Сохранить название",
 } as const;
 
 export type TextKey = keyof typeof ru;
 
 const uz: Record<TextKey, string> = {
-  "app.name": "Safar",
+  "app.name": "MyTruck",
   "app.tagline": "Avtopark hisobi",
 
   "lang.ru": "Русский",
@@ -2888,6 +2892,10 @@ const uz: Record<TextKey, string> = {
 
   "error.desk_exists": "Bu xodimda allaqachon kassa bor.",
   "error.already_decided": "Bu topshirish allaqachon tasdiqlangan yoki bekor qilingan. Sahifani yangilang.",
+
+  "settings.appName": "Ilova nomi",
+  "settings.appName.hint": "Uni hamma sarlavhada va sahifa nomida koʻradi.",
+  "settings.appName.save": "Nomni saqlash",
 };
 
 export const DICTIONARY: Record<Lang, Record<TextKey, string>> = { ru, uz };

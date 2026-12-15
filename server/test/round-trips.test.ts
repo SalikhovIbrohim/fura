@@ -46,6 +46,21 @@ describe("rounds from Tashkent to Tashkent", () => {
     expect((await patchJson(app, "/api/company-settings", { roundTrips: "yes" }, fresh.admin)).status).toBe(400);
   });
 
+  it("the admin renames the app of his company alone: the header of everyone in it shows the new name", async () => {
+    const mine = await kit.newCompany("Renamed");
+    const other = await kit.newCompany("Not renamed");
+    const before = (await kit.ok<{ company: { appName: string } }>(await get(app, "/api/me", other.admin))).company.appName;
+
+    expect((await patchJson(app, "/api/company-settings", { appName: "MyTruck" }, mine.owner)).status).toBe(403);
+    expect((await patchJson(app, "/api/company-settings", { appName: "   " }, mine.admin)).status).toBe(400);
+    expect((await patchJson(app, "/api/company-settings", { appName: "x".repeat(41) }, mine.admin)).status).toBe(400);
+    expect((await kit.ok<{ settings: { appName: string } }>(await patchJson(app, "/api/company-settings", { appName: "  MyTruck  " }, mine.admin))).settings.appName).toBe("MyTruck");
+
+    expect((await kit.ok<{ company: { appName: string } }>(await get(app, "/api/me", mine.owner))).company.appName).toBe("MyTruck");
+    expect((await kit.ok<{ company: { appName: string } }>(await get(app, "/api/me", other.admin))).company.appName).toBe(before);
+    expect(await app.query("SELECT count(*)::int AS n FROM audit_log WHERE company_id = $1 AND table_name = 'company_settings' AND after ->> 'app_name' = 'MyTruck'", [mine.id])).toEqual([{ n: 1 }]);
+  });
+
   it("closing opens the next trip of the same truck and driver, created, with no salary; the driver sends it on the road", async () => {
     const { driver, trip } = await onRoad();
     await kit.ok(await kit.closeMine(driver.cookie));

@@ -67,7 +67,7 @@ export async function seedCompanyDefaults(client: pg.Pool | pg.PoolClient, compa
  */
 export async function createCompany(pool: pg.Pool, input: { name: string; appName?: string }): Promise<Company> {
   const name = input.name.trim();
-  const appName = (input.appName ?? "Safar").trim();
+  const appName = (input.appName ?? "MyTruck").trim();
   return withTransaction(pool, null, async (client) => {
     const created = await client.query<{ id: string }>("INSERT INTO companies (name) VALUES ($1) RETURNING id", [name]);
     const id = created.rows[0]!.id;

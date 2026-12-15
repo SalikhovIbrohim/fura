@@ -109,7 +109,7 @@ export async function runChecks({ installation, appDir, defaultBackupFolder, fac
     const files = (await readdir(join(appDir, "server", "migrations"))).filter((name) => name.endsWith(".sql")).sort();
     const pending = files.filter((name) => !applied.has(name));
     const newer = [...applied].filter((name) => !files.includes(name)).sort();
-    if (newer.length > 0) add("migrations", "fail", `База изменена более новой версией Safar, чем установлена (${newer.join(", ")}): приложение на ней не запустится.`, { fix: "cd C:\\safar\\app; git pull; " + script("update.ps1") });
+    if (newer.length > 0) add("migrations", "fail", `База изменена более новой версией MyTruck, чем установлена (${newer.join(", ")}): приложение на ней не запустится.`, { fix: "cd C:\\safar\\app; git pull; " + script("update.ps1") });
     else if (pending.length > 0) add("migrations", "fail", `Не применены миграции: ${pending.join(", ")}.`, { fix: "cd C:\\safar\\app; git pull; " + script("update.ps1") });
     else add("migrations", "ok", `Миграции применены все (${files.length}).`);
 

@@ -26,7 +26,7 @@ sent in through Telegram (all the parts in one folder).
             the application on it (--no-start leaves that out), and deletes the scratch database again. Nothing that
             is in use is touched. Do this now and then: a copy that was never tried is only a hope.
 --replace   Does the same checks, then puts the copy in place of the live database (the one DATABASE_URL names).
-            Stop the Safar service first. The database that was live is NOT deleted: it is renamed
+            Stop the MyTruck service first. The database that was live is NOT deleted: it is renamed
             (<name>_before_restore_<date>), so that the step can be undone. If anything fails, the live database
             stays as it was. On a machine that has no such database yet, the copy simply becomes it.
             --known-migrations <a.sql,b.sql,...>: the migrations of the version of the code that will run on the
@@ -34,7 +34,7 @@ sent in through Telegram (all the parts in one folder).
             migration is refused, with the live database untouched: that version would not start on it.
 
 Needs the password of the PostgreSQL administrator in the variable PGPASSWORD (the user is PGUSER, "postgres" if not
-set): creating a database is not something the roles of Safar may do. The roles the settings file names must exist
+set): creating a database is not something the roles of MyTruck may do. The roles the settings file names must exist
 (deploy/setup-database.mjs makes them).
 
 Exit code 0: done. 1: not done (the reason is printed). 2: wrong use.`;
@@ -101,7 +101,7 @@ try {
   const number = (value, word) => (value === null ? `no table of ${word} yet` : `${value} ${word}`);
   console.log(`The copy holds: ${number(rows.companies, "companies")}, ${number(rows.users, "users")}, ${number(rows.documents, "documents")}, ${number(rows.entryLines, "journal lines")}, ${number(rows.attachments, "proofs")}.`);
   console.log(`Last migration: ${report.migrations.at(-1) ?? "none"} (${report.migrations.length} applied).`);
-  if (report.pendingMigrations.length > 0) console.log(`The copy is from an older version of Safar: the update brings it up to date (${report.pendingMigrations.join(", ")}).`);
+  if (report.pendingMigrations.length > 0) console.log(`The copy is from an older version of MyTruck: the update brings it up to date (${report.pendingMigrations.join(", ")}).`);
   if (report.comparison) {
     const counts = report.comparison.counts;
     console.log(`Schema: the same as the migrations make. ${counts.table} tables, ${counts.constraint} constraints, ${counts.uniqueIndexes} unique indexes (of ${counts.index}), ${counts.trigger} triggers, ${counts.function} functions, ${counts.view} views.`);
