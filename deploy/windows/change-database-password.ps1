@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Gives a database role of MyTruck a new password and writes it into the settings file that names the role.
+  Gives a database role of Trucknote a new password and writes it into the settings file that names the role.
 
 .DESCRIPTION
   The role changes its own password (no PostgreSQL administrator is needed), the file that holds its connection

@@ -258,7 +258,7 @@ export async function sendOffsite({ settings, connection, folder, copy, pgBin, f
     if (plan.telegram) {
       try {
         const parts = await splitFile(file, outgoing);
-        const caption = `MyTruck: копия базы ${connection.database}, ${copy.name}${plan.passphrase ? ", зашифрована" : ", НЕ зашифрована"}`;
+        const caption = `Trucknote: копия базы ${connection.database}, ${copy.name}${plan.passphrase ? ", зашифрована" : ", НЕ зашифрована"}`;
         await sendToTelegram({ telegram: plan.telegram, files: parts, caption, fetch: fetchImpl });
         sent.push({ to: `Telegram chat ${plan.telegram.chatId}`, ok: true, detail: parts.length > 1 ? `${basename(file)} in ${parts.length} parts` : basename(file) });
       } catch (error) {

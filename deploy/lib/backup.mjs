@@ -16,7 +16,7 @@ export const KEEP_LABELED = 5;
 const DUMP_TIMEOUT_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The table every MyTruck database has from its first migration on: a copy without it is a copy of something else. */
+/** The table every Trucknote database has from its first migration on: a copy without it is a copy of something else. */
 export const MARKER = /\bTABLE DATA public schema_migrations\b/;
 
 /**
@@ -67,11 +67,11 @@ export async function makeCopy({ folder, connection, label, pgBin, now = new Dat
     if (dump.timedOut) throw new Problem(`pg_dump did not finish in ${DUMP_TIMEOUT_MS / 60000} minutes and was stopped`);
     if (dump.code !== 0) throw new Problem(`pg_dump failed (exit code ${dump.code}):\n${dump.stderr.trim() || "no message"}`);
 
-    // Read the file back: its table of contents must be there and name the table every MyTruck database has.
+    // Read the file back: its table of contents must be there and name the table every Trucknote database has.
     const listing = await run(pgRestore, ["--list", partial], { env: toolEnvironment(connection) });
     if (listing.code !== 0) throw new Problem(`The copy cannot be read back (pg_restore exit code ${listing.code}):\n${listing.stderr.trim()}`);
     if (!MARKER.test(listing.stdout)) {
-      throw new Problem(`The copy does not hold the table schema_migrations: is DATABASE_URL pointing at the database of MyTruck ("${connection.database}")?`);
+      throw new Problem(`The copy does not hold the table schema_migrations: is DATABASE_URL pointing at the database of Trucknote ("${connection.database}")?`);
     }
     await patiently(() => rename(partial, finalPath));
   } catch (error) {

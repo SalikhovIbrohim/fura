@@ -51,14 +51,14 @@ describe("rounds from Tashkent to Tashkent", () => {
     const other = await kit.newCompany("Not renamed");
     const before = (await kit.ok<{ company: { appName: string } }>(await get(app, "/api/me", other.admin))).company.appName;
 
-    expect((await patchJson(app, "/api/company-settings", { appName: "MyTruck" }, mine.owner)).status).toBe(403);
+    expect((await patchJson(app, "/api/company-settings", { appName: "Trucknote" }, mine.owner)).status).toBe(403);
     expect((await patchJson(app, "/api/company-settings", { appName: "   " }, mine.admin)).status).toBe(400);
     expect((await patchJson(app, "/api/company-settings", { appName: "x".repeat(41) }, mine.admin)).status).toBe(400);
-    expect((await kit.ok<{ settings: { appName: string } }>(await patchJson(app, "/api/company-settings", { appName: "  MyTruck  " }, mine.admin))).settings.appName).toBe("MyTruck");
+    expect((await kit.ok<{ settings: { appName: string } }>(await patchJson(app, "/api/company-settings", { appName: "  Trucknote  " }, mine.admin))).settings.appName).toBe("Trucknote");
 
-    expect((await kit.ok<{ company: { appName: string } }>(await get(app, "/api/me", mine.owner))).company.appName).toBe("MyTruck");
+    expect((await kit.ok<{ company: { appName: string } }>(await get(app, "/api/me", mine.owner))).company.appName).toBe("Trucknote");
     expect((await kit.ok<{ company: { appName: string } }>(await get(app, "/api/me", other.admin))).company.appName).toBe(before);
-    expect(await app.query("SELECT count(*)::int AS n FROM audit_log WHERE company_id = $1 AND table_name = 'company_settings' AND after ->> 'app_name' = 'MyTruck'", [mine.id])).toEqual([{ n: 1 }]);
+    expect(await app.query("SELECT count(*)::int AS n FROM audit_log WHERE company_id = $1 AND table_name = 'company_settings' AND after ->> 'app_name' = 'Trucknote'", [mine.id])).toEqual([{ n: 1 }]);
   });
 
   it("closing opens the next trip of the same truck and driver, created, with no salary; the driver sends it on the road", async () => {

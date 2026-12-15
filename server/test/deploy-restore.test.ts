@@ -202,7 +202,7 @@ describe("restoring a copy of the database", () => {
       expect((await countsOf(elsewhere.ownerUrl)).documents).toBe(live.documents + 1);
 
       // While somebody uses a database, nothing is put in its place.
-      expect(await problemOf(restore({ installation: await readInstallation(elsewhere.settingsPath), from: copy.path, mode: "replace", admin: ADMIN, migrationsDir, grantAppRole: grantFromSource }))).toMatch(/is in use \(\d+ connections?\)\. Stop the MyTruck service first/);
+      expect(await problemOf(restore({ installation: await readInstallation(elsewhere.settingsPath), from: copy.path, mode: "replace", admin: ADMIN, migrationsDir, grantAppRole: grantFromSource }))).toMatch(/is in use \(\d+ connections?\)\. Stop the Trucknote service first/);
     } finally {
       await restored.close();
     }
@@ -295,7 +295,7 @@ describe("restoring a copy of another version", () => {
   let files: string[];
 
   beforeAll(async () => {
-    // A database as an older MyTruck left it: only the first six migrations.
+    // A database as an older Trucknote left it: only the first six migrations.
     old = await createInstallation({ migrated: false });
     files = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
     const owner = new pg.Client({ connectionString: old.ownerUrl });
@@ -331,7 +331,7 @@ describe("restoring a copy of another version", () => {
     const databases = await databasesLike(`${old.database}%`);
     const refused = restore({ installation, from: copy.path, mode: "replace", admin: ADMIN, migrationsDir, grantAppRole: grantFromSource, knownMigrations: files.slice(0, 5) });
     await expect(refused).rejects.toThrow(Problem);
-    await expect(refused).rejects.toThrow(`made after a newer version of MyTruck had changed the database (${files[5]})`);
+    await expect(refused).rejects.toThrow(`made after a newer version of Trucknote had changed the database (${files[5]})`);
     expect(await databasesLike(`${old.database}%`)).toEqual(databases);
 
     // The program says the same, and ends with an error.
@@ -360,8 +360,8 @@ describe("restoring a copy of another version", () => {
     const copy = await makeCopy({ folder: join(old.root, "newer"), connection: installation.owner });
     const report = await restore({ installation, from: copy.path, mode: "check", admin: ADMIN, migrationsDir, grantAppRole: grantFromSource });
     expect(report.comparison).toBeNull();
-    expect(report.warnings).toEqual([expect.stringMatching(/^This copy was made by a newer version of MyTruck \(9999_from_the_future\.sql\) than the one installed here: install the newer version first\. Its schema could not be compared/)]);
+    expect(report.warnings).toEqual([expect.stringMatching(/^This copy was made by a newer version of Trucknote \(9999_from_the_future\.sql\) than the one installed here: install the newer version first\. Its schema could not be compared/)]);
     const refused = restore({ installation, from: copy.path, mode: "replace", admin: ADMIN, migrationsDir, grantAppRole: grantFromSource });
-    await expect(refused).rejects.toThrow(/made by a newer version of MyTruck/);
+    await expect(refused).rejects.toThrow(/made by a newer version of Trucknote/);
   });
 });

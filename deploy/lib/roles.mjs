@@ -37,7 +37,7 @@ export async function ensureLoginRole(admin, name, password) {
   if (!ROLE_NAME.test(name)) throw new Problem(`The name of a role must be lower-case letters, digits and underscores, got "${name}"`);
   await keepStatementsOutOfTheLog(admin);
   const found = await admin.query("SELECT rolsuper FROM pg_roles WHERE rolname = $1", [name]);
-  if (found.rowCount === 1 && found.rows[0].rolsuper) throw new Problem(`The role "${name}" is a superuser: MyTruck does not use such a role, and this script does not change one.`);
+  if (found.rowCount === 1 && found.rows[0].rolsuper) throw new Problem(`The role "${name}" is a superuser: Trucknote does not use such a role, and this script does not change one.`);
   const role = pg.escapeIdentifier(name);
   await admin.query(`${found.rowCount === 1 ? "ALTER" : "CREATE"} ROLE ${role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD ${pg.escapeLiteral(password)}`);
   return found.rowCount === 1 ? "updated" : "created";

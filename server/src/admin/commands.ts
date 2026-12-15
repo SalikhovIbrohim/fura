@@ -114,7 +114,7 @@ function roleOption(value: string | undefined): Role {
 
 /** Said by `set-webhook` every time, before it changes anything. */
 export const POLLING_WARNING =
-  "Warning: a bot delivers its updates to one place only. If another program reads this bot by polling (getUpdates), it stops receiving updates as soon as the webhook is set. Use a separate bot for MyTruck in that case.";
+  "Warning: a bot delivers its updates to one place only. If another program reads this bot by polling (getUpdates), it stops receiving updates as soon as the webhook is set. Use a separate bot for Trucknote in that case.";
 
 /** The settings the invite links are made of, as the server reads them. */
 export type AdminEnv = {
@@ -326,7 +326,7 @@ export async function runAdminCommand(
       if (current.url !== "" && current.url !== url && !values.force) {
         throw new AdminError(
           `The bot already delivers to another address (${shown}): another program uses this bot, and it would stop receiving updates. ` +
-            "Nothing was changed. Create a separate bot for MyTruck in @BotFather, or run set-webhook --force to take this bot over",
+            "Nothing was changed. Create a separate bot for Trucknote in @BotFather, or run set-webhook --force to take this bot over",
         );
       }
       await askTelegram(() => bot.setWebhook(url, secret, ["message"]));

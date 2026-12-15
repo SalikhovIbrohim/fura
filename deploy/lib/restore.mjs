@@ -248,7 +248,7 @@ export async function restore({ installation, from, mode, admin: adminLogin, pgB
     // The copy must be a readable file made by backup.mjs, before anything is created.
     const listing = await run(pgRestore, ["--list", prepared.path], { env: toolEnvironment(owner) });
     if (listing.code !== 0) throw new Problem(`${from} is not a copy that can be restored (pg_restore says: ${listing.stderr.trim() || `exit code ${listing.code}`}).`);
-    if (!MARKER.test(listing.stdout)) throw new Problem(`${from} holds no table schema_migrations: it is not a copy of a MyTruck database.`);
+    if (!MARKER.test(listing.stdout)) throw new Problem(`${from} holds no table schema_migrations: it is not a copy of a Trucknote database.`);
 
     for (const role of new Set([owner.user, app.user])) {
       if ((await admin.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role])).rowCount === 0) {
@@ -258,7 +258,7 @@ export async function restore({ installation, from, mode, admin: adminLogin, pgB
     const live = owner.database;
     if (mode === "replace") {
       const used = (await admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", [live])).rows[0].n;
-      if (used > 0) throw new Problem(`"${live}" is in use (${used} connection${used === 1 ? "" : "s"}). Stop the MyTruck service first, and close pgAdmin if it is open.`);
+      if (used > 0) throw new Problem(`"${live}" is in use (${used} connection${used === 1 ? "" : "s"}). Stop the Trucknote service first, and close pgAdmin if it is open.`);
     }
 
     // A new database owned by the owner role, and the copy restored into it by that role, all or nothing.
@@ -294,13 +294,13 @@ export async function restore({ installation, from, mode, admin: adminLogin, pgB
       const beyond = knownMigrations ? migrations.filter((name) => !knownMigrations.includes(name)) : [];
       if (beyond.length > 0) {
         throw new Problem(
-          `This copy was made after a newer version of MyTruck had changed the database (${beyond.join(", ")}), and the version you are going back to does not have these migrations: it would not start on this copy. ` +
+          `This copy was made after a newer version of Trucknote had changed the database (${beyond.join(", ")}), and the version you are going back to does not have these migrations: it would not start on this copy. ` +
             "Take the copy made before the update that changed the database (an earlier ...-before-update.dump), or restore without going back to that version.",
         );
       }
       const newer = migrations.filter((name) => !files.includes(name));
       if (newer.length > 0) {
-        const message = `This copy was made by a newer version of MyTruck (${newer.join(", ")}) than the one installed here: install the newer version first.`;
+        const message = `This copy was made by a newer version of Trucknote (${newer.join(", ")}) than the one installed here: install the newer version first.`;
         if (mode === "replace") throw new Problem(message);
         warnings.push(`${message} Its schema could not be compared with the migrations.`);
       } else {

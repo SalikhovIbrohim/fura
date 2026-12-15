@@ -20,7 +20,7 @@ describe("POST /api/auth/dev", () => {
 
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body).toMatchObject({ user: { name: "Ibrohim" }, company: { id: company.id, appName: "MyTruck" }, role: "owner" });
+    expect(body).toMatchObject({ user: { name: "Ibrohim" }, company: { id: company.id, appName: "Trucknote" }, role: "owner" });
     const me = await get(app, "/api/me", cookieToSend(sessionSetCookie(response)!));
     expect(await me.json()).toEqual(body);
 

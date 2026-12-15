@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Makes a copy of the MyTruck database now, and sends it off the machine when the settings say where to.
+  Makes a copy of the Trucknote database now, and sends it off the machine when the settings say where to.
 
 .DESCRIPTION
   A thin wrapper around deploy\backup.mjs (see there for everything it does): one compressed file in

@@ -49,7 +49,7 @@ describe("the built web app", () => {
   beforeAll(async () => {
     webDistDir = mkdtempSync(join(tmpdir(), "safar-web-"));
     mkdirSync(join(webDistDir, "assets"));
-    writeFileSync(join(webDistDir, "index.html"), "<!doctype html><title>MyTruck</title>");
+    writeFileSync(join(webDistDir, "index.html"), "<!doctype html><title>Trucknote</title>");
     writeFileSync(join(webDistDir, "assets", "app-abc123.js"), "console.log('safar')");
     app = await startTestApp({ webDistDir });
   });
@@ -64,7 +64,7 @@ describe("the built web app", () => {
     const asset = await get(app, "/assets/app-abc123.js");
 
     expect(shell.status).toBe(200);
-    expect(await shell.text()).toContain("<title>MyTruck</title>");
+    expect(await shell.text()).toContain("<title>Trucknote</title>");
     expect(shell.headers.get("cache-control")).toBe("no-cache");
     expect(asset.status).toBe(200);
     expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
@@ -76,7 +76,7 @@ describe("the built web app", () => {
     const missingApi = await get(app, "/api/missing");
 
     expect(deepLink.status).toBe(200);
-    expect(await deepLink.text()).toContain("<title>MyTruck</title>");
+    expect(await deepLink.text()).toContain("<title>Trucknote</title>");
     expect(missingFile.status).toBe(404);
     expect(missingApi.status).toBe(404);
     expect(await missingApi.json()).toEqual({ error: "not_found" });

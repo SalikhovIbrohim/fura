@@ -1,6 +1,6 @@
-# MyTruck
+# Trucknote
 
-Management accounting for a small trucking fleet: trucks, round trips with loads, driver wallets under report, one double-entry journal, USD as the reporting currency. Opens as a Telegram Mini App and in a browser. The app is called "Logistics" in the first installation; the code name is MyTruck.
+Management accounting for a small trucking fleet: trucks, round trips with loads, driver wallets under report, one double-entry journal, USD as the reporting currency. Opens as a Telegram Mini App and in a browser. The app is called "Logistics" in the first installation; the product is Trucknote, the code name is Safar (paths, services, the database and identifiers keep it).
 
 - What it does: [docs/spec.md](./docs/spec.md).
 - Tables and every relationship (1:1, 1:N, M:N) with how each is enforced: [docs/data-model.md](./docs/data-model.md). This document is the law for the schema; when code needs something it does not describe, update the document in the same change.

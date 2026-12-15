@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Makes a copy of the MyTruck database: one compressed file, named after the database and the time
+// Makes a copy of the Trucknote database: one compressed file, named after the database and the time
 // (safar-20261001-030000.dump), deletes the copies that are too old, and sends the new one off the machine when the
 // settings say where to. Meant to be run every day by the Windows Task Scheduler (deploy\windows\backup.ps1), and by
 // update.ps1 before anything else is touched.

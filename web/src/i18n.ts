@@ -6,7 +6,7 @@ export const LANGS = ["ru", "uz"] as const;
 export type Lang = (typeof LANGS)[number];
 
 const ru = {
-  "app.name": "MyTruck",
+  "app.name": "Trucknote",
   "app.tagline": "Учёт автопарка",
 
   "lang.ru": "Русский",
@@ -1454,7 +1454,7 @@ const ru = {
 export type TextKey = keyof typeof ru;
 
 const uz: Record<TextKey, string> = {
-  "app.name": "MyTruck",
+  "app.name": "Trucknote",
   "app.tagline": "Avtopark hisobi",
 
   "lang.ru": "Русский",

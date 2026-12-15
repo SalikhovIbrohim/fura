@@ -66,7 +66,7 @@ export async function decryptFile(source, target, passphrase) {
     throw new Problem(`${source} is an encrypted copy: it needs the passphrase it was made with (BACKUP_PASSPHRASE in the settings file, or the variable of the same name).`);
   }
   const size = (await stat(source)).size;
-  if (size < HEADER_BYTES + TAG_BYTES || !(await isEncrypted(source))) throw new Problem(`${source} is not an encrypted copy of MyTruck.`);
+  if (size < HEADER_BYTES + TAG_BYTES || !(await isEncrypted(source))) throw new Problem(`${source} is not an encrypted copy of Trucknote.`);
   const file = await open(source, "r");
   let head;
   let tag;

@@ -1,6 +1,6 @@
 {
-  "name": "MyTruck",
-  "short_name": "MyTruck",
+  "name": "Trucknote",
+  "short_name": "Trucknote",
   "description": "Управленческий учёт автопарка: рейсы, касса, расходы",
   "lang": "ru",
   "start_url": "/",

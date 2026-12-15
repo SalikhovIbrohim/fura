@@ -100,10 +100,10 @@ describe("the admin command line", () => {
     expect(await app.query("SELECT count(*)::int AS invites FROM invites WHERE company_id = $1", [companyId])).toEqual([{ invites: 2 }]);
   });
 
-  it("calls the app MyTruck unless told otherwise", async () => {
+  it("calls the app Trucknote unless told otherwise", async () => {
     const companyId = companyIdOf(await run("create-company", "--name", "Plain"));
 
-    expect(await app.query("SELECT app_name FROM company_settings WHERE company_id = $1", [companyId])).toEqual([{ app_name: "MyTruck" }]);
+    expect(await app.query("SELECT app_name FROM company_settings WHERE company_id = $1", [companyId])).toEqual([{ app_name: "Trucknote" }]);
   });
 
   it("lists the members of a company", async () => {
