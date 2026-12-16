@@ -36,7 +36,7 @@ import { cn } from "@/lib/utils";
 import { isNegative } from "@/payments";
 import { dayText } from "@/rates";
 import { useSession } from "@/session";
-import { confirmRefusal, money, movementKey, pendingCardKey, signedMoney } from "@/wallet";
+import { confirmRefusal, daysOnRoad, money, movementKey, pendingCardKey, signedMoney } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
 import { MyRequests, RequestForm } from "./Requests";
 import { categoryText, DepartCard, ExchangeCard, ExchangeForm, ExpenseCard, ExpenseForm, OdometerCard } from "./DriverForms";
@@ -71,8 +71,22 @@ type Open =
  * and the card of the salary what is left to pay. His last trips are listed at the bottom.
  */
 export function Wallet() {
+  return <DriverScreen view="wallet" />;
+}
+
+/**
+ * The screen a driver opens at: the trip and what he does on it. The trip he is on the road with (its number, his
+ * name, the day of the road), the money that waits for his word, the actions and what he asked the owner to pay. What
+ * he holds and what has moved is the other tab, the wallet.
+ */
+export function Road() {
+  return <DriverScreen view="road" />;
+}
+
+function DriverScreen({ view }: { view: "road" | "wallet" }) {
   const t = useT();
-  const { lost, refused } = useSession();
+  const { me, lost, refused } = useSession();
+  const onRoad = view === "road";
   const wallet = useFresh(firstPage);
   const who = useFresh(fetchMyDriver);
   const [currencies] = useLoaded(fetchCurrencies);
@@ -140,10 +154,10 @@ export function Wallet() {
   }
 
   return (
-    <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.wallet")}>
-      {isLoaded(who.value) && who.value.trip === null && !who.value.nextTrip && <TripLine />}
+    <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t(onRoad ? "section.road" : "section.wallet")} data-driver-view={view}>
+      {onRoad && isLoaded(who.value) && who.value.trip === null && !who.value.nextTrip && <TripLine />}
       {/* The next round waits for him to leave Tashkent. */}
-      {isLoaded(who.value) && who.value.trip === null && who.value.nextTrip && (
+      {onRoad && isLoaded(who.value) && who.value.trip === null && who.value.nextTrip && (
         <DepartCard
           key={who.value.nextTrip.id}
           trip={who.value.nextTrip}
@@ -154,10 +168,11 @@ export function Wallet() {
         />
       )}
       {/* The trip he is on the road with, and the one thing he does with it: he closes it when he is back. */}
-      {road !== null && (
+      {onRoad && road !== null && (
         <TripCard
           key={road.id}
           trip={road}
+          driverName={me.user.name}
           summary={myTrips.find((item) => item.id === road.id)}
           wallet={page?.wallet ?? null}
           currencies={known}
@@ -169,7 +184,7 @@ export function Wallet() {
         />
       )}
       {/* The odometer at the start of the trip, while nobody has entered it. */}
-      {road !== null && road.odometerStartKm === null && (
+      {onRoad && road !== null && road.odometerStartKm === null && (
         <OdometerCard
           key={`odometer-${road.id}`}
           trip={road}
@@ -180,13 +195,13 @@ export function Wallet() {
         />
       )}
       {/* What became of the trips he closed: they wait for the owner, and then the salary is accrued. */}
-      {news.waiting.map((trip) => (
+      {(onRoad ? news.waiting : []).map((trip) => (
         <div key={trip.id} className="glass-card grid gap-1.5 rounded-[26px] border-2 border-primary/20 px-5 py-5" role="status" data-trip-waiting={trip.id}>
           <p className="text-[20px] leading-tight font-bold">{t("close.waiting.title", { number: trip.number })}</p>
           <p className="text-[16px] text-muted-foreground">{t("close.waiting.text")}</p>
         </div>
       ))}
-      {news.confirmed !== null && (
+      {onRoad && news.confirmed !== null && (
         <div className="glass-card grid gap-1.5 rounded-[26px] px-5 py-5" role="status" data-trip-confirmed={news.confirmed.id}>
           <p className="text-[20px] leading-tight font-bold">{t("close.confirmed.title", { number: news.confirmed.number })}</p>
           <p className="text-[17px] tabular-nums">
@@ -197,7 +212,7 @@ export function Wallet() {
       <LoadState value={wallet.value} onRetry={again} />
       {page !== null && (
         <>
-          {page.advances.length > 0 && (
+          {onRoad && page.advances.length > 0 && (
             <ul className="grid gap-3.5" aria-label={t("wallet.pendingList")}>
               {page.advances.map((advance) => (
                 <PendingAdvance
@@ -221,13 +236,13 @@ export function Wallet() {
             </ul>
           )}
 
-          <Holdings wallet={page.wallet} currencies={known} />
+          {!onRoad && <Holdings wallet={page.wallet} currencies={known} />}
 
           {/* What still waits for a proof, with the way to the bot. Read again whenever the wallet is. */}
-          <WaitingProofs currencies={known} version={page} onChanged={wallet.refresh} />
+          {onRoad && <WaitingProofs currencies={known} version={page} onChanged={wallet.refresh} />}
 
           {/* The one main thing a driver does here, and the exchange beside it. */}
-          <div className="grid gap-2.5" role="group" aria-label={t("wallet.actions")}>
+          <div className={cn("grid gap-2.5", !onRoad && "hidden")} role="group" aria-label={t("wallet.actions")}>
             <Button type="button" size="lg" className="h-[64px] text-[20px]" onClick={() => setOpen({ kind: "expense" })} data-action="expense">
               <Icon name="plus" size={22} />
               {t("wallet.action.expense")}
@@ -241,12 +256,12 @@ export function Wallet() {
           </div>
 
           {/* What he asked the owner to pay, and where each request stands. */}
-          <MyRequests version={page} />
+          {onRoad && <MyRequests version={page} />}
 
-          {mySalary !== null && hasSalary(mySalary) && <SalaryCard salary={mySalary} />}
+          {!onRoad && mySalary !== null && hasSalary(mySalary) && <SalaryCard salary={mySalary} />}
 
-          <h3 className="mt-1 text-[19px]">{t("wallet.movements")}</h3>
-          {page.movements.length === 0 ? (
+          {!onRoad && <h3 className="mt-1 text-[19px]">{t("wallet.movements")}</h3>}
+          {onRoad ? null : page.movements.length === 0 ? (
             <p className="text-[17px] text-muted-foreground">{t("wallet.movements.empty")}</p>
           ) : (
             <ul className={listClass} aria-label={t("wallet.movements")}>
@@ -265,13 +280,11 @@ export function Wallet() {
               })}
             </ul>
           )}
-          {page.nextBefore !== null && (
+          {!onRoad && page.nextBefore !== null && (
             <Button type="button" variant="outline" className="justify-self-center" disabled={loadingMore} onClick={() => void more()}>
               {loadingMore ? t("cash.loadingMore") : t("cash.more")}
             </Button>
           )}
-
-          {myTrips.length > 0 && <MyTrips trips={myTrips} />}
 
           <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
             <DialogContent>
@@ -363,6 +376,8 @@ const bigField = "h-[58px] text-[20px]";
 
 type TripCardProps = {
   trip: MyTrip;
+  /** Whose trip it is: the card names the driver. */
+  driverName: string;
   /** What he recorded on the trip, when the list of his trips is here. */
   summary: MyTripSummary | undefined;
   /** What he holds, when the wallet is here: the second step says what stays with him. */
@@ -380,7 +395,7 @@ type TripCardProps = {
  * wallet) and asks. Only "yes" closes. A trip whose odometer at the start nobody has entered is not closed: the card
  * says so, and the field for it is right under the card.
  */
-function TripCard({ trip, summary, wallet, currencies, onClosed, onStale }: TripCardProps) {
+function TripCard({ trip, driverName, summary, wallet, currencies, onClosed, onStale }: TripCardProps) {
   const t = useT();
   const { lost, refused } = useSession();
   const [step, setStep] = useState<"idle" | "odometer" | "confirm">("idle");
@@ -429,6 +444,19 @@ function TripCard({ trip, summary, wallet, currencies, onClosed, onStale }: Trip
           <span className="text-[14px] text-muted-foreground">{step === "confirm" ? trip.truckPlate : t("wallet.trip.since", { date: dayText(trip.startedOn) })}</span>
         </span>
       </div>
+
+      {step === "idle" && (
+        <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1.5 border-t pt-3 text-[17px]" data-trip-facts>
+          <dt className="text-muted-foreground">{t("road.days")}</dt>
+          <dd className="text-right text-[20px] font-bold tabular-nums" data-days={daysOnRoad(trip.startedOn, new Date())}>
+            {daysOnRoad(trip.startedOn, new Date())}
+          </dd>
+          <dt className="text-muted-foreground">{t("road.driver")}</dt>
+          <dd className="text-right font-semibold [overflow-wrap:anywhere]">{driverName}</dd>
+          <dt className="text-muted-foreground">{t("road.number")}</dt>
+          <dd className="text-right font-semibold tabular-nums">{trip.number}</dd>
+        </dl>
+      )}
 
       {step === "idle" &&
         (start === null ? (
@@ -557,32 +585,6 @@ function SalaryCard({ salary }: { salary: Salary }) {
         </p>
       )}
     </div>
-  );
-}
-
-/** His last trips, newest first: the number and the truck, where each stands, what he spent on it, and the salary once it is confirmed. */
-function MyTrips({ trips }: { trips: readonly MyTripSummary[] }) {
-  const t = useT();
-  const usd = (minor: string) => t("cash.usd", { amount: formatAmount(minor, 2) });
-  return (
-    <>
-      <h3 className="mt-1 text-[19px]">{t("myTrips.title")}</h3>
-      <ul className={listClass} aria-label={t("myTrips.title")} data-my-trips>
-        {trips.map((trip) => (
-          <li key={trip.id} className="grid grid-cols-[minmax(0,1fr)] gap-1 px-4 py-3" data-my-trip={trip.id} data-status={trip.status}>
-            <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-              <span className="min-w-0 text-[17px] font-semibold [overflow-wrap:anywhere]">{t("wallet.trip", { number: trip.number, plate: trip.truckPlate })}</span>
-              <Badge variant={trip.status === "closed_by_driver" ? "default" : "outline"}>{t(`myTrips.status.${trip.status}`)}</Badge>
-            </span>
-            <span className="text-[14px] text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
-              {trip.startedOn !== null && `${dayText(trip.startedOn)} · `}
-              {t("myTrips.spent", { amount: usd(trip.expensesUsdMinor) })}
-              {trip.salaryMinor !== null && ` · ${t("myTrips.salary", { amount: usd(trip.salaryMinor) })}`}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </>
   );
 }
 

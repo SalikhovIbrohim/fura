@@ -15,7 +15,8 @@ type SectionInfo = {
  * section is added here (settings stays last) and given its screen in section-screens.tsx, which does not compile
  * until it has one.
  *
- * The first section of a person is where the app opens. A driver's is the wallet: what he was handed, what he holds.
+ * The first section of a person is where the app opens. A driver's is the road: his trip and what he does on it; what
+ * he holds and what has moved is the wallet, the next button of the bar.
  * The owner's and the admin's is the reports, which open at the summary: where the money is and what the month made.
  * The office opens at its cash desk (docs/spec.md, section 17) and keeps the home screen; the owner and the admin have no home
  * screen any more (the bottom bar of a phone holds four sections and the settings, and the summary says more than a
@@ -30,6 +31,7 @@ export const SECTIONS = {
   desk: { label: "section.desk", icon: "cash", roles: ["office"] },
   home: { label: "section.home", icon: "home", roles: ["office"] },
   reports: { label: "section.reports", icon: "chart", roles: ["admin", "owner"] },
+  road: { label: "section.road", icon: "truck", roles: ["driver"] },
   wallet: { label: "section.wallet", icon: "wallet", roles: ["driver"] },
   cash: { label: "section.cash", icon: "cash", roles: ["admin", "owner"] },
   trips: { label: "section.trips", icon: "truck", roles: ["admin", "owner"] },

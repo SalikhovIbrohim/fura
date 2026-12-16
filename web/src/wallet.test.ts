@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, type Advance, type Trip, type Wallet } from "./api";
 import { DICTIONARY } from "./i18n";
-import { advanceChanged, confirmRefusal, defaultTripId, isEmptyWallet, money, movementKey, pendingCardKey, returnCurrency, signedMoney, tripChoices } from "./wallet";
+import { advanceChanged, confirmRefusal, daysOnRoad, defaultTripId, isEmptyWallet, money, movementKey, pendingCardKey, returnCurrency, signedMoney, tripChoices } from "./wallet";
 
 const NBSP = "\u{A0}";
 
@@ -166,5 +166,14 @@ describe("the card of an advance that waits for the driver", () => {
   it("says in both languages that the advance was corrected and is to be looked at again", () => {
     expect(DICTIONARY.ru["wallet.changed"]).toMatch(/исправили/);
     expect(DICTIONARY.uz["wallet.changed"]).toMatch(/tuzatildi/);
+  });
+});
+
+describe("the day of the road", () => {
+  it("counts the day he left as the first, and never less than one", () => {
+    expect(daysOnRoad("2026-12-16", new Date(2026, 11, 16, 23, 50))).toBe(1);
+    expect(daysOnRoad("2026-12-14", new Date(2026, 11, 16, 0, 5))).toBe(3);
+    expect(daysOnRoad("2026-11-30", new Date(2026, 11, 2, 12))).toBe(3);
+    expect(daysOnRoad("2026-12-20", new Date(2026, 11, 16, 12))).toBe(1);
   });
 });

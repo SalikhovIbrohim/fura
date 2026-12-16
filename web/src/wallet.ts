@@ -101,3 +101,14 @@ export function confirmRefusal(error: unknown): "gone" | "changed" | "error" {
   if (isApiError(error, "advance_cancelled") || isApiError(error, "not_found")) return "gone";
   return isApiError(error, "advance_changed") ? "changed" : "error";
 }
+
+/**
+ * Which day of the road it is: the day he left is the first. Both days are counted by the calendar of the device; a
+ * day of leaving that is still ahead (a clock that is behind) reads as the first day too.
+ */
+export function daysOnRoad(startedOn: string, now: Date): number {
+  const [year, month, day] = startedOn.split("-").map(Number);
+  const start = Date.UTC(year!, month! - 1, day!);
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.max(1, Math.round((today - start) / 86_400_000) + 1);
+}

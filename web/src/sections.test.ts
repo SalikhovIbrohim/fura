@@ -26,15 +26,19 @@ describe("the sections of a role", () => {
     expect(DICTIONARY.uz[SECTIONS.reports.label]).toBe("Hisobotlar");
   });
 
-  it("gives the driver the wallet and the settings, and the office its desk, the home and the settings", () => {
-    expect(sectionsOf("driver")).toEqual(["wallet", "settings"]);
+  it("gives the driver the road, the wallet and the settings, and the office its desk, the home and the settings", () => {
+    expect(sectionsOf("driver")).toEqual(["road", "wallet", "settings"]);
     expect(sectionsOf("office")).toEqual(["desk", "home", "settings"]);
   });
 
-  it("keeps the wallet for the driver: it is his first section, and nobody else has it", () => {
+  it("keeps the road and the wallet for the driver: the road is his first section, and nobody else has them", () => {
     expect(SECTIONS.wallet.roles).toEqual(["driver"]);
-    expect(sectionsOf("driver")[0]).toBe("wallet");
-    for (const role of ROLES.filter((item) => item !== "driver")) expect(sectionsOf(role), role).not.toContain("wallet");
+    expect(SECTIONS.road.roles).toEqual(["driver"]);
+    expect(sectionsOf("driver")[0]).toBe("road");
+    for (const role of ROLES.filter((item) => item !== "driver")) {
+      expect(sectionsOf(role), role).not.toContain("wallet");
+      expect(sectionsOf(role), role).not.toContain("road");
+    }
     // A driver has nothing of what the others see of the money: no cash desk, no trips with their income, no debts.
     for (const key of ["home", "reports", "cash", "trips", "debts", "people", "reference"] as const) expect(sectionsOf("driver"), key).not.toContain(key);
   });
@@ -109,8 +113,8 @@ describe("the sections of a role", () => {
     expect(DICTIONARY.uz[SECTIONS.wallet.label]).toBe("Hamyon");
   });
 
-  it("starts a driver at the wallet, the office at its desk, the owner and the admin at the reports, and ends every role at the settings", () => {
-    const first = { driver: "wallet", office: "desk", owner: "reports", admin: "reports" } as const;
+  it("starts a driver at the road, the office at its desk, the owner and the admin at the reports, and ends every role at the settings", () => {
+    const first = { driver: "road", office: "desk", owner: "reports", admin: "reports" } as const;
     for (const role of ROLES) {
       const sections = sectionsOf(role);
       expect(sections[0], role).toBe(first[role]);
@@ -123,7 +127,7 @@ describe("the bottom bar of a phone", () => {
   it("holds every section while they fit", () => {
     expect(tabsOf(sectionsOf("owner"))).toEqual(["reports", "cash", "trips", "debts", "settings"]);
     expect(tabsOf(sectionsOf("office"))).toEqual(["desk", "home", "settings"]);
-    expect(tabsOf(sectionsOf("driver"))).toEqual(["wallet", "settings"]);
+    expect(tabsOf(sectionsOf("driver"))).toEqual(["road", "wallet", "settings"]);
   });
 
   it("names every section in a word short enough for its button on a phone 360 wide, in both languages", () => {

@@ -374,12 +374,12 @@ describe("the words of the closing of a trip and of the salary", () => {
   });
 
   it("name the driver's action, its second step and what he reads afterwards", () => {
-    expect(translate("ru", "close.action")).toBe("Закрыть рейс");
-    expect(translate("uz", "close.action")).toBe("Reysni yopish");
-    expect(translate("ru", "close.question", { number: 14 })).toBe("Закрыть рейс № 14?");
-    expect(translate("ru", "close.yes")).toBe("Да, закрыть рейс");
-    expect(translate("uz", "close.yes")).toBe("Ha, reysni yopish");
-    expect(`${translate("ru", "close.waiting.title", { number: 14 })}. ${translate("ru", "close.waiting.text")}`).toBe("Рейс № 14 закрыт. Ждёт подтверждения владельца. После подтверждения начислится зарплата.");
+    expect(translate("ru", "close.action")).toBe("Прибыл");
+    expect(translate("uz", "close.action")).toBe("Yetib keldim");
+    expect(translate("ru", "close.question", { number: 14 })).toBe("Вы прибыли? Рейс № 14 окончен?");
+    expect(translate("ru", "close.yes")).toBe("Да, прибыл");
+    expect(translate("uz", "close.yes")).toBe("Ha, yetib keldim");
+    expect(`${translate("ru", "close.waiting.title", { number: 14 })}. ${translate("ru", "close.waiting.text")}`).toBe("Рейс № 14: вы прибыли. Ждёт подтверждения владельца. После подтверждения начислится зарплата.");
     expect(translate("ru", "close.summary.expensesValue", { count: 3, amount: "457.46 $" })).toBe("3 шт. на 457.46 $");
     expect(translate("uz", "close.summary.expensesValue", { count: 3, amount: "457.46 $" })).toBe("3 ta, jami 457.46 $");
     expect(translate("ru", "close.belowStart", { value: "250 000" })).toBe("Это меньше, чем в начале рейса (250 000 км). Проверьте цифры.");
