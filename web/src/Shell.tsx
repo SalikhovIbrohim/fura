@@ -130,13 +130,17 @@ export function Shell({ me, sections, tabs, active, onOpen, onBack, onSignOut, c
               {t("section.settings")}
             </button>
           )}
-          <div className="flex items-center gap-3 min-[960px]:hidden" ref={pageTitle}>
-            <Brand appName={appName} />
-            <span className="grid min-w-0 flex-1 leading-tight">
-              <span className="truncate text-[12.5px] font-semibold text-muted-foreground">{appName}</span>
-              <h2 className="truncate text-[26px] leading-tight font-extrabold tracking-tight">{title}</h2>
-            </span>
-          </div>
+          {/* A driver has no heading of the page on a phone: the bottom bar and the row of Telegram name the section,
+              and his screen starts with the trip. */}
+          {me.role !== "driver" && (
+            <div className="flex items-center gap-3 min-[960px]:hidden" ref={pageTitle}>
+              <Brand appName={appName} />
+              <span className="grid min-w-0 flex-1 leading-tight">
+                <span className="truncate text-[12.5px] font-semibold text-muted-foreground">{appName}</span>
+                <h2 className="truncate text-[26px] leading-tight font-extrabold tracking-tight">{title}</h2>
+              </span>
+            </div>
+          )}
           {children}
         </main>
       </div>
