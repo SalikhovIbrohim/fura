@@ -858,6 +858,8 @@ describe("the database of trips and loads", () => {
       );
 
       expect(keys.rows.map((row) => row.conname)).toEqual([
+        // A record of money a driver says he received names the trip of that driver (migration 0020).
+        "advance_claims_trip_driver_fkey",
         // An advance names its trip, and names it together with its driver (ticket 8).
         "advances_trip_driver_fkey",
         "advances_trip_fkey",

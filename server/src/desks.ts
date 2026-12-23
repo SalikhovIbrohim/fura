@@ -42,7 +42,7 @@ type Queryable = pg.Pool | pg.PoolClient;
 type Money = { currency: string; amountMinor: string };
 
 /** What each desk of the office holds, per currency: its marked documents and its confirmed transfers. */
-async function deskTotals(db: Queryable, companyId: string): Promise<Map<string, Map<string, bigint>>> {
+export async function deskTotals(db: Queryable, companyId: string): Promise<Map<string, Map<string, bigint>>> {
   const rows = await db.query<{ desk_id: string; currency: string; amount: string }>(
     `SELECT desk_id, currency, sum(amount)::text AS amount FROM (
        SELECT m.cash_desk_id AS desk_id, l.currency_code AS currency, l.amount_minor AS amount

@@ -35,6 +35,7 @@ import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { parseOdometer } from "@/trips";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
+import { ClaimsToDecide } from "./Claims";
 import { listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
 /**
@@ -313,12 +314,15 @@ function SupplierDebts({ currencies }: { currencies: readonly Currency[] }) {
   );
 }
 
+// Outside the component: a fetcher that is new on every render would be read again on every render.
+const waitingRequests = () => fetchPaymentRequests();
+
 /** The owner's tab: what the drivers ask for, the decision, and "paid" once the money is sent. */
 export function OwnerRequests() {
   const t = useT();
   const lang = useLang();
   const { lost, refused } = useSession();
-  const list = useFresh(() => fetchPaymentRequests());
+  const list = useFresh(waitingRequests);
   const [currencies] = useLoaded(fetchCurrencies);
   const [busy, setBusy] = useState<string | null>(null);
   const [paying, setPaying] = useState<{ id: string; amount: string; currency: string } | null>(null);
@@ -355,6 +359,7 @@ export function OwnerRequests() {
 
   return (
     <div className="grid gap-3">
+      <ClaimsToDecide />
       <SupplierDebts currencies={known} />
       <h3 className="text-[18px]">{t("request.waiting")}</h3>
       <LoadState value={list.value} onRetry={list.reload} />

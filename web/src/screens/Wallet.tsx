@@ -38,6 +38,7 @@ import { dayText } from "@/rates";
 import { useSession } from "@/session";
 import { confirmRefusal, daysOnRoad, money, movementKey, pendingCardKey, signedMoney } from "@/wallet";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
+import { ClaimForm, MyClaims } from "./Claims";
 import { MyRequests, RequestForm } from "./Requests";
 import { categoryText, DepartCard, ExchangeCard, ExchangeForm, ExpenseCard, ExpenseForm, OdometerCard } from "./DriverForms";
 import { WaitingProofs } from "./Proofs";
@@ -52,7 +53,8 @@ type Open =
   | { kind: "exchange"; editing?: MyExchange }
   | { kind: "expenseCard"; expense: MyExpense }
   | { kind: "exchangeCard"; exchange: MyExchange }
-  | { kind: "request" };
+  | { kind: "request" }
+  | { kind: "claim" };
 
 /**
  * The driver's own screen, and the first one he sees: the money that was handed to him and waits for his word, what
@@ -247,6 +249,9 @@ function DriverScreen({ view }: { view: "road" | "wallet" }) {
               <Icon name="plus" size={22} />
               {t("wallet.action.expense")}
             </Button>
+            <Button type="button" variant="outline" size="lg" className="h-[56px] text-[18px]" onClick={() => setOpen({ kind: "claim" })} data-action="claim">
+              {t("wallet.action.received")}
+            </Button>
             <Button type="button" variant="outline" size="lg" className="h-[56px] text-[18px]" onClick={() => setOpen({ kind: "request" })} data-action="request">
               {t("wallet.action.request")}
             </Button>
@@ -256,6 +261,8 @@ function DriverScreen({ view }: { view: "road" | "wallet" }) {
           </div>
 
           {/* What he asked the owner to pay, and where each request stands. */}
+          {/* What he says he received, while the one who handed it has not said his word. */}
+          {onRoad && <MyClaims version={page} onChanged={stale} />}
           {onRoad && <MyRequests version={page} />}
 
           {!onRoad && mySalary !== null && hasSalary(mySalary) && <SalaryCard salary={mySalary} />}
@@ -314,6 +321,7 @@ function DriverScreen({ view }: { view: "road" | "wallet" }) {
                 />
               )}
               {open?.kind === "request" && <RequestForm onSaved={stale} onClose={() => setOpen(null)} />}
+              {open?.kind === "claim" && <ClaimForm onSaved={stale} onClose={() => setOpen(null)} />}
               {open?.kind === "expenseCard" && (
                 <ExpenseCard
                   expense={open.expense}

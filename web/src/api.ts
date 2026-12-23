@@ -758,6 +758,9 @@ const ERROR_TEXT = {
   no_trip: "error.no_trip",
   truck_no_trip: "error.truck_no_trip",
   not_enough: "error.not_enough",
+  advance_waits: "error.advance_waits",
+  claim_exists: "error.claim_exists",
+  claim_pending: "error.claim_pending",
   not_office: "error.not_office",
   desk_exists: "error.desk_exists",
   already_decided: "error.already_decided",
@@ -1522,3 +1525,30 @@ export const fetchOfficeOptions = () => request<OfficeOptions>("GET", "/api/offi
 /** Without `toDeskId`: from the desk of the office member who asks to the owner's desk. */
 export const sendDeskTransfer = (input: { id: string; toDeskId?: number; currency: string; amountMinor: string }) => request<{ transfer: DeskTransfer }>("POST", "/api/desk-transfers", input).then((answer) => answer.transfer);
 export const decideDeskTransfer = (id: string, decision: "confirm" | "cancel") => request<{ transfer: DeskTransfer }>("POST", `/api/desk-transfers/${encodeURIComponent(id)}/${decision}`).then((answer) => answer.transfer);
+
+// Money a driver says he received (docs/spec.md, section 19).
+export type ClaimStatus = "pending" | "confirmed" | "rejected" | "cancelled";
+/** `desk` null is the owner. */
+export type AdvanceClaim = {
+  id: string;
+  status: ClaimStatus;
+  driver: { id: number; name: string };
+  trip: { id: number; number: number; truckPlate: string } | null;
+  desk: { id: number; name: string } | null;
+  currency: string;
+  amountMinor: string;
+  createdAt: string;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  advanceId: string | null;
+};
+/** Who a driver may name: `deskId` null is the owner, the others are the desks of the office with the names of their members. */
+export type ClaimGiver = { deskId: number | null; name: string | null; member: string | null };
+export type ClaimToDecide = AdvanceClaim & { mine: boolean; deskHoldsMinor: string; similar: { id: string; docDate: string; status: "pending" | "confirmed" }[] };
+export const fetchMyClaims = () => request<{ claims: AdvanceClaim[]; givers: ClaimGiver[] }>("GET", "/api/me/advance-claims");
+export const sayReceived = (input: { id: string; currency: string; amountMinor: string; deskId: number | null }) => request<{ claim: AdvanceClaim }>("POST", "/api/me/advance-claims", input).then((answer) => answer.claim);
+export const cancelMyClaim = (id: string) => request<{ claim: AdvanceClaim }>("POST", `/api/me/advance-claims/${encodeURIComponent(id)}/cancel`).then((answer) => answer.claim);
+export const fetchClaimsToDecide = () => request<{ claims: ClaimToDecide[] }>("GET", "/api/advance-claims").then((answer) => answer.claims);
+export const confirmClaim = (id: string, input: { advanceId: string; issueDocumentId: string; confirmDocumentId: string }) =>
+  request<{ claim: AdvanceClaim }>("POST", `/api/advance-claims/${encodeURIComponent(id)}/confirm`, input).then((answer) => answer.claim);
+export const rejectClaim = (id: string) => request<{ claim: AdvanceClaim }>("POST", `/api/advance-claims/${encodeURIComponent(id)}/reject`).then((answer) => answer.claim);

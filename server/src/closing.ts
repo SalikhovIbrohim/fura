@@ -5,6 +5,7 @@ import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
 import { JournalError, MIRROR_CHANNELS, accountTotalsBy, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, usdMinorOf, type Acting, type LineInput, type PostedDocument } from "./journal.js";
 import { noteTripClosed } from "./notify.js";
+import { pendingClaimOf } from "./claims.js";
 import { NoRateError, rateOn } from "./rates.js";
 import { ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { ODOMETER, SALARY, TRIP_NUMBER_MAX, tripOf, type TripStatus } from "./trips.js";
@@ -326,6 +327,8 @@ export async function confirmTrip(client: pg.PoolClient, acting: Acting, tripId:
     return { confirmed: false, salaryDocumentId: trip.salary_document_id, revaluationDocumentId: revaluation?.kind === "revaluation" ? revaluation.id : null };
   }
 
+  // A record of money the driver says he received still waits: whether it is in his wallet is not known yet.
+  if (await pendingClaimOf(client, companyId, trip.driver_id)) throw conflict("claim_pending");
   await requireSettledWallet(client, companyId, trip.driver_id);
   const today = businessDay(acting.at, acting.timeZone);
   const salaryMinor = asked ?? trip.salary_minor;

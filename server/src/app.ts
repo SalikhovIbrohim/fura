@@ -27,6 +27,7 @@ import { registerPayments } from "./payments.js";
 import { createProofs, registerProofs } from "./proofs.js";
 import { registerRequests } from "./requests.js";
 import { registerDesks } from "./desks.js";
+import { registerClaims } from "./claims.js";
 import { registerReports, type Queue } from "./reports.js";
 import { registerRates, startRatesRefresh } from "./rates.js";
 import { createSheetMirror } from "./sheet-mirror.js";
@@ -373,6 +374,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerDriver(app, { pool: database.pool, now, timeZone, proofs });
   await registerRequests(app, { pool: database.pool, now, timeZone });
   await registerDesks(app, { pool: database.pool, now, timeZone });
+  await registerClaims(app, { pool: database.pool, now, timeZone });
   await registerProofs(app, { pool: database.pool, now, timeZone, proofs, webhookSecret, webhook, otherUpdates });
   await registerHistory(app, { pool: database.pool });
   await registerMirrors(app, { pool: database.pool, now, timeZone, group: groupMirror, sheet: sheetMirror, notifier, botConfigured: mirrorBot !== null });

@@ -28,6 +28,7 @@ import { useLang, useT } from "@/i18n-context";
 import { dayText } from "@/rates";
 import { localName } from "@/reference";
 import { useSession } from "@/session";
+import { ClaimsToDecide } from "./Claims";
 import { exponentOf, isLoaded, operationTitle, scopeText, useFresh } from "./Cash";
 import { FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
@@ -163,6 +164,7 @@ export function OfficeDesk() {
               </Button>
             ))}
           </div>
+          <ClaimsToDecide onChanged={desk.refresh} />
           <Transfers transfers={value.transfers} side={value.desk.id} currencies={known} onChanged={desk.refresh} />
           <h3 className="text-[17px]">{t("desk.recorded")}</h3>
           {value.operations.length === 0 ? (
