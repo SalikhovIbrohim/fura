@@ -121,8 +121,9 @@ describe("cash desks of the office", () => {
     await kit.ok(await putJson(app, `/api/cash/expenses/${expense.expenseId}`, { id: corrected, docDate: TODAY, categoryId: general, scope: "company", currency: "USD", amountMinor: "3000" }, company.owner));
     expect(usd((await own()).balances)).toBe("72000");
     expect(await app.query("SELECT cash_desk_id::int AS desk FROM desk_documents WHERE document_id = $1", [corrected])).toEqual([{ desk: deskId }]);
-    await kit.ok(await postJson(app, `/api/payments/${payment.body.id}/cancel`, undefined, company.owner));
-    expect(usd((await own()).balances)).toBe("-28000");
+    // Cancelling the payment would take out of the desk more than it holds now: refused, whoever asks (migration 0021).
+    await kit.refused(await postJson(app, `/api/payments/${payment.body.id}/cancel`, undefined, company.owner), 409, "not_enough");
+    expect(usd((await own()).balances)).toBe("72000");
     expect(await mainUsd()).toBe("540000");
     // The office corrects and cancels nothing, and reads nothing of the owner's.
     expect((await putJson(app, `/api/cash/expenses/${expense.expenseId}`, { id: uuid(), docDate: TODAY, categoryId: general, scope: "company", currency: "USD", amountMinor: "1" }, company.office)).status).toBe(403);
@@ -141,7 +142,6 @@ describe("cash desks of the office", () => {
   });
 
   it("a transfer counts once the receiver confirms it: the office hands money to the owner, the owner to the office", async () => {
-    await kit.ok(await pay(company.office, "100000").sent, 201);
     const [before, mainBefore] = [BigInt(usd((await own()).balances)), BigInt(await mainUsd())];
     expect(before).toBe(72000n);
     expect(await (await send(company.office, { id: uuid(), currency: "USD", amountMinor: "72001" })).json()).toEqual({ error: "not_enough" });
@@ -186,5 +186,63 @@ describe("cash desks of the office", () => {
     expect(await refuse("DELETE FROM desk_transfers WHERE id = $1", [id])).toBe("desk_transfers_immutable");
     expect(await refuse("INSERT INTO desk_transfers (id, company_id, currency_code, amount_minor) VALUES ($1, $2, 'USD', 1)", [uuid(), company.id])).toBe("desk_transfers_sides_check");
     expect(await refuse("INSERT INTO desk_transfers (id, company_id, to_desk_id, currency_code, amount_minor) VALUES ($1, $2, $3, 'USD', 1)", [uuid(), stranger.id, deskId])).toBe("desk_transfers_to_fkey");
+  });
+  it("a desk does not go below zero: nothing leaves it beyond what it holds, money on its way to the owner is not spent twice, and two requests at once do not pass together", async () => {
+    const fresh = await kit.newCompany("Desks zero");
+    const desk = (await kit.ok<{ desk: { id: number } }>(await postJson(app, "/api/desks", { name: "Пустая касса", userId: await userOf(fresh, "office") }, fresh.admin), 201)).desk.id;
+    const theirClient = Number((await app.query<{ id: string }>("INSERT INTO clients (company_id, name) VALUES ($1, 'Клиент') RETURNING id", [fresh.id]))[0]!.id);
+    const theirIncome = Number((await app.query<{ id: string }>("SELECT id FROM income_types WHERE company_id = $1 ORDER BY id LIMIT 1", [fresh.id]))[0]!.id);
+    const category = await kit.newCategory(fresh, { allowOwner: true, scopeCompany: true });
+    const driver = await kit.newDriver(fresh, `Водитель ${++names}`);
+    await kit.tripOnRoad(fresh, driver);
+    const held = async (currency = "USD") => (await own(fresh.office)).balances.find((item) => item.currency === currency)?.amountMinor ?? "0";
+    const expenseOf = (amountMinor: string, currency = "USD") => ({ id: uuid(), expenseId: uuid(), docDate: TODAY, categoryId: category, scope: "company", currency, amountMinor });
+    const spend = (cookie: string, body: object) => postJson(app, "/api/cash/expenses", body, cookie);
+    const documents = () => kit.count("documents WHERE company_id = $1", [fresh.id]);
+
+    // An empty desk: no expense, no money to a driver; nothing is written, and the owner's desk is not held by this.
+    const before = await documents();
+    await kit.refused(await spend(fresh.office, expenseOf("500000")), 409, "not_enough");
+    await kit.refused(await kit.postAdvance(fresh.office, kit.advanceBody(driver.id, { amountMinor: "30000" })), 409, "not_enough");
+    expect(await documents()).toBe(before);
+    expect(await held()).toBe("0");
+    await kit.ok(await spend(fresh.owner, expenseOf("100")), 201);
+
+    // What it holds may leave it, to the last cent and not a cent more; another currency is another pocket.
+    await kit.ok(await pay(fresh.office, "100000", { client: theirClient, incomeType: theirIncome }).sent, 201);
+    await kit.refused(await spend(fresh.office, expenseOf("100001")), 409, "not_enough");
+    await kit.refused(await spend(fresh.office, expenseOf("1000000", "UZS")), 409, "not_enough");
+    const first = expenseOf("10000");
+    await kit.ok(await spend(fresh.office, first), 201);
+    // The same request again is answered as the first time, and takes nothing more.
+    expect((await spend(fresh.office, first)).status).toBe(200);
+    expect(await held()).toBe("90000");
+
+    // Money sent to the owner and not confirmed yet is not the desk's to spend.
+    const transfer = uuid();
+    await kit.ok(await send(fresh.office, { id: transfer, currency: "USD", amountMinor: "60000" }), 201);
+    await kit.refused(await spend(fresh.office, expenseOf("30001")), 409, "not_enough");
+    await kit.refused(await kit.postAdvance(fresh.office, kit.advanceBody(driver.id, { amountMinor: "30001" })), 409, "not_enough");
+    const advance = kit.advanceBody(driver.id, { amountMinor: "10000" });
+    await kit.ok(await kit.postAdvance(fresh.office, advance), 201);
+    await kit.ok(await decide(fresh.owner, transfer, "confirm"));
+    expect(await held()).toBe("20000");
+
+    // Two requests at the same moment: 20 000 is there, each asks for 15 000, one passes.
+    const both = await Promise.all([spend(fresh.office, expenseOf("15000")), spend(fresh.office, expenseOf("15000"))]);
+    expect(both.map((response) => response.status).sort()).toEqual([201, 409]);
+    expect(await held()).toBe("5000");
+    // And an expense against a transfer: 5 000 is there, one of the two takes it.
+    const race = await Promise.all([spend(fresh.office, expenseOf("4000")), send(fresh.office, { id: uuid(), currency: "USD", amountMinor: "4000" })]);
+    expect(race.map((response) => response.status).sort()).toEqual([201, 409]);
+
+    // A correction and a cancellation are judged by what they leave, whoever makes them.
+    await kit.refused(await putJson(app, `/api/cash/expenses/${first.expenseId}`, { id: uuid(), docDate: TODAY, categoryId: category, scope: "company", currency: "USD", amountMinor: "90000" }, fresh.owner), 409, "not_enough");
+    await kit.ok(await putJson(app, `/api/cash/expenses/${first.expenseId}`, { id: uuid(), docDate: TODAY, categoryId: category, scope: "company", currency: "USD", amountMinor: "9000" }, fresh.owner));
+    // Cancelling what took money out brings it back, and is never refused.
+    await kit.ok(await kit.cancelAdvance(fresh.owner, advance.id));
+    await kit.checkInvariant(fresh.id);
+    // The database says the same to whoever writes past the server.
+    expect(await refuse("INSERT INTO desk_transfers (id, company_id, from_desk_id, currency_code, amount_minor) VALUES ($1, $2, $3, 'USD', 99999999)", [uuid(), fresh.id, desk])).toBe("cash_desks_not_enough");
   });
 });

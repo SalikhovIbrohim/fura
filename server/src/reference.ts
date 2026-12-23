@@ -144,6 +144,12 @@ export async function updateRow(client: pg.PoolClient, table: string, companyId:
 }
 
 /**
+ * What the database refuses to any request that moves money, whatever its route: a desk of the office does not go
+ * below zero (migration 0021). The check runs when the transaction ends, so it reaches the caller from the commit.
+ */
+const EVERYWHERE: Record<string, Refusal> = { cash_desks_not_enough: new Refusal(409, "not_enough") };
+
+/**
  * Runs a change to a reference list as the signed-in admin, in one transaction whose history names them. A
  * `Refusal` thrown inside, and a violation of one of the named database constraints, become the answer
  * `{"error": code}`; the reply is then sent and the caller has nothing to add.
@@ -160,7 +166,7 @@ export async function change<Result>(
     return await withTransaction(pool, request.auth!.user.id, work);
   } catch (error) {
     const constraint = (error as { constraint?: unknown }).constraint;
-    const refusal = error instanceof Refusal ? error : typeof constraint === "string" ? constraints[constraint] : undefined;
+    const refusal = error instanceof Refusal ? error : typeof constraint === "string" ? (constraints[constraint] ?? EVERYWHERE[constraint]) : undefined;
     if (!refusal) throw error;
     await reply.code(refusal.status).send({ error: refusal.code });
     return undefined;
