@@ -46,6 +46,9 @@ import { listClass, LoadState, useLoaded } from "./reference/parts";
 
 const firstPage = () => fetchMyWallet();
 
+/** Whether the driver is offered "I received money": see where it is used. */
+const CLAIMS_ON_SCREEN: boolean = false;
+
 /** The window that is open: a form of a new entry, the card of an entry he made, or the correction of one. */
 type Open =
   | null
@@ -249,9 +252,13 @@ function DriverScreen({ view }: { view: "road" | "wallet" }) {
               <Icon name="plus" size={22} />
               {t("wallet.action.expense")}
             </Button>
-            <Button type="button" variant="outline" size="lg" className="h-[56px] text-[18px]" onClick={() => setOpen({ kind: "claim" })} data-action="claim">
-              {t("wallet.action.received")}
-            </Button>
+            {/* "I received money" (docs/spec.md, section 19) is switched off on the screen since 23.12.2026: the order is
+                being decided anew (the driver asks first, the owner hands, the driver says "received"). The server keeps it. */}
+            {CLAIMS_ON_SCREEN && (
+              <Button type="button" variant="outline" size="lg" className="h-[56px] text-[18px]" onClick={() => setOpen({ kind: "claim" })} data-action="claim">
+                {t("wallet.action.received")}
+              </Button>
+            )}
             <Button type="button" variant="outline" size="lg" className="h-[56px] text-[18px]" onClick={() => setOpen({ kind: "request" })} data-action="request">
               {t("wallet.action.request")}
             </Button>
