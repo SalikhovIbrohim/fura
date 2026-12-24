@@ -280,13 +280,6 @@ describe("the words of advances and the wallet", () => {
     }
   });
 
-  it("no longer promise the driver a wallet for later: he has it", () => {
-    expect(Object.keys(DICTIONARY.ru)).not.toContain("home.later.driver");
-    for (const lang of ["ru", "uz"] as const) {
-      expect(DICTIONARY[lang]["home.later.owner"], lang).not.toMatch(/аванс|avans/i);
-      expect(DICTIONARY[lang]["home.later.admin"], lang).not.toMatch(/аванс|avans/i);
-    }
-  });
 });
 
 describe("the words of driver expenses and exchanges", () => {

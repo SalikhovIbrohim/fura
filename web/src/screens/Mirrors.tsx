@@ -4,6 +4,7 @@ import {
   fetchCompanySettings,
   fetchMirrorsStatus,
   fetchNotificationSettings,
+  fetchTelegramStatus,
   retryMirror,
   saveCompanySettings,
   saveNotificationSettings,
@@ -26,6 +27,7 @@ import { toast } from "@/components/ui/toast";
 import { LANGS, type Lang, type TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
 import { STATE_TEXT, channelStateOf, formatMoment, isSinceDay, localToday, parseDueDays, problemTextOf, setupTextOf, sinceChoice, type ChannelState } from "@/mirrors";
+import { botTakesFiles } from "@/proofs";
 import { useSession } from "@/session";
 import { openTelegramLink } from "@/telegram";
 import { LoadState, useLoaded } from "./reference/parts";
@@ -84,7 +86,7 @@ function QueueLines({ channel, queue, configured }: { channel: MirrorChannel; qu
   return (
     <>
       {configured && <p className={small}>{queue.lastSuccessAt === null ? t("mirrors.neverSent") : t("mirrors.lastSuccess", { when: formatMoment(queue.lastSuccessAt) })}</p>}
-      {(configured || queue.skipped > 0 || queue.pending > 0 || queue.failed > 0) && (
+      {configured && (queue.skipped > 0 || queue.pending > 0 || queue.failed > 0) && (
         <p className={small} data-counts={channel}>
           {t("mirrors.counts", { pending: queue.pending, failed: queue.failed, skipped: queue.skipped })}
         </p>
@@ -290,7 +292,7 @@ function CompanyForm({ settings, onSaved }: { settings: CompanySettings; onSaved
   );
 }
 
-type Both = { status: MirrorsStatus; settings: CompanySettings };
+type Both = { status: MirrorsStatus; settings: CompanySettings; takesFiles: boolean | null };
 
 /**
  * The admin's block of the mirrors in the settings: whether the Telegram group and the Google sheet of the company
@@ -300,8 +302,8 @@ type Both = { status: MirrorsStatus; settings: CompanySettings };
 export function MirrorsBlock() {
   const t = useT();
   const fetcher = useCallback(async (): Promise<Both> => {
-    const [status, settings] = await Promise.all([fetchMirrorsStatus(), fetchCompanySettings()]);
-    return { status, settings };
+    const [status, settings, bot] = await Promise.all([fetchMirrorsStatus(), fetchCompanySettings(), fetchTelegramStatus().catch(() => null)]);
+    return { status, settings, takesFiles: botTakesFiles(bot) };
   }, []);
   const [value, setValue, reload] = useLoaded(fetcher);
   const loaded = value !== null && typeof value === "object" ? value : null;
@@ -343,8 +345,6 @@ export function MirrorsBlock() {
       <LoadState value={value} onRetry={reload} />
       {loaded !== null && (
         <>
-          <p className={`mx-1 ${small}`}>{t("mirrors.lead")}</p>
-
           <div className={card} data-channel="telegram">
             <ChannelHead name={t("mirrors.telegram")} state={channelStateOf(loaded.status.telegram)} />
             {setup("telegram")}
@@ -357,14 +357,14 @@ export function MirrorsBlock() {
             <ChannelHead name={t("mirrors.sheets")} state={channelStateOf(loaded.status.sheets)} />
             {setup("sheets")}
             <QueueLines channel="sheets" queue={loaded.status.sheets} configured={loaded.status.sheets.configured} />
-            <SheetForm status={loaded.status.sheets} settings={loaded.settings} onSaved={saved} />
+            {(loaded.status.sheets.keyConfigured || loaded.settings.googleSheetId !== null) && <SheetForm status={loaded.status.sheets} settings={loaded.settings} onSaved={saved} />}
             <QueueActions channel="sheets" queue={loaded.status.sheets} configured={loaded.status.sheets.configured} reload={refresh} />
           </div>
 
           <div className={card} data-channel="notifications">
             <h4 className="text-[17px] font-semibold [overflow-wrap:anywhere]">{t("mirrors.notifications")}</h4>
             <p className={small}>{loaded.status.notifications.lastSuccessAt === null ? t("mirrors.neverSent") : t("mirrors.lastSuccess", { when: formatMoment(loaded.status.notifications.lastSuccessAt) })}</p>
-            <p className={small}>{t("mirrors.notifications.counts", { pending: loaded.status.notifications.pending, failed: loaded.status.notifications.failed })}</p>
+            {(loaded.status.notifications.pending > 0 || loaded.status.notifications.failed > 0) && <p className={small}>{t("mirrors.notifications.counts", { pending: loaded.status.notifications.pending, failed: loaded.status.notifications.failed })}</p>}
             {loaded.status.notifications.notStarted.length > 0 && (
               <p className={alertVariants({ variant: "warning" })} role="status" data-not-started>
                 {t("mirrors.notStarted", { names: loaded.status.notifications.notStarted.join(", ") })}
@@ -376,6 +376,12 @@ export function MirrorsBlock() {
               </Button>
             )}
           </div>
+
+          {loaded.takesFiles !== null && (
+            <div className={card} data-channel="bot">
+              <ChannelHead name={t("mirrors.botFiles")} state={loaded.takesFiles ? "ok" : "off"} />
+            </div>
+          )}
 
           <CompanyForm settings={loaded.settings} onSaved={saved} />
         </>

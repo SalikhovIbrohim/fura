@@ -71,7 +71,6 @@ export function Settings() {
       {/* Through which day the periods are closed: the owner and the admin both see it; the admin closes them in a section of his own. */}
       {(me.role === "owner" || me.role === "admin") && <PeriodLine />}
       {me.role === "owner" && <NotificationSwitches />}
-      {me.role === "admin" && <MirrorsBlock />}
 
       <h3 className={sectionTitle}>{t("settings.other")}</h3>
       <div className={listClass}>
@@ -102,6 +101,7 @@ export function Settings() {
           <Icon name="logout" size={19} />
         </button>
       </div>
+      {me.role === "admin" && <MirrorsBlock />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DICTIONARY, translate } from "./i18n";
-import { botBannerOf, botStateOf } from "./proofs";
+import { botStateOf, botTakesFiles } from "./proofs";
 
 describe("what a driver is told about the bot", () => {
   const works = { configured: true, link: "https://t.me/safar_bot", webhookIsOurs: true };
@@ -33,30 +33,22 @@ describe("what a driver is told about the bot", () => {
   });
 });
 
-describe("the admin's banner about the bot", () => {
-  it("is not there when the webhook is ours, when there is no bot, and before the answer has come", () => {
-    expect(botBannerOf({ configured: true, webhookIsOurs: true, lastError: null })).toBeNull();
+describe("what the admin's settings say of the bot", () => {
+  it("whether it takes files, and nothing when that is not known", () => {
+    expect(botTakesFiles({ configured: true, webhookIsOurs: true, lastError: null })).toBe(true);
     // Telegram could not be asked this time, but the last answer said the webhook is ours.
-    expect(botBannerOf({ configured: true, webhookIsOurs: true, lastError: "unreachable" })).toBeNull();
-    expect(botBannerOf({ configured: false, webhookIsOurs: false, lastError: null })).toBeNull();
-    expect(botBannerOf(null)).toBeNull();
+    expect(botTakesFiles({ configured: true, webhookIsOurs: true, lastError: "unreachable" })).toBe(true);
+    expect(botTakesFiles({ configured: true, webhookIsOurs: false, lastError: null })).toBe(false);
+    expect(botTakesFiles({ configured: true, webhookIsOurs: false, lastError: "unreachable" })).toBeNull();
+    expect(botTakesFiles({ configured: false, webhookIsOurs: false, lastError: null })).toBeNull();
+    expect(botTakesFiles(null)).toBeNull();
   });
+});
 
-  it("says the webhook is not set up and names the command when Telegram answered that it is not ours", () => {
-    expect(botBannerOf({ configured: true, webhookIsOurs: false, lastError: null })).toEqual({ title: "telegram.banner.title", reason: null, command: true });
-    expect(translate("ru", "telegram.banner.title")).toBe("Бот пока не принимает фото и видео: веб-хук не настроен");
-    expect(translate("uz", "telegram.banner.title")).toBe("Bot hozircha foto va videoni qabul qilmayapti: veb-xuk sozlanmagan");
+describe("what the screens say", () => {
+  it("holds no command and no name of a setting of the server", () => {
     for (const lang of ["ru", "uz"] as const) {
-      expect(translate(lang, "telegram.banner.command")).toBe("node --env-file=C:\\safar\\config\\safar.env server\\dist\\admin\\cli.js set-webhook");
-      // The warning about a shared bot is part of the banner in both languages.
-      expect(translate(lang, "telegram.banner.shared")).toMatch(/BotFather/);
-    }
-  });
-
-  it("says why the server could not tell, and then offers no command that would not help", () => {
-    expect(botBannerOf({ configured: true, webhookIsOurs: false, lastError: "no_public_origin" })).toEqual({ title: "telegram.banner.title", reason: "telegram.banner.noOrigin", command: false });
-    for (const code of ["unreachable", "refused", "forbidden", "rate_limited", "failed"]) {
-      expect(botBannerOf({ configured: true, webhookIsOurs: false, lastError: code })).toEqual({ title: "telegram.banner.title", reason: "telegram.banner.unknown", command: false });
+      for (const [key, text] of Object.entries(DICTIONARY[lang])) expect(text, key).not.toMatch(/--env|cli\.js|npm run|веб-хук|veb-xuk|webhook|[A-Z]+_[A-Z_]+/i);
     }
   });
 });

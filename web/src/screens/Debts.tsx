@@ -92,7 +92,6 @@ function DebtList({ onOpen }: { onOpen: (clientId: number) => void }) {
 
   return (
     <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.debts")}>
-      <p className="text-muted-foreground">{t("debts.lead")}</p>
       <Button type="button" disabled={!ready} onClick={() => setPaying(true)}>
         <Icon name="plus" size={18} />
         {t("debts.pay")}
@@ -126,7 +125,7 @@ function DebtList({ onOpen }: { onOpen: (clientId: number) => void }) {
               ))}
             </dl>
             <p className="text-[13px] text-muted-foreground">
-              {t("debts.totals.hint")} {t("debts.dueDays", { days: page.dueDays })}
+              {t("debts.dueDays", { days: page.dueDays })}
             </p>
           </div>
 

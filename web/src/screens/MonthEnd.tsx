@@ -326,7 +326,6 @@ export function PeriodLine() {
             {t(nextText, { day: dayText(period.next.day), from: period.next.autoCloseOn === null ? "" : dayText(period.next.autoCloseOn) })}
           </p>
         )}
-        <p className={small}>{t("closing.period.hint")}</p>
       </div>
     </>
   );

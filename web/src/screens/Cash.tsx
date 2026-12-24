@@ -184,7 +184,6 @@ export function Cash() {
                     {t("cash.usd", { amount: formatAmount(cash.totalUsdMinor, 2) })}
                   </span>
                 </span>
-                <span className="text-[13px] text-muted-foreground">{t("cash.totalHint")}</span>
               </li>
             </ul>
           )}

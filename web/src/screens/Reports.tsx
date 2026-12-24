@@ -45,7 +45,6 @@ import { absoluteUrl, downloadWay, exportRequest, keepReportsView, negated, PERI
 import { useSession } from "@/session";
 import { inTelegram, telegramDownloadFile, telegramFileAbilities, telegramOpenLink } from "@/telegram";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
-import { BotBanner } from "./Home";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
 
 /**
@@ -89,7 +88,6 @@ export function Reports() {
         <ReportTabs active={tab} />
         <TabsContent value="summary">
           <Screen report="summary">
-            {me.role === "admin" && <BotBanner />}
             <LoadState value={summary.value} onRetry={summary.reload} />
             {isLoaded(summary.value) && <Summary report={summary.value} currencies={known} />}
           </Screen>
@@ -320,33 +318,48 @@ function PeriodPicker({ preset, period, onPreset, onCustom }: { preset: PeriodPr
 // -----------------------------------------------------------------------------------------------------------------
 // The summary
 
+/** The profit of a month and what it is made of. A line with nothing in it is left out. */
 function ProfitCard({ title, profit }: { title: string; profit: PeriodProfit }) {
   const t = useT();
-  const loss = signOf(profit.profitUsdMinor) < 0;
+  const lines = [
+    { label: "reports.income", name: "income", minor: profit.incomeUsdMinor },
+    { label: "reports.truckExpenses", name: "truckExpenses", minor: negated(profit.truckExpensesUsdMinor) },
+    { label: "reports.companyExpenses", name: "companyExpenses", minor: negated(profit.companyExpensesUsdMinor) },
+    { label: "reports.tripFx", name: "tripFx", minor: negated(profit.tripFxUsdMinor) },
+    { label: "reports.companyFx", name: "companyFx", minor: negated(profit.companyFxUsdMinor) },
+  ] as const;
+  const shown = lines.filter((line) => signOf(line.minor) !== 0);
   return (
     <div className={cardClass} role="group" aria-label={title} data-profit={profit.from}>
-      <CardTitle title={title} sub={t("reports.period.span", { from: dayText(profit.from), to: dayText(profit.to) })}>
+      <CardTitle title={title}>
         <Usd minor={profit.profitUsdMinor} tone />
       </CardTitle>
-      {loss && <Badge variant="destructive" className="justify-self-start">{t("reports.loss")}</Badge>}
-      <Figures>
-        <Figure label={t("reports.income")} name="income">
-          <Usd minor={profit.incomeUsdMinor} />
-        </Figure>
-        <Figure label={t("reports.truckExpenses")} name="truckExpenses">
-          <Usd minor={negated(profit.truckExpensesUsdMinor)} />
-        </Figure>
-        <Figure label={t("reports.companyExpenses")} name="companyExpenses">
-          <Usd minor={negated(profit.companyExpensesUsdMinor)} />
-        </Figure>
-        <Figure label={t("reports.tripFx")} name="tripFx">
-          <Usd minor={negated(profit.tripFxUsdMinor)} />
-        </Figure>
-        <Figure label={t("reports.companyFx")} name="companyFx">
-          <Usd minor={negated(profit.companyFxUsdMinor)} />
-        </Figure>
-      </Figures>
+      {shown.length > 0 && (
+        <Figures>
+          {shown.map((line) => (
+            <Figure key={line.name} label={t(line.label)} name={line.name}>
+              <Usd minor={line.minor} />
+            </Figure>
+          ))}
+        </Figures>
+      )}
     </div>
+  );
+}
+
+/** Whether anything happened in the period at all. */
+const happened = (profit: PeriodProfit) => [profit.incomeUsdMinor, profit.truckExpensesUsdMinor, profit.companyExpensesUsdMinor, profit.tripFxUsdMinor, profit.companyFxUsdMinor].some((minor) => signOf(minor) !== 0);
+
+/** How many rows of a list the summary shows before "more". */
+const SUMMARY_ROWS = 6;
+
+function MoreRows({ hidden, onMore }: { hidden: number; onMore: () => void }) {
+  const t = useT();
+  if (hidden <= 0) return null;
+  return (
+    <button type="button" className="mx-1 w-fit cursor-pointer rounded-md py-1 text-[15px] font-semibold text-muted-foreground" onClick={onMore}>
+      {t("reports.summary.more", { count: hidden })}
+    </button>
   );
 }
 
@@ -368,14 +381,14 @@ function Summary({ report, currencies }: { report: SummaryReport; currencies: re
   const t = useT();
   const { openTarget } = useSession();
   const rowClass = "grid w-full cursor-pointer grid-cols-[minmax(0,1fr)] gap-1 px-4 py-3 text-left -outline-offset-2 active:bg-muted";
+  const [allDrivers, setAllDrivers] = useState(false);
+  const [allDebts, setAllDebts] = useState(false);
+  const drivers = allDrivers ? report.drivers.rows : report.drivers.rows.slice(0, SUMMARY_ROWS);
+  const debts = allDebts ? report.debts.rows : report.debts.rows.slice(0, SUMMARY_ROWS);
   return (
     <>
       <ProfitCard title={t("reports.summary.profit.month")} profit={report.profit.month} />
-      <ProfitCard title={t("reports.summary.profit.previous")} profit={report.profit.previous} />
-      <Note>
-        <span data-closed-through={report.period.closedThrough ?? ""}>{report.period.closedThrough === null ? t("reports.summary.closedNone") : t("reports.summary.closedThrough", { day: dayText(report.period.closedThrough) })}</span>{" "}
-        {t("reports.usdNote")}
-      </Note>
+      {happened(report.profit.previous) && <ProfitCard title={t("reports.summary.profit.previous")} profit={report.profit.previous} />}
 
       <div className={cardClass} role="group" aria-label={t("reports.summary.cash")} data-summary="cash">
         <CardTitle title={t("reports.summary.cash")}>
@@ -394,7 +407,7 @@ function Summary({ report, currencies }: { report: SummaryReport; currencies: re
           <Note>{t("reports.summary.drivers.empty")}</Note>
         ) : (
           <ul className={listClass}>
-            {report.drivers.rows.map((row) => (
+            {drivers.map((row) => (
               <li key={row.driver.id} data-driver={row.driver.id}>
                 <button type="button" className={rowClass} onClick={() => openTarget({ kind: "driver", id: row.driver.id })}>
                   <span className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -410,11 +423,7 @@ function Summary({ report, currencies }: { report: SummaryReport; currencies: re
             ))}
           </ul>
         )}
-        {signOf(report.drivers.pendingUsdMinor) !== 0 && (
-          <Note>
-            {t("reports.summary.pending", { amount: t("cash.usd", { amount: formatAmount(report.drivers.pendingUsdMinor, 2) }) })}
-          </Note>
-        )}
+        <MoreRows hidden={report.drivers.rows.length - drivers.length} onMore={() => setAllDrivers(true)} />
       </div>
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-2" role="group" aria-label={t("reports.summary.debts")} data-summary="debts">
@@ -428,7 +437,7 @@ function Summary({ report, currencies }: { report: SummaryReport; currencies: re
         ) : (
           <>
             <ul className={listClass}>
-              {report.debts.rows.map((row) => (
+              {debts.map((row) => (
                 <li key={row.client.id} data-client={row.client.id}>
                   <button type="button" className={rowClass} onClick={() => openTarget({ kind: "client", id: row.client.id })}>
                     <span className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -449,14 +458,17 @@ function Summary({ report, currencies }: { report: SummaryReport; currencies: re
                 </li>
               ))}
             </ul>
-            <Figures className="px-1">
-              <Figure label={t("reports.summary.owed")} name="owed">
-                <Usd minor={report.debts.owedUsdMinor} />
-              </Figure>
-              <Figure label={t("reports.summary.prepaid")} name="prepaid">
-                <Usd minor={report.debts.prepaidUsdMinor} />
-              </Figure>
-            </Figures>
+            <MoreRows hidden={report.debts.rows.length - debts.length} onMore={() => setAllDebts(true)} />
+            {signOf(report.debts.prepaidUsdMinor) !== 0 && (
+              <Figures className="px-1">
+                <Figure label={t("reports.summary.owed")} name="owed">
+                  <Usd minor={report.debts.owedUsdMinor} />
+                </Figure>
+                <Figure label={t("reports.summary.prepaid")} name="prepaid">
+                  <Usd minor={report.debts.prepaidUsdMinor} />
+                </Figure>
+              </Figures>
+            )}
           </>
         )}
       </div>
@@ -465,7 +477,6 @@ function Summary({ report, currencies }: { report: SummaryReport; currencies: re
         <CardTitle title={t("reports.summary.total")}>
           <Usd minor={report.totalUsdMinor} tone />
         </CardTitle>
-        <Note>{t("reports.summary.total.hint")}</Note>
       </div>
       <ExcelButton report="summary" />
     </>
