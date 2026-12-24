@@ -239,6 +239,7 @@ describe("trips and loads", () => {
       // The odometer the driver typed: agreed with, or sent back (road.test.ts has the rules).
       { name: "POST /api/trips/:id/odometer/confirm", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/odometer/confirm`, undefined, cookie) },
       { name: "POST /api/trips/:id/odometer/reject", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/odometer/reject`, { which: "start" }, cookie) },
+      { name: "POST /api/trips/:id/called", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/called`, undefined, cookie) },
     ];
 
     it("the list above is every route the server has under /api/trips and /api/loads", async () => {

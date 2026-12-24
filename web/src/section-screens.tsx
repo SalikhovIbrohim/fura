@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { CashSection } from "./screens/CashSection";
-import { Debts } from "./screens/Debts";
+import { FuelSection } from "./screens/owner/Fuel";
 import { Home } from "./screens/Home";
 import { Launch } from "./screens/Launch";
 import { MonthEnd } from "./screens/MonthEnd";
@@ -23,7 +23,7 @@ export const SECTION_SCREENS: Record<SectionKey, ComponentType> = {
   wallet: Wallet,
   cash: CashSection,
   trips: Trips,
-  debts: Debts,
+  fuel: FuelSection,
   people: People,
   reference: Reference,
   closing: MonthEnd,

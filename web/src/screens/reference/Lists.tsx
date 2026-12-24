@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType, type FormEvent } from "react";
+import { useEffect, useState, type ComponentProps, type ComponentType, type FormEvent } from "react";
 import {
   citiesApi,
   clientsApi,
@@ -65,24 +65,64 @@ export function Trucks() {
   );
 }
 
+const text = (value: number | string | null | undefined): string => (value == null ? "" : String(value));
+/** A whole number of a field that may stay empty; false when it is not one within the limits. */
+const optionalNumber = (typed: string, min: number, max: number): number | null | false => {
+  const digits = typed.replace(/\s/g, "");
+  if (digits === "") return null;
+  return /^\d{1,5}$/.test(digits) && Number(digits) >= min && Number(digits) <= max ? Number(digits) : false;
+};
+
 function TruckForm({ item, onSaved }: RowFormProps<Truck>) {
   const t = useT();
   const state = useSubmit();
   const [plate, setPlate] = useState(item?.plate ?? "");
   // Most trailers are tents.
   const [trailerType, setTrailerType] = useState<TrailerType>(item?.trailerType ?? "tent");
-  const [tank, setTank] = useState(item?.tankLiters == null ? "" : String(item.tankLiters));
+  const [fields, setFields] = useState({
+    make: text(item?.make),
+    year: text(item?.year),
+    tankLiters: text(item?.tankLiters),
+    fridgeTankLiters: text(item?.fridgeTankLiters),
+    normL100km: text(item?.normL100km),
+    insuranceUntil: text(item?.insuranceUntil),
+    inspectionUntil: text(item?.inspectionUntil),
+  });
+  type FieldName = keyof typeof fields;
+  const set = (name: FieldName) => (event: { target: { value: string } }) => setFields((was) => ({ ...was, [name]: event.target.value }));
 
   const submit = (event: FormEvent) =>
     state.submit(event, () => {
       const cleanPlate = plate.trim();
       if (cleanPlate === "") return "reference.trucks.badPlate";
-      const digits = tank.replace(/\s/g, "");
-      if (digits !== "" && !/^[1-9]\d{0,3}$/.test(digits)) return "reference.trucks.badTank";
-      const tankLiters = digits === "" ? null : Number(digits);
-      return save(trucksApi, item, item && { plate: item.plate, trailerType: item.trailerType, tankLiters: item.tankLiters }, { plate: cleanPlate, trailerType, tankLiters }, onSaved);
+      const [year, tankLiters, normL100km] = [optionalNumber(fields.year, 1980, 2100), optionalNumber(fields.tankLiters, 1, 5000), optionalNumber(fields.normL100km, 1, 200)];
+      // A tent has no refrigerator, whatever was typed before the trailer was changed.
+      const fridgeTankLiters = trailerType === "ref" ? optionalNumber(fields.fridgeTankLiters, 1, 1000) : null;
+      if (year === false) return "reference.trucks.badYear";
+      if (tankLiters === false || fridgeTankLiters === false) return "reference.trucks.badTank";
+      if (normL100km === false) return "reference.trucks.badNorm";
+      const input = { plate: cleanPlate, trailerType, make: fields.make.trim() || null, year, tankLiters, fridgeTankLiters, normL100km, insuranceUntil: fields.insuranceUntil || null, inspectionUntil: fields.inspectionUntil || null };
+      const before = item && {
+        plate: item.plate,
+        trailerType: item.trailerType,
+        make: item.make,
+        year: item.year,
+        tankLiters: item.tankLiters,
+        fridgeTankLiters: item.fridgeTankLiters,
+        normL100km: item.normL100km,
+        insuranceUntil: item.insuranceUntil,
+        inspectionUntil: item.inspectionUntil,
+      };
+      return save(trucksApi, item, before, input, onSaved);
     });
 
+  const field = (name: FieldName, label: TextKey, more: ComponentProps<typeof Input>) => (
+    <Label className="min-w-0 content-start">
+      {t(label)}
+      <Input name={name} autoComplete="off" enterKeyHint="done" value={fields[name]} onChange={set(name)} {...more} />
+    </Label>
+  );
+  const whole = { inputMode: "numeric", maxLength: 5 } as const;
   return (
     <FormFrame
       title={t(item ? "reference.trucks.edit" : "reference.trucks.new")}
@@ -102,12 +142,17 @@ function TruckForm({ item, onSaved }: RowFormProps<Truck>) {
           options={TRAILER_TYPES.map((type) => ({ value: type, label: t(`reference.trailer.${type}`) }))}
         />
       </Field>
-      <Label>
-        <span>
-          {t("reference.trucks.tank")} <LabelNote>{t("reference.field.optional")}</LabelNote>
-        </span>
-        <Input name="tankLiters" inputMode="numeric" autoComplete="off" enterKeyHint="done" maxLength={5} value={tank} onChange={(event) => setTank(event.target.value)} />
-      </Label>
+      <div className="grid grid-cols-2 items-end gap-3">
+        {field("make", "reference.trucks.make", { maxLength: 40, placeholder: "DAF XF" })}
+        {field("year", "truck.year", { ...whole, maxLength: 4 })}
+        {field("tankLiters", "reference.trucks.tank", whole)}
+        {field("normL100km", "truck.norm", { ...whole, maxLength: 3 })}
+        {trailerType === "ref" && field("fridgeTankLiters", "truck.fridge", whole)}
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+        {field("insuranceUntil", "reference.trucks.insurance", { type: "date" })}
+        {field("inspectionUntil", "reference.trucks.inspection", { type: "date" })}
+      </div>
     </FormFrame>
   );
 }

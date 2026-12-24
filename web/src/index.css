@@ -56,6 +56,11 @@
   --lens-highlight: #ffffff;
   --lens-shadow: 0 3px 9px rgba(20, 22, 30, 0.13);
   --fade: rgba(247, 248, 249, 0.94);
+  /* The second and the third part of a whole beside the black one; the lorries of the yard and what is seen through them. */
+  --part-2: #8b909b;
+  --part-3: #c9cdd4;
+  --yard-idle: #d58a1f;
+  --yard-hole: #f0f1f3;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial,
     sans-serif;
   color-scheme: light;
@@ -104,6 +109,10 @@
   --lens-shadow: 0 3px 9px rgba(0, 0, 0, 0.35);
   --fade: rgba(21, 23, 27, 0.94);
   color-scheme: dark;
+  --part-2: #8e939d;
+  --part-3: #474b54;
+  --yard-idle: #f0a93a;
+  --yard-hole: #2a2c31;
 }
 
 /* `dark:` in a class name follows the class, not the system: the person may choose. */
@@ -295,5 +304,50 @@
     height: calc(var(--app-safe-bottom) + 100px);
     background: linear-gradient(0deg, var(--background) 60%, transparent);
     pointer-events: none;
+  }
+}
+
+/* The first screen of the owner. The card of the profit is black glass in both themes. */
+.profit-card {
+  color: #fff;
+  background:
+    radial-gradient(90% 120% at 100% 0, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0) 62%),
+    linear-gradient(160deg, #23252b, #0b0c0f);
+}
+.dark .profit-card {
+  background:
+    radial-gradient(90% 120% at 100% 0, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 62%),
+    linear-gradient(160deg, #30333b, #1b1d22);
+}
+/* The trucks on the road drive over the marks of the road; the others stand in the yard. */
+.lane-road {
+  --hole: #191b20;
+  color: #fff;
+  background: linear-gradient(180deg, #26282e, #141519);
+}
+.dark .lane-road {
+  --hole: #2b2d33;
+  background: linear-gradient(180deg, #33363e, #24262c);
+}
+.lane-road::before {
+  content: "";
+  position: absolute;
+  inset: auto -24px 8px 0;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.42) 0 12px, transparent 12px 24px);
+  animation: lane-road 1.6s linear infinite;
+}
+.lane-yard {
+  --hole: var(--yard-hole);
+  background: var(--muted);
+}
+@keyframes lane-road {
+  to {
+    transform: translateX(-24px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lane-road::before {
+    animation: none;
   }
 }

@@ -34,6 +34,8 @@ const ICONS = {
   swap: "M4 9h15M15.5 5.5 19 9l-3.5 3.5M20 16H5M8.5 12.5 5 16l3.5 3.5",
   wrench: "M14.7 6.3a4 4 0 0 1 5 5l-1-1.1-2 .3-.7-.7.3-2zM16 10.5 7.5 19a2.1 2.1 0 0 1-3-3L13 7.5",
   check: "M5 12.5l4.5 4.5L19 7.5",
+  phone: "M6.5 3.5h3l1.5 4-2 1.5a12 12 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2.2 2A17 17 0 0 1 4.5 5.7a2 2 0 0 1 2-2.2z",
+  chevronDown: "M6 9l6 6 6-6",
 } as const;
 
 export type IconName = keyof typeof ICONS;

@@ -177,7 +177,10 @@ describe("the database of the reference lists", () => {
           (row) => row.column_name,
         );
 
-      expect(await columns("trucks")).toEqual(["company_id", "created_at", "created_by", "id", "is_active", "onec_code", "plate", "tank_liters", "telegram_thread_id", "trailer_type"]);
+      expect(await columns("trucks")).toEqual([
+        "company_id", "created_at", "created_by", "fridge_tank_liters", "id", "inspection_until", "insurance_until", "is_active", "make", "norm_l_100km", "onec_code", "plate", "tank_liters",
+        "telegram_thread_id", "trailer_type", "year",
+      ]);
       expect(await columns("drivers")).toEqual(["company_id", "created_at", "created_by", "default_salary_minor", "id", "is_active", "name", "onec_code", "phone", "user_id"]);
     });
   });

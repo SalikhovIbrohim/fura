@@ -41,7 +41,18 @@ export const TRAILER_TYPES = ["tent", "ref"] as const;
 export type TrailerType = (typeof TRAILER_TYPES)[number];
 
 /** The rows of the reference lists. Every row has `isActive`: nothing is deleted, a row not used any more is switched off. */
-export type Truck = { id: number; plate: string; trailerType: TrailerType; tankLiters: number | null; isActive: boolean };
+export type TruckDetails = {
+  tankLiters: number | null;
+  make: string | null;
+  year: number | null;
+  normL100km: number | null;
+  /** The tank of the refrigerator, on a refrigerated trailer. */
+  fridgeTankLiters: number | null;
+  /** The last day the paper is good for. */
+  insuranceUntil: string | null;
+  inspectionUntil: string | null;
+};
+export type Truck = { id: number; plate: string; trailerType: TrailerType; isActive: boolean } & TruckDetails;
 
 /**
  * A driver's card. `defaultSalaryMinor` is US cents. `userId` is the member (a Telegram account with the role
@@ -812,6 +823,7 @@ const ERROR_TEXT = {
   month_due: "error.month_due",
   already_closed: "error.already_closed",
   bad_period: "error.bad_period",
+  paper_date: "error.paper_date",
   period_too_long: "error.period_too_long",
   report_too_large: "error.report_too_large",
   check: "error.check",
@@ -920,7 +932,7 @@ function listApi<Item, Input>(path: string, plural: string, singular: string): L
   };
 }
 
-export type TruckInput = { plate: string; trailerType: TrailerType; tankLiters: number | null };
+export type TruckInput = { plate: string; trailerType: TrailerType } & TruckDetails;
 /** `phone` null is no phone; `userId` null is no Telegram account. */
 export type DriverInput = { name: string; phone: string | null; defaultSalaryMinor: number; userId: number | null };
 export type ClientInput = { name: string; phone: string | null };
@@ -1759,3 +1771,74 @@ export const takeSettlement = (input: { id: string; driverId: number; wallet: Mo
 export const topUpDriver = (input: { id: string; documentId: string; driverId: number; wallet: Money[] } & Money) => request<SettlementBoard>("POST", "/api/settlements/top-ups", input);
 export const decideDifference = (id: string, input: { decision: "trip" | "salary"; wallet: Money[] }) => request<SettlementBoard>("POST", `/api/settlements/${id}/decide`, input);
 export const cancelSettlement = (id: string) => request<SettlementBoard>("POST", `/api/settlements/${id}/cancel`);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The first screen of the owner and the card of a truck (docs/spec.md, section 27)
+
+export type TruckState = "go" | "ready" | "idle";
+export type Paper = "insurance" | "inspection";
+/** What an owner has to do. Each opens the place where it is done and is gone once it is. */
+export type Todo =
+  | { kind: "confirm"; count: number; about: ("money" | "diesel" | "shortage" | "odometer" | "desks")[] }
+  | { kind: "denied"; driver: { id: number; name: string } }
+  | { kind: "confirmTrip"; tripId: number; plate: string }
+  | { kind: "buildTrip"; tripId: number | null; truckId: number; plate: string; going: boolean; days: number | null }
+  | {
+      kind: "call";
+      reason: "quiet" | "coupons";
+      days: number | null;
+      litersMilli: string | null;
+      until: string | null;
+      tripId: number;
+      plate: string;
+      driver: { id: number; name: string; phone: string | null };
+      /** His last mark; `point` is the name of the known point it was made at. */
+      mark: { at: string; point: string | null } | null;
+    }
+  | { kind: "paper"; paper: Paper; truckId: number; plate: string; until: string; daysLeft: number }
+  | { kind: "coupons"; litersMilli: string; until: string };
+export type CallTodo = Extract<Todo, { kind: "call" }>;
+
+/** Every amount is US cents by the accounts; what the company owes is below zero. */
+export type Overview = {
+  today: string;
+  /** Six months, the current one last. */
+  profit: { month: string; profitUsdMinor: string }[];
+  trucks: { id: number; plate: string; state: TruckState; days: number | null }[];
+  todo: Todo[];
+  money: {
+    cashUsdMinor: string;
+    driversUsdMinor: string;
+    clientsUsdMinor: string;
+    pendingUsdMinor: string;
+    couponsUsdMinor: string;
+    suppliersUsdMinor: string;
+    salariesUsdMinor: string;
+    prepaidUsdMinor: string;
+  };
+  repairUsdMinor: string;
+};
+export const fetchOverview = () => request<Overview>("GET", "/api/overview");
+/** How many matters wait for the owner in the sections of the bar. */
+export type Attention = { cash: number; trips: number };
+export const fetchAttention = () => request<Attention>("GET", "/api/attention");
+export const markCalled = (tripId: number) => request<{ called: boolean }>("POST", `/api/trips/${tripId}/called`);
+
+export type TruckCard = {
+  truck: Truck;
+  state: TruckState;
+  odometerKm: number | null;
+  driving: { id: number; number: number; driver: string } | null;
+  next: { id: number; number: number; loads: number } | null;
+  trips: { id: number; number: number; driver: string; startedOn: string | null; closedOn: string | null; km: number | null; profitUsdMinor: string }[];
+  expenses: { id: string; nameRu: string; nameUz: string; docDate: string; currency: string; amountMinor: string }[];
+};
+export const fetchTruckCard = (id: number) => request<TruckCard>("GET", `/api/trucks/${id}/card`);
+export const renewPaper = (id: number, kind: Paper, until: string) => request<TruckCard>("POST", `/api/trucks/${id}/papers`, { kind, until });
+
+export type RepairsReport = ReportPeriod & {
+  usdMinor: string;
+  trucks: { truck: { id: number; plate: string } | null; usdMinor: string }[];
+  records: { id: string; docDate: string; nameRu: string; nameUz: string; plate: string | null; trip: number | null; currency: string; amountMinor: string; usdMinor: string }[];
+};
+export const fetchRepairs = (period: ReportPeriod) => request<RepairsReport>("GET", `/api/reports/repairs?${periodQuery(period)}`);

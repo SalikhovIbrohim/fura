@@ -351,6 +351,8 @@ type FormProps = {
   currencies: readonly Currency[];
   /** The form was opened from the page of this trip: a new expense is an expense of it, and of nothing else. */
   presetTrip?: Pick<Trip, "id" | "number" | "truck" | "driver">;
+  /** The form was opened from the page of this truck: a new expense is of the truck unless he says otherwise. */
+  presetTruckId?: number;
   /** The litres and the odometer of the expense being corrected, when it has them (an expense a driver paid). */
   fuel?: Fuel | null;
   /**
@@ -376,7 +378,7 @@ const fetchOpenTrips = (): Promise<Trip[]> => fetchTrips({ status: OPEN_TRIP_STA
  * paid from the wallet of its driver. It may go to any category that is tied to where it is put, whoever picks that
  * category in a form of his own, and to a trip of that driver alone.
  */
-export function OperationForm({ kind, editing, cash, currencies, presetTrip, fuel, forgotten = false, onDone }: FormProps) {
+export function OperationForm({ kind, editing, cash, currencies, presetTrip, presetTruckId, fuel, forgotten = false, onDone }: FormProps) {
   const t = useT();
   const lang = useLang();
   const state = useSubmit();
@@ -391,7 +393,7 @@ export function OperationForm({ kind, editing, cash, currencies, presetTrip, fue
   const [currency, setCurrency] = useState(editing?.currency ?? currencies.find((item) => item.isActive)?.code ?? "");
   const [amount, setAmount] = useState(editing ? amountToInput(magnitude(editing.amountMinor), exponentOf(currencies, editing.currency)) : "");
   const [scope, setScope] = useState<Scope>(editing?.scope ?? (presetTrip ? "trip" : "truck"));
-  const [truckId, setTruckId] = useState(editing?.truck && editing.trip === null ? String(editing.truck.id) : "");
+  const [truckId, setTruckId] = useState(editing?.truck && editing.trip === null ? String(editing.truck.id) : presetTruckId !== undefined ? String(presetTruckId) : "");
   const [tripId, setTripId] = useState(editing?.trip ? String(editing.trip.id) : presetTrip ? String(presetTrip.id) : "");
   const [loadId, setLoadId] = useState(editing?.loadId ?? "");
   // The two lists of the category: the category, and its subcategory when it has any.

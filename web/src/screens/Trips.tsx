@@ -66,8 +66,10 @@ export function Trips() {
   const { target, clearTarget } = useSession();
   const [openId, setOpenId] = useState<number | null>(() => (target?.kind === "trip" ? target.id : null));
   useEffect(() => {
-    if (target?.kind === "trip") clearTarget();
+    if (target?.kind === "trip" || target?.kind === "build") clearTarget();
   }, [target, clearTarget]);
+  // The first screen and the page of a truck ask for a new trip of it: the list opens with the form over it.
+  const [buildFor, setBuildFor] = useState<number | null>(() => (target?.kind === "build" ? target.id : null));
   const back = useCallback(() => {
     setOpenId(null);
     window.scrollTo(0, 0);
@@ -76,7 +78,7 @@ export function Trips() {
     setOpenId(id);
     window.scrollTo(0, 0);
   }, []);
-  return openId === null ? <TripList onOpen={open} /> : <TripPage id={openId} onBack={back} />;
+  return openId === null ? <TripList buildFor={buildFor} onBuilt={() => setBuildFor(null)} onOpen={open} /> : <TripPage id={openId} onBack={back} />;
 }
 
 // The one that asks something of the owner stands out: a trip its driver has closed waits for his confirmation.
@@ -117,14 +119,14 @@ const fetchWaiting = (): Promise<Trip[]> => fetchTrips({ status: ["closed_by_dri
  * The list of trips, newest first: the number, the truck, the driver, the status and the profit of each. The trips
  * that wait for a confirmation come first, and the first chip of the filter shows them alone, with their number on it.
  */
-function TripList({ onOpen }: { onOpen: (id: number) => void }) {
+function TripList({ buildFor, onBuilt, onOpen }: { buildFor: number | null; onBuilt: () => void; onOpen: (id: number) => void }) {
   const t = useT();
   const { lost, refused } = useSession();
   const [filter, setFilter] = useState<TripFilter>("all");
   const firstPage = useCallback(() => fetchTrips({ status: filterStatuses(filter) }), [filter]);
   const list = useFresh(firstPage);
   const [waiting] = useLoaded(fetchWaiting);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(buildFor !== null);
   const [loadingMore, setLoadingMore] = useState(false);
   const page = isLoaded(list.value) ? list.value : null;
   const waitingTrips = Array.isArray(waiting) ? waiting : [];
@@ -207,13 +209,22 @@ function TripList({ onOpen }: { onOpen: (id: number) => void }) {
         </Button>
       )}
 
-      <Dialog open={creating} onOpenChange={(next) => !next && setCreating(false)}>
+      <Dialog
+        open={creating}
+        onOpenChange={(next) => {
+          if (next) return;
+          setCreating(false);
+          onBuilt();
+        }}
+      >
         <DialogContent>
           {creating && page !== null && (
             <TripForm
               nextNumber={page.nextNumber}
+              presetTruckId={buildFor ?? undefined}
               onDone={(trip) => {
                 setCreating(false);
+                onBuilt();
                 toast(t("trips.created"));
                 onOpen(trip.id);
               }}
@@ -243,6 +254,8 @@ type TripFormProps = {
   editing?: Trip;
   /** What a new trip would be numbered; null when the numbers have run up to the largest a trip may have. */
   nextNumber?: number | null;
+  /** The truck a new trip was asked for. */
+  presetTruckId?: number;
   onDone: (trip: Trip) => void;
 };
 
@@ -251,14 +264,14 @@ type TripFormProps = {
  * in from the driver's card when the driver is picked), the odometer and the number. A trip that has started keeps
  * its truck and its driver: the two lists are then locked.
  */
-function TripForm({ editing, nextNumber, onDone }: TripFormProps) {
+function TripForm({ editing, nextNumber, presetTruckId, onDone }: TripFormProps) {
   const t = useT();
   const { me } = useSession();
   const state = useSubmit();
   const [trucks] = useLoaded(trucksApi.fetch);
   const [drivers] = useLoaded(driversApi.fetch);
   const [inTransit] = useLoaded(fetchInTransit);
-  const [truckId, setTruckId] = useState(editing ? String(editing.truck.id) : "");
+  const [truckId, setTruckId] = useState(editing ? String(editing.truck.id) : presetTruckId !== undefined ? String(presetTruckId) : "");
   const [driverId, setDriverId] = useState(editing ? String(editing.driver.id) : "");
   const [salary, setSalary] = useState(editing ? centsToDollars(Number(editing.salaryMinor)) : "");
   const [odometer, setOdometer] = useState(editing?.odometerStartKm == null ? "" : String(editing.odometerStartKm));

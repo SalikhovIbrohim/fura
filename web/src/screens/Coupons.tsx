@@ -24,6 +24,7 @@ import { readPictures } from "@/coupon-sheet";
 import { exponentIn, grouped, shortMoney } from "@/driver";
 import { formatLiters, parseLiters } from "@/expenses";
 import { useLang, useT } from "@/i18n-context";
+import { cn } from "@/lib/utils";
 import { dayText } from "@/rates";
 import { useSession } from "@/session";
 import { isLoaded, useFresh } from "./Cash";
@@ -40,7 +41,7 @@ import { RequestCard } from "./Requests";
 const READING_DAYS = 3;
 type Step = null | { kind: "reading"; found: number } | { kind: "form"; codes: string[]; known: number } | { kind: "purchases" } | { kind: "date"; purchase: CouponPurchase };
 
-export function CouponRequests() {
+export function CouponRequests({ part }: { part: "requests" | "stock" }) {
   const t = useT();
   const { lost, refused } = useSession();
   const list = useFresh(fetchCouponRequests);
@@ -113,8 +114,7 @@ export function CouponRequests() {
   const known = Array.isArray(currencies) ? currencies : [];
   return (
     <>
-      <h3 className="text-[17px]">{t("drv.coupons.title")}</h3>
-      {requests.length > 0 && (
+      {part === "requests" && requests.length > 0 && (
         <ul className={listClass} aria-label={t("drv.coupons.title")}>
           {requests.map((item) => (
             <RequestCard
@@ -148,7 +148,7 @@ export function CouponRequests() {
           ))}
         </ul>
       )}
-      <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3">
+      <div className={cn("glass-card flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3", part === "requests" && "hidden")}>
         <span className="grid" data-free={freeCount}>
           <span className="text-sm text-muted-foreground">{t("coupons.free")}</span>
           <b className="text-[19px] tabular-nums">{t("expense.liters", { value: formatLiters(freeLitersMilli) })}</b>

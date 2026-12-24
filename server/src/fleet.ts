@@ -1,7 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { lockCompanyMembers } from "./accounts.js";
-import { ID, MAX_MINOR, NAME, Refusal, cleanName, createBody, idOf, minorToNumber, notFound, patchBody, registerList, type Columns } from "./reference.js";
+import { isDay } from "./days.js";
+import { DAY } from "./forms.js";
+import { ID, MAX_MINOR, NAME, Refusal, badRequest, cleanName, createBody, idOf, minorToNumber, notFound, patchBody, registerList, type Columns } from "./reference.js";
 
 /** The reference lists of the fleet and its people: trucks, drivers, clients, intermediaries, cities. See docs/data-model.md, 5.1 and 5.2. */
 
@@ -11,7 +13,9 @@ export type TrailerType = (typeof TRAILER_TYPES)[number];
 /** The most the tanks of one truck may hold, litres. */
 export const TANK_MAX_LITERS = 5_000;
 
-export type Truck = { id: number; plate: string; trailerType: TrailerType; tankLiters: number | null; isActive: boolean };
+/** What the admin may say about a truck; null is "not said yet". The days are the last on which the paper is good. */
+type TruckDetails = { make: string | null; year: number | null; normL100km: number | null; fridgeTankLiters: number | null; insuranceUntil: string | null; inspectionUntil: string | null };
+export type Truck = { id: number; plate: string; trailerType: TrailerType; tankLiters: number | null } & TruckDetails & { isActive: boolean };
 /**
  * A driver's card. `userId` is the member (a Telegram account with the role "driver") who signs in as this driver,
  * with the name the company gives that member; both null while the card has no account.
@@ -36,7 +40,7 @@ const PHONE = { anyOf: [{ type: "string", maxLength: 32, pattern: "^[0-9+() -]*$
 /** A phone as it is stored: without the spaces around it, and none at all when nothing was typed. */
 const cleanPhone = (value: string | null): string | null => (value === null || value.trim() === "" ? null : value.trim());
 
-type TruckBody = { plate?: string; trailerType?: TrailerType; tankLiters?: number | null; isActive?: boolean };
+type TruckBody = { plate?: string; trailerType?: TrailerType; tankLiters?: number | null; isActive?: boolean } & Partial<TruckDetails>;
 type DriverBody = { name?: string; phone?: string | null; defaultSalaryMinor?: number; userId?: number | null; isActive?: boolean };
 type ClientBody = { name?: string; phone?: string | null; isActive?: boolean };
 type SupplierBody = ClientBody;
@@ -62,21 +66,53 @@ async function checkDriverLink(client: pg.PoolClient, companyId: string, columns
 export async function registerFleet(app: FastifyInstance, options: { pool: pg.Pool }) {
   const { pool } = options;
 
-  const truckProperties = { plate: PLATE, trailerType: { type: "string", enum: TRAILER_TYPES }, tankLiters: { anyOf: [{ type: "integer", minimum: 1, maximum: TANK_MAX_LITERS }, { type: "null" }] } };
-  registerList<{ id: string; plate: string; trailer_type: TrailerType; tank_liters: number | null; is_active: boolean }, Truck, TruckBody>(app, pool, {
+  const orNull = (schema: object) => ({ anyOf: [schema, { type: "null" }] });
+  /** A day the calendar has. */
+  const day = (value: string | null): string | null => {
+    if (value !== null && !isDay(value)) throw badRequest();
+    return value;
+  };
+  const truckProperties = { plate: PLATE, trailerType: { type: "string", enum: TRAILER_TYPES }, tankLiters: { anyOf: [{ type: "integer", minimum: 1, maximum: TANK_MAX_LITERS }, { type: "null" }] },
+    make: orNull({ type: "string", maxLength: 40 }),
+    year: orNull({ type: "integer", minimum: 1980, maximum: 2100 }),
+    normL100km: orNull({ type: "integer", minimum: 1, maximum: 200 }),
+    fridgeTankLiters: orNull({ type: "integer", minimum: 1, maximum: 1000 }),
+    insuranceUntil: orNull(DAY),
+    inspectionUntil: orNull(DAY),
+  };
+  registerList<{ id: string; plate: string; trailer_type: TrailerType; tank_liters: number | null; more: Record<string, string | number | null>; is_active: boolean }, Truck, TruckBody>(app, pool, {
     path: "/api/trucks",
     plural: "trucks",
     singular: "truck",
     table: "trucks",
-    select: "SELECT t.id, t.plate, t.trailer_type, (to_jsonb(t) ->> 'tank_liters')::int AS tank_liters, t.is_active FROM trucks t",
+    select: "SELECT t.id, t.plate, t.trailer_type, (to_jsonb(t) ->> 'tank_liters')::int AS tank_liters, to_jsonb(t) AS more, t.is_active FROM trucks t",
     orderBy: "t.is_active DESC, upper(t.plate), t.id",
-    toItem: (row) => ({ id: idOf(row.id), plate: row.plate, trailerType: row.trailer_type, tankLiters: row.tank_liters, isActive: row.is_active }),
+    toItem: (row) => ({
+      id: idOf(row.id),
+      plate: row.plate,
+      trailerType: row.trailer_type,
+      tankLiters: row.tank_liters,
+      // Read out of the row as it is: a database that is being updated may not have the columns yet.
+      make: (row.more.make as string | undefined) ?? null,
+      year: (row.more.year as number | undefined) ?? null,
+      normL100km: (row.more.norm_l_100km as number | undefined) ?? null,
+      fridgeTankLiters: (row.more.fridge_tank_liters as number | undefined) ?? null,
+      insuranceUntil: (row.more.insurance_until as string | undefined) ?? null,
+      inspectionUntil: (row.more.inspection_until as string | undefined) ?? null,
+      isActive: row.is_active,
+    }),
     createBody: createBody(truckProperties, ["plate", "trailerType"]),
     patchBody: patchBody(truckProperties),
     toColumns: (body) => ({
       ...(body.plate !== undefined && { plate: cleanName(body.plate) }),
       ...(body.trailerType !== undefined && { trailer_type: body.trailerType }),
       ...(body.tankLiters !== undefined && { tank_liters: body.tankLiters }),
+      ...(body.make !== undefined && { make: body.make === null || body.make.trim() === "" ? null : cleanName(body.make) }),
+      ...(body.year !== undefined && { year: body.year }),
+      ...(body.normL100km !== undefined && { norm_l_100km: body.normL100km }),
+      ...(body.fridgeTankLiters !== undefined && { fridge_tank_liters: body.fridgeTankLiters }),
+      ...(body.insuranceUntil !== undefined && { insurance_until: day(body.insuranceUntil) }),
+      ...(body.inspectionUntil !== undefined && { inspection_until: day(body.inspectionUntil) }),
       ...(body.isActive !== undefined && { is_active: body.isActive }),
     }),
     // The same plate again, whatever the case of its letters and the spaces in it.

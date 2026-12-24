@@ -21,7 +21,7 @@ type SectionInfo = {
  * The office opens at its cash desk (docs/spec.md, section 17) and keeps the home screen; the owner and the admin have no home
  * screen any more (the bottom bar of a phone holds four sections and the settings, and the summary says more than a
  * greeting did). The money on the drivers' hands has no section of its own for the owner and the admin for the same
- * reason: it is a tab of the cash desk, two taps away like everything else.
+ * reason: it is a tab of the cash desk, two taps away like everything else. So are the debts, a tab of the reports.
  *
  * The closing of the month and the launch day (the opening balances) are the admin's alone, like the people and the
  * reference lists: on a phone they open from the settings. An owner reads through which day the periods are closed
@@ -35,7 +35,7 @@ export const SECTIONS = {
   wallet: { label: "section.wallet", icon: "wallet", roles: ["driver"] },
   cash: { label: "section.cash", icon: "cash", roles: ["admin", "owner"] },
   trips: { label: "section.trips", icon: "truck", roles: ["admin", "owner"] },
-  debts: { label: "section.debts", icon: "debts", roles: ["admin", "owner"] },
+  fuel: { label: "section.fuel", icon: "fuel", roles: ["admin", "owner"] },
   people: { label: "section.people", icon: "people", roles: ["admin"] },
   reference: { label: "section.reference", icon: "book", roles: ["admin"] },
   closing: { label: "section.closing", icon: "calendar", roles: ["admin"] },

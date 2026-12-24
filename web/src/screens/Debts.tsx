@@ -8,13 +8,11 @@ import {
   errorTextKey,
   fetchClientDebt,
   fetchCurrencies,
-  fetchDebts,
   fetchPayment,
   fetchRates,
   incomeTypesApi,
   type ClientDebt,
   type Currency,
-  type Debt,
   type DebtLoad,
   type Payment,
   type PaymentInput,
@@ -42,29 +40,6 @@ import { exponentOf, isLoaded, useFresh } from "./Cash";
 import { HistoryButton, HistoryView } from "./History";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
-/**
- * The debts of the clients: who owes how much and for how long, and the page of the client that is open. A payment
- * is recorded here, corrected, cancelled, and put on the loads by hand when the automatic way (the oldest unpaid load
- * first) is not what happened. Nothing is typed as free text: a client, a date, an income type, currencies and amounts.
- */
-export function Debts() {
-  // A link of the bot opens the page it names (client-<id>); the way back leads to the list, as from any other page.
-  const { target, clearTarget } = useSession();
-  const [openId, setOpenId] = useState<number | null>(() => (target?.kind === "client" ? target.id : null));
-  useEffect(() => {
-    if (target?.kind === "client") clearTarget();
-  }, [target, clearTarget]);
-  const back = useCallback(() => {
-    setOpenId(null);
-    window.scrollTo(0, 0);
-  }, []);
-  const open = useCallback((id: number) => {
-    setOpenId(id);
-    window.scrollTo(0, 0);
-  }, []);
-  return openId === null ? <DebtList onOpen={open} /> : <ClientPage id={openId} onBack={back} />;
-}
-
 /** An amount with its currency: "1 250 000.00 UZS". The sign is said in words beside it, never by a minus. */
 const money = (minor: string, exponent: number, currency: string): string => `${formatAmount(magnitude(minor), exponent)}\u{A0}${currency}`;
 
@@ -78,119 +53,6 @@ function Notice({ children }: { children: ReactNode }) {
 /** The first of the lists that did not load, as the text to show; null when all of them did (or are still loading). */
 const failed = (...lists: unknown[]): TextKey | null => (lists.find((list) => typeof list === "string") as TextKey | undefined) ?? null;
 
-/** The list: one line per client and currency, the longest unpaid first, with the totals in dollars above it. */
-function DebtList({ onOpen }: { onOpen: (clientId: number) => void }) {
-  const t = useT();
-  const [overdueOnly, setOverdueOnly] = useState(false);
-  const fetcher = useCallback(() => fetchDebts({ overdue: overdueOnly }), [overdueOnly]);
-  const list = useFresh(fetcher);
-  const [currencies] = useLoaded(fetchCurrencies);
-  const [paying, setPaying] = useState(false);
-  const page = isLoaded(list.value) ? list.value : null;
-  const known = Array.isArray(currencies) ? currencies : [];
-  const ready = page !== null && Array.isArray(currencies);
-
-  return (
-    <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.debts")}>
-      <Button type="button" disabled={!ready} onClick={() => setPaying(true)}>
-        <Icon name="plus" size={18} />
-        {t("debts.pay")}
-      </Button>
-      <label className="flex cursor-pointer items-center justify-between gap-3 text-[15px]">
-        <span>{t("debts.overdueOnly")}</span>
-        <Switch checked={overdueOnly} onCheckedChange={setOverdueOnly} aria-label={t("debts.overdueOnly")} />
-      </label>
-
-      <LoadState value={list.value} onRetry={list.reload} />
-      {page !== null && (
-        <>
-          <div className="glass-card grid gap-2 rounded-[26px] px-4 py-4" role="group" aria-label={t("debts.totals")} data-totals>
-            <h3 className="text-[17px]">{t("debts.totals")}</h3>
-            <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1.5 text-[15px]">
-              <dt className="text-muted-foreground">{t("debts.totals.owed")}</dt>
-              <dd className="text-right font-bold whitespace-nowrap tabular-nums" data-total="owed">
-                {t("cash.usd", { amount: formatAmount(page.totals.owedUsdMinor, 2) })}
-              </dd>
-              <dt className="text-muted-foreground">{t("debts.totals.prepaid")}</dt>
-              <dd className="text-right whitespace-nowrap tabular-nums" data-total="prepaid">
-                {t("cash.usd", { amount: formatAmount(page.totals.prepaidUsdMinor, 2) })}
-              </dd>
-              {page.totals.currencies.map((total) => (
-                <div key={total.currency} className="contents" data-total={total.currency}>
-                  <dt className="text-muted-foreground">
-                    {total.currency} · {t(balanceKey(total.balanceMinor))}
-                  </dt>
-                  <dd className="text-right tabular-nums [overflow-wrap:anywhere]">{formatAmount(magnitude(total.balanceMinor), exponentOf(known, total.currency))}</dd>
-                </div>
-              ))}
-            </dl>
-            <p className="text-[13px] text-muted-foreground">
-              {t("debts.dueDays", { days: page.dueDays })}
-            </p>
-          </div>
-
-          {page.debts.length === 0 ? (
-            <p className="text-muted-foreground">{t(overdueOnly ? "debts.emptyOverdue" : "debts.empty")}</p>
-          ) : (
-            <ul className={listClass}>
-              {page.debts.map((debt) => (
-                <DebtRow key={`${debt.client.id}:${debt.currency}`} debt={debt} exponent={exponentOf(known, debt.currency)} onOpen={() => onOpen(debt.client.id)} />
-              ))}
-            </ul>
-          )}
-        </>
-      )}
-
-      <Dialog open={paying} onOpenChange={(next) => !next && setPaying(false)}>
-        <DialogContent>
-          {paying && ready && (
-            <PaymentForm
-              settings={page}
-              currencies={known}
-              onDone={(payment) => {
-                setPaying(false);
-                toast(t("payments.saved"));
-                onOpen(payment.client.id);
-              }}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-    </section>
-  );
-}
-
-/** A line of the list: the client, what is owed (or paid ahead) in the currency and in dollars, how old the oldest unpaid load is. */
-function DebtRow({ debt, exponent, onOpen }: { debt: Debt; exponent: number; onOpen: () => void }) {
-  const t = useT();
-  const prepaid = isNegative(debt.balanceMinor);
-  return (
-    <li data-debt={`${debt.client.id}:${debt.currency}`} data-overdue={debt.overdue || undefined}>
-      <button type="button" className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)] gap-1 px-4 py-3 text-left -outline-offset-2 active:bg-muted" onClick={onOpen}>
-        <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-          <span className="min-w-0 font-semibold [overflow-wrap:break-word]">{debt.client.name}</span>
-          <span className={cn("ml-auto text-right font-semibold tabular-nums [overflow-wrap:anywhere]", prepaid && "text-success")}>{money(debt.balanceMinor, exponent, debt.currency)}</span>
-        </span>
-        <span className="flex flex-wrap items-baseline justify-between gap-x-3 text-[13px] text-muted-foreground">
-          <span>{t(balanceKey(debt.balanceMinor))}</span>
-          {debt.currency !== "USD" && <span className="ml-auto whitespace-nowrap tabular-nums">{t("cash.usd", { amount: formatAmount(magnitude(debt.usdMinor), 2) })}</span>}
-        </span>
-        {debt.oldestDays !== null && (
-          <span className="text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
-            {t("debts.oldest", { days: debt.oldestDays })} · {t("debts.unpaidLoads", { count: debt.unpaidLoads })}
-          </span>
-        )}
-        {(debt.overdue || !isZero(debt.unallocatedMinor)) && (
-          <span className="flex flex-wrap items-center gap-1.5">
-            {debt.overdue && <Badge variant="destructive">{t("debts.badge.overdue")}</Badge>}
-            {!isZero(debt.unallocatedMinor) && <Badge variant="secondary">{t("debts.badge.prepaid")}</Badge>}
-          </span>
-        )}
-      </button>
-    </li>
-  );
-}
-
 /** The window that is open on the page of a client. */
 type Open = null | { kind: "pay" } | { kind: "edit"; payment: Payment } | { kind: "menu"; payment: Payment } | { kind: "allocate"; payment: Payment };
 
@@ -200,10 +62,12 @@ function loadTitle(load: Pick<DebtLoad, "fromCity" | "toCity">, t: ReturnType<ty
 }
 
 /**
- * The page of a client: for every currency the figures of the debt, the loads that are not paid in full (the oldest
+ * The page of a client: his debt, and his payments, which are recorded here, corrected, cancelled, and put on the loads
+ * by hand when the automatic way (the oldest unpaid load first) is not what happened. Nothing is typed as free text.
+ * For every currency the figures of the debt, the loads that are not paid in full (the oldest
  * first) and the payments (the newest first). Every figure comes from the server.
  */
-function ClientPage({ id, onBack }: { id: number; onBack: () => void }) {
+export function ClientPage({ id, onBack }: { id: number; onBack: () => void }) {
   const t = useT();
   const fetcher = useCallback(() => fetchClientDebt(id), [id]);
   const page = useFresh(fetcher);

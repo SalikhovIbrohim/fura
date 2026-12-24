@@ -16,14 +16,15 @@ export type PeriodPreset = (typeof PERIOD_PRESETS)[number];
 /** The longest period the server takes: five years, with their leap days. */
 export const PERIOD_MAX_DAYS = 1827;
 
-/**
- * What a person has the reports set to: the tab, the period (a ready span, or two days picked by hand), what the
- * expenses are narrowed to, and the trip whose lines are open.
- */
-export type ReportsView = { tab: ReportName; preset: PeriodPreset; custom: ReportPeriod | null; filter: ExpensesFilter; openedTrip: number | null };
+/** The tabs of the reports, in their order. The report of the trips has no tab: they have a section, and its file is offered beside that of the trucks. */
+export const REPORT_TABS = ["summary", "trucks", "debts", "expenses"] as const satisfies readonly ReportName[];
+export type ReportTab = (typeof REPORT_TABS)[number];
 
-/** Where the reports open: the summary, this month, every expense. */
-export const FIRST_VIEW: ReportsView = { tab: "summary", preset: "month", custom: null, filter: {}, openedTrip: null };
+/** What a person has the reports set to: the tab, the period (a ready span, or two days picked by hand) and the truck whose page is open. */
+export type ReportsView = { tab: ReportTab; preset: PeriodPreset; custom: ReportPeriod | null; truckId: number | null };
+
+/** Where the reports open: the summary, this month. */
+export const FIRST_VIEW: ReportsView = { tab: "summary", preset: "month", custom: null, truckId: null };
 
 /**
  * The view the reports were left with, for as long as the page lives. A row of a report leads to the page of a trip,
@@ -39,22 +40,15 @@ export function keepReportsView(owner: string, view: ReportsView): void {
   kept = { owner, view };
 }
 
-/**
- * Another span is picked. The days by hand start from the period that was on the screen (`shown`). The lines of a
- * trip are those of a period: with another one they are closed.
- */
+/** Another span is picked. The days by hand start from the period that was on the screen (`shown`). */
 export const withPreset = (view: ReportsView, preset: PeriodPreset, shown: ReportPeriod): ReportsView => ({
   ...view,
   preset,
   custom: preset === "custom" ? shown : view.custom,
-  openedTrip: null,
 });
 
 /** Two good days are picked by hand. */
-export const withCustom = (view: ReportsView, custom: ReportPeriod): ReportsView => ({ ...view, custom, openedTrip: null });
-
-/** A truck of the report of the trucks opens the expenses of that truck, for the same period. */
-export const withExpensesOf = (view: ReportsView, truckId: number): ReportsView => ({ ...view, tab: "expenses", filter: { truckId } });
+export const withCustom = (view: ReportsView, custom: ReportPeriod): ReportsView => ({ ...view, custom });
 
 /** The period of a view on a day: the ready span counted from that day, or the days picked by hand. */
 export const periodOfView = (view: ReportsView, today: string): ReportPeriod =>
@@ -148,15 +142,3 @@ export function signOf(minor: string): -1 | 0 | 1 {
   if (/^-?0*$/.test(minor)) return 0;
   return minor.startsWith("-") ? -1 : 1;
 }
-
-/** What a figure of expense takes off a profit, as a signed figure to show: an expense of 500 reads as minus 500. */
-export function negated(minor: string): string {
-  if (signOf(minor) === 0) return "0";
-  return minor.startsWith("-") ? minor.slice(1) : `-${minor}`;
-}
-
-/** The one currency a sum is in, or null when it is in several (or in none): only then is its own amount shown. */
-export const singleCurrency = (amounts: readonly ReportMoney[]): ReportMoney | null => (amounts.length === 1 ? amounts[0]! : null);
-
-/** The key of the word for a line under a trip. */
-export const tripRowKey = (kind: TripRow["kind"]): TextKey => `reports.row.${kind}`;

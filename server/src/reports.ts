@@ -299,7 +299,7 @@ export function periodOf(from: unknown, to: unknown): Period {
 // The summary
 
 /** The lines of income, of expense and of exchange difference of the documents of a span of days. */
-const PROFIT_LINES = `
+export const PROFIT_LINES = `
     FROM entry_lines l
     JOIN documents d ON d.id = l.document_id
     LEFT JOIN expense_categories c ON c.company_id = l.company_id AND c.id = l.category_id

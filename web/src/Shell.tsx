@@ -6,6 +6,8 @@ import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+export type Waiting = Partial<Record<SectionKey, number>>;
+
 type Props = {
   me: Me;
   /** The sections this person has, in the order of the menu. */
@@ -13,6 +15,8 @@ type Props = {
   /** The buttons of the bottom bar of a phone. */
   tabs: readonly SectionKey[];
   active: SectionKey;
+  /** How many matters wait for the person in a section: a red number on its button. */
+  waiting: Waiting;
   onOpen: (key: SectionKey) => void;
   /** A section opened from the settings on a phone, not on the bottom bar: the way back. */
   onBack?: () => void;
@@ -38,12 +42,18 @@ function Brand({ appName }: { appName: string }) {
   );
 }
 
+const Count = ({ count, className }: { count: number; className?: string }) => (
+  <span aria-hidden="true" className={cn("grid h-[17px] min-w-[17px] place-items-center rounded-full bg-destructive px-1 text-[10.5px] leading-none font-bold text-white", className)} data-count={count}>
+    {count > 99 ? "99+" : count}
+  </span>
+);
+
 /**
  * One frame for every screen. On a phone the page runs edge to edge (under the bars of Telegram in full screen) and a
  * capsule of glass at the bottom holds the sections, a lens under the chosen one. On a computer a menu of glass on the
  * left (the name of the app, the sections, who is signed in) and a header with the section and the way out.
  */
-export function Shell({ me, sections, tabs, active, onOpen, onBack, onSignOut, children }: Props) {
+export function Shell({ me, sections, tabs, active, waiting, onOpen, onBack, onSignOut, children }: Props) {
   const t = useT();
   const appName = me.company.appName;
   const title = t(SECTIONS[active].label);
@@ -92,6 +102,7 @@ export function Shell({ me, sections, tabs, active, onOpen, onBack, onSignOut, c
             >
               <Icon name={SECTIONS[key].icon} size={20} />
               {t(SECTIONS[key].label)}
+              {waiting[key] ? <Count count={waiting[key]} className="ml-auto" /> : null}
             </button>
           ))}
         </nav>
@@ -149,7 +160,7 @@ export function Shell({ me, sections, tabs, active, onOpen, onBack, onSignOut, c
       <div className="tg-title" aria-hidden="true" data-shown={titleGone || undefined}>
         {title}
       </div>
-      <TabBar tabs={tabs} active={activeTab} onOpen={onOpen} />
+      <TabBar tabs={tabs} active={activeTab} waiting={waiting} onOpen={onOpen} />
     </div>
   );
 }
@@ -158,7 +169,7 @@ export function Shell({ me, sections, tabs, active, onOpen, onBack, onSignOut, c
  * The bottom bar of a phone: a capsule of glass over the bottom of the page, the lens sliding under the chosen button.
  * Not on a computer, which has the menu on the left.
  */
-function TabBar({ tabs, active, onOpen }: { tabs: readonly SectionKey[]; active: SectionKey; onOpen: (key: SectionKey) => void }) {
+function TabBar({ tabs, active, waiting, onOpen }: { tabs: readonly SectionKey[]; active: SectionKey; waiting: Waiting; onOpen: (key: SectionKey) => void }) {
   const t = useT();
   const bar = useRef<HTMLElement>(null);
   const [lens, setLens] = useState<{ left: number; width: number } | null>(null);
@@ -197,6 +208,7 @@ function TabBar({ tabs, active, onOpen }: { tabs: readonly SectionKey[]; active:
             key={key}
             type="button"
             data-tab={key}
+            aria-label={waiting[key] ? t("nav.waiting", { section: t(SECTIONS[key].label), count: waiting[key] }) : undefined}
             aria-current={key === active ? "page" : undefined}
             className={cn(
               "relative z-[1] flex min-w-0 cursor-pointer flex-col items-center justify-center gap-[3px] rounded-[27px] text-[10.5px] font-semibold tracking-[.01em] text-muted-foreground -outline-offset-2 transition-colors",
@@ -207,7 +219,10 @@ function TabBar({ tabs, active, onOpen }: { tabs: readonly SectionKey[]; active:
             )}
             onClick={() => onOpen(key)}
           >
-            <Icon name={SECTIONS[key].icon} size={23} />
+            <span className="relative">
+              <Icon name={SECTIONS[key].icon} size={23} />
+              {waiting[key] ? <Count count={waiting[key]} className="absolute -top-1.5 left-3.5" /> : null}
+            </span>
             <span className="max-w-full truncate px-0.5">{t(SECTIONS[key].label)}</span>
           </button>
         ))}

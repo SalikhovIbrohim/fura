@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { errorTextKey, fetchMe, isApiError, saveLang, signOut, switchRole, type Me, type Role } from "./api";
+import { useAttention } from "./attention";
 import { guessLang, type Lang, type TextKey } from "./i18n";
 import { I18nProvider, useT } from "./i18n-context";
 import { mayRestoreSession, pendingInvite } from "./invite-code";
@@ -278,10 +279,12 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
   const onBack = tabs.includes(active) ? undefined : back;
   useTelegramBackButton(onBack);
 
+  const waiting = useAttention(me.role === "owner" || me.role === "admin", active);
+
   const Screen = SECTION_SCREENS[active];
   return (
     <SessionProvider value={session}>
-      <Shell me={me} sections={sections} tabs={tabs} active={active} onOpen={open} onBack={onBack} onSignOut={onSignOut}>
+      <Shell me={me} sections={sections} tabs={tabs} active={active} waiting={waiting} onOpen={open} onBack={onBack} onSignOut={onSignOut}>
         <Screen />
       </Shell>
     </SessionProvider>

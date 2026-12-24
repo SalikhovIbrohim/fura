@@ -4,11 +4,11 @@ import {
   decideMoneyRequest,
   decidePaymentRequest,
   errorTextKey,
+  fetchCash,
   fetchCurrencies,
   fetchMoneyRequests,
   fetchOdometers,
   fetchPaymentRequests,
-  fetchSupplierDebts,
   issueMoneyRequest,
   paySupplier,
   rejectOdometer,
@@ -16,9 +16,10 @@ import {
   type MoneyRequest,
   type SupplierDebt,
 } from "@/api";
-import { formatAmount, newId } from "@/cash";
+import { newId } from "@/cash";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import { exponentIn, grouped, shortMoney } from "@/driver";
 import { formatLiters } from "@/expenses";
@@ -27,7 +28,7 @@ import { useLang, useT } from "@/i18n-context";
 import { dayText } from "@/rates";
 import { localName } from "@/reference";
 import { useSession } from "@/session";
-import { exponentOf, useFresh } from "./Cash";
+import { useFresh } from "./Cash";
 import { ClaimsToDecide } from "./Claims";
 import { CouponRequests } from "./Coupons";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
@@ -169,76 +170,52 @@ function Odometers() {
   );
 }
 
-/** What is owed to the intermediaries, per intermediary, and the one button that pays one of them everything. */
-function SupplierDebts({ currencies }: { currencies: readonly Currency[] }) {
+/** What is owed to one intermediary: for whom he paid, and the button that pays him all of it. */
+export function SupplierSheet({ debt, currencies, onDone }: { debt: SupplierDebt; currencies: readonly Currency[]; onDone: () => void }) {
   const t = useT();
   const lang = useLang();
   const { lost, refused } = useSession();
-  const debts = useFresh(fetchSupplierDebts);
-  const [asking, setAsking] = useState<number | null>(null);
+  const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
-  // The ids of a payment are made once per intermediary and kept until it is through: sent twice, written once.
-  const [ids, setIds] = useState<Record<string, { documentId: string; expenseId: string }>>({});
-  const money = (amountMinor: string, currency: string) => `${formatAmount(amountMinor, exponentOf(currencies, currency))} ${currency}`;
+  // The ids of a payment are made once and kept until it is through: sent twice, written once.
+  const [ids] = useState(() => debt.records.map((record) => ({ requestId: record.id, documentId: newId(), expenseId: newId() })));
+  const money = (amountMinor: string, currency: string) => shortMoney(amountMinor, exponentIn(currencies, currency), currency, lang);
 
-  async function pay(debt: SupplierDebt) {
-    const known = { ...ids };
-    for (const record of debt.records) known[record.id] ??= { documentId: newId(), expenseId: newId() };
-    setIds(known);
+  async function pay() {
     setBusy(true);
     try {
-      await paySupplier(debt.supplier.id, { docDate: new Date().toISOString().slice(0, 10), items: debt.records.map((record) => ({ requestId: record.id, ...known[record.id]! })) });
+      const { today } = await fetchCash();
+      await paySupplier(debt.supplier.id, { docDate: today, items: ids });
       toast(t("supplier.paidDone"));
-      setAsking(null);
     } catch (caught) {
       if (lost(caught)) return;
       await refused(caught);
       toast(t(errorTextKey(caught)), "error");
-    } finally {
-      setBusy(false);
-      debts.refresh();
     }
+    onDone();
   }
 
-  if (!Array.isArray(debts.value) || debts.value.length === 0) return null;
   return (
-    <>
-      <h3 className="text-[18px]">{t("supplier.debts.title")}</h3>
-      <ul className={listClass} aria-label={t("supplier.debts.title")}>
-        {debts.value.map((debt) => (
-          <li key={debt.supplier.id} className="grid gap-2 px-4 py-3" data-supplier={debt.supplier.id}>
-            <span className="font-semibold">{debt.supplier.name}</span>
-            <p className="font-semibold tabular-nums">{t("supplier.debts.total", { amount: debt.totals.map((total) => money(total.amountMinor, total.currency)).join(" + ") })}</p>
-            <ul className="grid gap-1 text-sm text-muted-foreground">
-              {debt.records.map((record) => (
-                <li key={record.id} className="flex flex-wrap justify-between gap-x-3">
-                  <span>
-                    {record.driver.name} · {record.trip.truckPlate} · {localName(record.category, lang)}
-                  </span>
-                  <span className="tabular-nums">{money(record.amountMinor, record.currency)}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="flex flex-wrap gap-2">
-              {asking === debt.supplier.id ? (
-                <>
-                  <Button type="button" size="sm" disabled={busy} onClick={() => void pay(debt)}>
-                    {t("supplier.payConfirm")}
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setAsking(null)}>
-                    {t("common.close")}
-                  </Button>
-                </>
-              ) : (
-                <Button type="button" size="sm" onClick={() => setAsking(debt.supplier.id)}>
-                  {t("supplier.payAll")}
-                </Button>
-              )}
-            </div>
+    <div className="grid gap-4" data-supplier={debt.supplier.id}>
+      <DialogTitle className="text-[21px]">{debt.supplier.name}</DialogTitle>
+      <DialogDescription className="text-[17px] font-semibold text-foreground tabular-nums">{t("supplier.debts.total", { amount: debt.totals.map((total) => money(total.amountMinor, total.currency)).join(" + ") })}</DialogDescription>
+      <ul className={listClass}>
+        {debt.records.map((record) => (
+          <li key={record.id} className="flex items-baseline justify-between gap-3 px-4 py-2.5 text-[15px]">
+            <span className="grid min-w-0">
+              <span className="font-medium">{localName(record.category, lang)}</span>
+              <span className="text-[13.5px] text-muted-foreground">
+                {record.driver.name}, {record.trip.truckPlate}
+              </span>
+            </span>
+            <span className="flex-none font-semibold tabular-nums">{money(record.amountMinor, record.currency)}</span>
           </li>
         ))}
       </ul>
-    </>
+      <Button type="button" size="lg" disabled={busy} onClick={() => (asking ? void pay() : setAsking(true))}>
+        {t(asking ? "supplier.payConfirm" : "supplier.payAll")}
+      </Button>
+    </div>
   );
 }
 
@@ -263,7 +240,7 @@ export function OwnerRequests() {
       <ClaimsToDecide />
       <Settlements decides />
       <MoneyRequests key={version} decides />
-      <CouponRequests />
+      <CouponRequests part="requests" />
       <h3 className="text-[17px]">{t("request.waiting")}</h3>
       <LoadState value={list.value} onRetry={list.reload} />
       {Array.isArray(list.value) && list.value.length === 0 && <p className="text-muted-foreground">{t("request.none")}</p>}
@@ -291,7 +268,6 @@ export function OwnerRequests() {
         </ul>
       )}
       <Odometers />
-      <SupplierDebts currencies={known} />
     </div>
   );
 }

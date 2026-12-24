@@ -22,7 +22,7 @@ const LISTS: PlainList[] = [
     table: "trucks",
     names: ["plate"],
     create: { plate: "  01 A 111 AA ", trailerType: "tent" },
-    created: { plate: "01 A 111 AA", trailerType: "tent", tankLiters: null, isActive: true },
+    created: { plate: "01 A 111 AA", trailerType: "tent", tankLiters: null, make: null, year: null, normL100km: null, fridgeTankLiters: null, insuranceUntil: null, inspectionUntil: null, isActive: true },
     change: { plate: "01 A 112 AA", trailerType: "ref" },
     another: () => ({ plate: newPlate(), trailerType: "tent" }),
     bad: [
@@ -227,7 +227,7 @@ describe("the reference lists of the fleet and its people", () => {
     it("shows nothing but the plate, the trailer and whether the truck works: no driver belongs to a truck", async () => {
       const truck = await add(TRUCKS, { plate: newPlate(), trailerType: "ref" });
 
-      expect(Object.keys(truck).sort()).toEqual(["id", "isActive", "plate", "tankLiters", "trailerType"]);
+      expect(Object.keys(truck).sort()).toEqual(["fridgeTankLiters", "id", "inspectionUntil", "insuranceUntil", "isActive", "make", "normL100km", "plate", "tankLiters", "trailerType", "year"]);
     });
   });
 
