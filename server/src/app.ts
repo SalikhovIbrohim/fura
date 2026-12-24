@@ -24,6 +24,7 @@ import { createNotifier, registerNotifications, startDailyCheck } from "./notifi
 import { registerOpening } from "./opening.js";
 import { createOutboxWorker, type OutboxRow, type OutboxWorker } from "./outbox.js";
 import { isApiPath, loggableUrl, pathnameOf } from "./paths.js";
+import { registerBuild } from "./build.js";
 import { registerOverview } from "./overview.js";
 import { registerPayments } from "./payments.js";
 import { createProofs, registerProofs } from "./proofs.js";
@@ -384,6 +385,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerMoneyRequests(app, { pool: database.pool, now, timeZone });
   await registerCoupons(app, { pool: database.pool, now, timeZone });
   await registerRoad(app, { pool: database.pool, now, timeZone });
+  await registerBuild(app, { pool: database.pool, now, timeZone });
   await registerOverview(app, { pool: database.pool, now, timeZone });
   await registerProofs(app, { pool: database.pool, now, timeZone, proofs, webhookSecret, webhook, otherUpdates });
   await registerHistory(app, { pool: database.pool });

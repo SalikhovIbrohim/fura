@@ -424,6 +424,13 @@ export async function reopenAfterTopUp(client: pg.PoolClient, acting: Acting, ad
   if (found.rows[0]) await undo(client, acting, found.rows[0].id);
 }
 
+/** Whether the company works in rounds from Tashkent to Tashkent (company_settings.round_trips). */
+export async function roundTrips(db: Queryable, companyId: string | number): Promise<boolean> {
+  // Read through the row as JSON: a server started against a database that is still being migrated (the tests of the
+  // migrations do it) finds no such column, and that is a company that does not work in rounds yet.
+  return (await db.query<{ round_trips: boolean | null }>("SELECT (to_jsonb(s) ->> 'round_trips')::boolean AS round_trips FROM company_settings s WHERE company_id = $1", [companyId])).rows[0]?.round_trips ?? false;
+}
+
 /** Before a trip is confirmed: nothing of the driver's is left to settle. `whole`: the company works in rounds, and the wallet has to be empty. */
 export async function requireSettled(client: pg.PoolClient, companyId: string, driverId: string, today: string, whole: boolean): Promise<void> {
   const standing = await standingOf(client, companyId, driverId, today);

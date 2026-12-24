@@ -3,9 +3,9 @@ import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
 import { heldBy, usdOf } from "./driver-money.js";
-import { LITERS, ODOMETER, categoryRule, driverCategories, recordDriverExpense, requireDriverCategory, saveFuel, toMyExpense, tripInTransit, type DriverCategoryOption, type MyExpense } from "./expenses.js";
+import { LITERS, categoryRule, driverCategories, recordDriverExpense, requireDriverCategory, saveFuel, toMyExpense, tripInTransit, type DriverCategoryOption, type MyExpense } from "./expenses.js";
 import { expenseRowOf } from "./expense-view.js";
-import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency, ODOMETER } from "./forms.js";
 import { postDocument, type Acting } from "./journal.js";
 import { askForShortfall, dropShortfall } from "./money-requests.js";
 import { note } from "./notify.js";
@@ -52,6 +52,8 @@ import { requireDriver, sessionDriver, type SessionDriver } from "./wallet.js";
  *     The owner pays the intermediary at once for the records he names (each pending, of that intermediary): each
  *     becomes an expense of its trip paid from the cash desk, as `pay` above, in one transaction.
  *   The ordinary list (GET /api/payment-requests) leaves the records of intermediaries out.
+ *   The commission of a dispatcher (migration 0030, load-parts.ts) is such a record with its load. The driver is not
+ *   shown it, and is not offered a dispatcher as an intermediary.
  */
 
 export const REQUEST_STATUSES = ["pending", "approved", "rejected", "cancelled", "paid"] as const;
@@ -232,11 +234,11 @@ export async function createRequest(client: pg.PoolClient, acting: Acting, drive
   return { created: true, request: (await requestOf(client, companyId, body.id))! };
 }
 
-type Locked = { id: string; status: RequestStatus; driver_id: string; trip_id: string; truck_id: string; category_id: string; supplier_id: string | null; currency_code: string; amount_minor: string; liters_milli: string | null; odometer_km: number | null; expense_id: string | null };
+type Locked = { id: string; status: RequestStatus; driver_id: string; trip_id: string; truck_id: string; category_id: string; supplier_id: string | null; load_id: string | null; currency_code: string; amount_minor: string; liters_milli: string | null; odometer_km: number | null; expense_id: string | null };
 
 async function lockRequest(client: pg.PoolClient, companyId: string, id: string): Promise<Locked> {
   const found = await client.query<Locked>(
-    "SELECT id, status, driver_id, trip_id, truck_id, category_id, supplier_id, currency_code, amount_minor::text AS amount_minor, liters_milli::text AS liters_milli, odometer_km, expense_id FROM payment_requests WHERE company_id = $1 AND id = $2 FOR UPDATE",
+    "SELECT id, status, driver_id, trip_id, truck_id, category_id, supplier_id, load_id, currency_code, amount_minor::text AS amount_minor, liters_milli::text AS liters_milli, odometer_km, expense_id FROM payment_requests WHERE company_id = $1 AND id = $2 FOR UPDATE",
     [companyId, id],
   );
   if (!found.rows[0]) throw notFound();
@@ -347,15 +349,15 @@ export async function payRequest(client: pg.PoolClient, acting: Acting, id: stri
     tripId: locked.trip_id,
     truckId: locked.truck_id,
     lines: [
-      { account: "expense", currency, amountMinor: BigInt(amountMinor), categoryId: locked.category_id, tripId: locked.trip_id, truckId: locked.truck_id },
+      { account: "expense", currency, amountMinor: BigInt(amountMinor), categoryId: locked.category_id, tripId: locked.trip_id, truckId: locked.truck_id, ...(locked.load_id !== null && { loadId: locked.load_id }) },
       { account: "cash", currency, amountMinor: -BigInt(amountMinor) },
     ],
   });
   const inserted = await client.query(
-    `INSERT INTO expenses (id, company_id, document_id, doc_kind, category_id, paid_from, scope, trip_id, truck_id, amount_minor, currency_code, created_at, created_by)
-     VALUES ($1, $2, $3, 'cash_expense', $4, 'cash', 'trip', $5, $6, $7, $8, $9, $10)
+    `INSERT INTO expenses (id, company_id, document_id, doc_kind, category_id, paid_from, scope, trip_id, truck_id, load_id, amount_minor, currency_code, created_at, created_by)
+     VALUES ($1, $2, $3, 'cash_expense', $4, 'cash', 'trip', $5, $6, $7, $8, $9, $10, $11)
      ON CONFLICT DO NOTHING`,
-    [body.expenseId, companyId, body.documentId, locked.category_id, locked.trip_id, locked.truck_id, amountMinor, currency, acting.at, acting.actor],
+    [body.expenseId, companyId, body.documentId, locked.category_id, locked.trip_id, locked.truck_id, locked.load_id, amountMinor, currency, acting.at, acting.actor],
   );
   if (inserted.rowCount !== 1) throw conflict("id_conflict");
   const liters = body.litersMilli ?? locked.liters_milli;
@@ -368,7 +370,7 @@ export async function payRequest(client: pg.PoolClient, acting: Acting, id: stri
 export type SupplierDebt = { supplier: { id: number; name: string }; totals: { currency: string; amountMinor: string }[]; records: PaymentRequest[] };
 
 export async function supplierDebts(db: Queryable, companyId: string): Promise<SupplierDebt[]> {
-  const rows = (await db.query<RequestRow>(`${REQUESTS_SQL} AND s.id IS NOT NULL AND r.status = 'pending' ORDER BY lower(s.name), s.id, r.created_at, r.id`, [companyId])).rows;
+  const rows = (await db.query<RequestRow>(`${REQUESTS_SQL} AND s.id IS NOT NULL AND r.status IN ('pending', 'approved') ORDER BY lower(s.name), s.id, r.created_at, r.id`, [companyId])).rows;
   const debts = new Map<string, SupplierDebt>();
   for (const row of rows) {
     const record = toRequest(row);
@@ -467,7 +469,7 @@ export async function registerRequests(app: FastifyInstance, options: RequestRou
     const tripLeaf = (item: DriverCategoryOption) => item.subcategories.length > 0 || ("scope" in item && item.scope === "trip");
     const supplierCategories: DriverCategoryOption[] = trip ? (await driverCategories(pool, companyId, trip, "supplier")).filter(tripLeaf) : [];
     const suppliers = trip
-      ? (await pool.query<{ id: string; name: string }>("SELECT id, name FROM suppliers WHERE company_id = $1 AND is_active ORDER BY lower(name), id", [companyId])).rows.map((row) => ({ id: Number(row.id), name: row.name }))
+      ? (await pool.query<{ id: string; name: string }>("SELECT id, name FROM suppliers WHERE company_id = $1 AND is_active AND NOT is_dispatcher ORDER BY lower(name), id", [companyId])).rows.map((row) => ({ id: Number(row.id), name: row.name }))
       : [];
     return { trip: trip ? { id: Number(trip.id), number: trip.number, truckPlate: trip.plate } : null, categories, supplierCategories, suppliers };
   });
@@ -475,7 +477,7 @@ export async function registerRequests(app: FastifyInstance, options: RequestRou
   app.get("/api/me/payment-requests", drivers, async (request, reply) => {
     const driver = await driverOf(request, reply);
     if (!driver) return reply;
-    const rows = await pool.query<RequestRow>(`${REQUESTS_SQL} AND r.driver_id = $2 ORDER BY r.created_at DESC, r.id LIMIT 50`, [request.auth!.company.id, driver.id]);
+    const rows = await pool.query<RequestRow>(`${REQUESTS_SQL} AND r.driver_id = $2 AND r.load_id IS NULL ORDER BY r.created_at DESC, r.id LIMIT 50`, [request.auth!.company.id, driver.id]);
     return { requests: rows.rows.map(toRequest) };
   });
 

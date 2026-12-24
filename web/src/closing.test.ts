@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MyTripSummary, TripStatus } from "./api";
-import { distanceKm, endReading, filterStatuses, magnitude, mayWriteTrip, salaryLabel, salaryState, TRIP_FILTERS, tripNews, waitingFirst } from "./closing";
+import { distanceKm, endReading, magnitude, mayWriteTrip, salaryLabel, salaryState, tripNews } from "./closing";
 
 const mine = (id: number, status: TripStatus): MyTripSummary => ({
   id,
@@ -50,26 +50,6 @@ describe("the odometer at the end of a trip", () => {
     expect(distanceKm({ odometerStartKm: 250000, odometerEndKm: 252400 })).toBe(2400);
     expect(distanceKm({ odometerStartKm: 250000, odometerEndKm: null })).toBeNull();
     expect(distanceKm({ odometerStartKm: null, odometerEndKm: 252400 })).toBeNull();
-  });
-});
-
-describe("the list of trips", () => {
-  const trip = (id: number, status: TripStatus) => ({ id, status });
-
-  it("offers the trips that wait for a confirmation as its first filter", () => {
-    expect(TRIP_FILTERS[0]).toBe("closed_by_driver");
-    expect([...TRIP_FILTERS].sort()).toEqual(["all", "closed_by_driver", "confirmed", "created", "in_transit"]);
-    expect(filterStatuses("all")).toBeUndefined();
-    expect(filterStatuses("closed_by_driver")).toEqual(["closed_by_driver"]);
-  });
-
-  it("puts those that wait first and shows none of them twice", () => {
-    const waiting = [trip(4, "closed_by_driver"), trip(2, "closed_by_driver")];
-    const page = [trip(6, "in_transit"), trip(5, "confirmed"), trip(4, "closed_by_driver"), trip(3, "created"), trip(2, "closed_by_driver"), trip(1, "confirmed")];
-    expect(waitingFirst(waiting, page).map((item) => item.id)).toEqual([4, 2, 6, 5, 3, 1]);
-    // A trip that was closed after the waiting ones were read is not shown out of its place: the next reading brings it up.
-    expect(waitingFirst([], page).map((item) => item.id)).toEqual([6, 5, 3, 1]);
-    expect(waitingFirst(waiting, [])).toEqual(waiting);
   });
 });
 

@@ -5,7 +5,7 @@ import { lockClients } from "./allocations.js";
 import type { DriverMode, Proof, SystemCode } from "./categories.js";
 import { DAY_PATTERN, businessDay, daysBefore, isDay } from "./days.js";
 import { DRIVER_EDIT_DAYS, categoryOf, driverMayChange, expenseRowOf, expensesWhere, fuelOf, toExpense, type Expense, type ExpenseRow, type ExpenseScope, type Fuel, type ProofStatus } from "./expense-view.js";
-import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency, ODOMETER } from "./forms.js";
 import { correctionDays, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { noteOf, type Country } from "./notes.js";
 import { heldBy } from "./driver-money.js";
@@ -65,7 +65,6 @@ export const DRIVER_BACKDATE_DAYS = 3;
 
 /** Thousandths of a litre as a decimal string, above zero: up to 999 999.999 litres. */
 export const LITERS = { type: "string", pattern: "^[1-9][0-9]{0,8}$" } as const;
-export const ODOMETER = { type: "integer", minimum: 0, maximum: 9_999_999 } as const;
 
 type Queryable = pg.Pool | pg.PoolClient;
 
@@ -647,20 +646,20 @@ export async function cancelDriverExpense(client: pg.PoolClient, acting: Acting,
 }
 
 /** The request for payment an expense of a wallet paid (requests.ts), or null. */
-async function paidRequestOf(client: pg.PoolClient, companyId: string, expenseId: string): Promise<{ id: string; onRoad: boolean } | null> {
+async function paidRequestOf(client: pg.PoolClient, companyId: string, expenseId: string): Promise<{ id: string; owed: boolean } | null> {
   // A database that is being updated may have no requests yet.
   if ((await client.query<{ there: boolean }>("SELECT to_regclass('payment_requests') IS NOT NULL AS there")).rows[0]!.there === false) return null;
-  const found = await client.query<{ id: string; status: string }>(
-    "SELECT r.id, t.status FROM payment_requests r JOIN trips t ON t.company_id = r.company_id AND t.id = r.trip_id WHERE r.company_id = $1 AND r.expense_id = $2 FOR UPDATE OF r",
+  const found = await client.query<{ id: string; supplier_id: string | null; status: string }>(
+    "SELECT r.id, r.supplier_id, t.status FROM payment_requests r JOIN trips t ON t.company_id = r.company_id AND t.id = r.trip_id WHERE r.company_id = $1 AND r.expense_id = $2 FOR UPDATE OF r",
     [companyId, expenseId],
   );
-  return found.rows[0] ? { id: found.rows[0].id, onRoad: found.rows[0].status === "in_transit" } : null;
+  return found.rows[0] ? { id: found.rows[0].id, owed: found.rows[0].supplier_id !== null || found.rows[0].status === "in_transit" } : null;
 }
 
-/** An expense that paid a request is cancelled: the request waits to be paid again, or, its trip over, is closed. */
+/** An expense that paid a request is cancelled: the request waits to be paid again, or, its trip over, is closed. A debt to an intermediary is a debt whatever has become of the trip. */
 export async function releasePaidRequest(client: pg.PoolClient, companyId: string, expenseId: string): Promise<void> {
   const request = await paidRequestOf(client, companyId, expenseId);
-  if (request) await client.query("UPDATE payment_requests SET status = $3, expense_id = NULL WHERE company_id = $1 AND id = $2", [companyId, request.id, request.onRoad ? "approved" : "cancelled"]);
+  if (request) await client.query("UPDATE payment_requests SET status = $3, expense_id = NULL WHERE company_id = $1 AND id = $2", [companyId, request.id, request.owed ? "approved" : "cancelled"]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

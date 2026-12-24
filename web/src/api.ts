@@ -227,13 +227,20 @@ export type Trip = {
   createdAt: string;
   loadsCount: number;
   totals: TripTotals;
+  /** The towns of its loads in the order of the road, each once in a row. */
+  route: Array<{ nameRu: string; nameUz: string }>;
+  /** On the road without a mark for more than a day: for how many days. */
+  quietDays: number | null;
+  /** What a trip its driver has closed waits for: him to correct the odometer, his money to be settled, the word of the owner. */
+  waits: "odometer" | "difference" | "rest" | "confirm" | null;
 };
 
 /**
  * A page of trips, newest first; `nextBefore` asks for the page after it; `nextNumber` is what a new trip would be
  * numbered, null when the numbers have run up to the largest a trip may have (the person then picks a free one).
  */
-export type Trips = { trips: Trip[]; nextBefore: string | null; nextNumber: number | null };
+/** `counts`: how many trips there are in each state. */
+export type Trips = { trips: Trip[]; nextBefore: string | null; nextNumber: number | null; counts: Partial<Record<TripStatus, number>>; today: string };
 
 type CityName = { id: number; nameRu: string; nameUz: string };
 
@@ -256,6 +263,8 @@ export type Load = {
   paidMinor: string;
   paymentStatus: PaymentStatus;
   hiddenAt: string | null;
+  /** Who found the load, his commission in US cents ("0": none) and whether it is paid. */
+  dispatcher: { id: number; name: string; phone: string | null; feeMinor: string; paid: boolean } | null;
 };
 
 export const PAYMENT_STATUSES = ["unpaid", "partial", "paid"] as const;
@@ -359,7 +368,28 @@ export type TripClosing = {
 };
 
 /** The page of a trip, with the server's "today" and the day the periods are closed through, for its forms. */
-export type TripDetail = { trip: Trip; loads: Load[]; expenses: TripExpense[]; exchanges: Exchange[]; totals: TripTotals; closing: TripClosing; today: string; closedThrough: string | null };
+export type TripDetail = {
+  trip: Trip;
+  loads: Load[];
+  expenses: TripExpense[];
+  exchanges: Exchange[];
+  totals: TripTotals;
+  closing: TripClosing;
+  today: string;
+  closedThrough: string | null;
+  phone: string | null;
+  trailerType: TrailerType;
+  marks: Mark[];
+  lastOdometerKm: number;
+  /** The reading the owner sent back to the driver, while he has not corrected it. */
+  odometerRejected: "start" | "end" | null;
+  /** What the trip still owes to intermediaries and dispatchers, US cents: not among its expenses until it is paid. */
+  owedUsdMinor: string;
+  given: TripMoney[];
+};
+
+/** Money of a trip on its way to the driver, or already with him. */
+export type TripMoney = { id: string; kind: "advance" | "request"; state: "asked" | "agreed" | "given" | "denied" | "received"; day: string; currency: string; amountMinor: string; person: string | null };
 
 /** `odometerEndKm` is corrected by the admin alone, on a trip its driver has closed and the owner has not confirmed yet. */
 export type TripInput = { truckId: number; driverId: number; number?: number; salaryMinor?: string; odometerStartKm?: number | null; odometerEndKm?: number };
@@ -400,7 +430,13 @@ export type DriverSalaryPage = { today: string; closedThrough: string | null; dr
 /** What the forms of a payout and of an offset send. `documentId` is made by the form: sent twice, recorded once. */
 export type SalaryPaymentInput = { documentId: string; docDate: string; currency: string; amountMinor: string };
 /** What the form of a load sends. `documentId` is the id of the accrual the request writes: a new one for every correction. */
-export type LoadInput = { documentId: string; clientId: number; fromCityId: number; toCityId: number; loadDate: string; currency: string; amountMinor: string };
+export type DispatcherInput = { name?: string; phone?: string; feeMinor?: string };
+/** The towns are named as they were typed: one of the list, or a new one the server adds to it. `dispatcher`: null, nobody found the load. */
+export type LoadInput = { documentId: string; fromCity: string; toCity: string; loadDate: string; currency: string; amountMinor: string; dispatcher: DispatcherInput | null };
+/** The client of a new load: one of the list, or the name of a new one. */
+export type NewLoad = LoadInput & { id: string } & ({ clientId: number } | { clientName: string });
+/** Money for the road: from the desk of who writes it (then the id of the document that takes it), or handed out by the staff. */
+export type RoadMoney = { id: string; currency: string; amountMinor: string } & ({ from: "desk"; documentId: string } | { from: "staff" });
 
 /**
  * A payment of a client. What came into the cash desk (`received...`) and how much of the debt it closed, in which
@@ -754,6 +790,10 @@ const ERROR_TEXT = {
   invite_revoked: "error.invite_revoked",
   invite_used: "error.invite_used",
   duplicate: "error.duplicate",
+  confirm_first: "error.confirm_first",
+  fee_paid: "error.fee_paid",
+  fee_too_large: "error.fee_too_large",
+  no_fee_category: "error.no_fee_category",
   not_a_driver: "error.not_a_driver",
   already_linked: "error.already_linked",
   driver_card_linked: "error.driver_card_linked",
@@ -1121,9 +1161,14 @@ export const confirmTrip = (id: number, input: { salaryDocumentId: string; reval
   request<{ trip: Trip; salaryDocumentId: string | null; revaluationDocumentId: string | null }>("POST", `/api/trips/${id}/confirm`, input).then((answer) => answer.trip);
 /** The admin corrects the salary of a confirmed trip; `documentId` is the id of the accrual the correction writes. */
 export const correctTripSalary = (id: number, input: { salaryMinor: string; documentId: string }) => request<{ trip: Trip }>("PUT", `/api/trips/${id}/salary`, input).then((answer) => answer.trip);
+/** The truck, the driver, the first load and the money for the road on one form. Sent twice, put together once. */
+export const buildTrip = (input: { truckId: number; driverId: number; load: NewLoad; advances: RoadMoney[] }) => request<{ trip: Trip }>("POST", "/api/trips/build", input).then((answer) => answer.trip);
+/** A trip put together by mistake is taken apart, before the departure. */
+export const unbuildTrip = (id: number) => request<{ trip: Trip }>("POST", `/api/trips/${id}/unbuild`).then((answer) => answer.trip);
+export const giveForRoad = (tripId: number, advances: RoadMoney[]) => request<{ trip: Trip }>("POST", `/api/trips/${tripId}/advances`, { advances }).then((answer) => answer.trip);
 /** A new load of a trip; `id` is the id of the load itself, which stays when the load is corrected. */
-export const addLoad = (tripId: number, input: LoadInput & { id: string }) => request<{ load: Load }>("POST", `/api/trips/${tripId}/loads`, input).then((answer) => answer.load);
-export const changeLoad = (id: string, input: LoadInput) => request<{ load: Load }>("PUT", `/api/loads/${id}`, input).then((answer) => answer.load);
+export const addLoad = (tripId: number, input: NewLoad) => request<{ load: Load }>("POST", `/api/trips/${tripId}/loads`, input).then((answer) => answer.load);
+export const changeLoad = (id: string, input: LoadInput & { clientId: number }) => request<{ load: Load }>("PUT", `/api/loads/${id}`, input).then((answer) => answer.load);
 export const cancelLoad = (id: string) => request<{ load: Load }>("POST", `/api/loads/${id}/cancel`).then((answer) => answer.load);
 
 /** Who owes how much and for how long: of one currency, or the overdue alone, when asked. */

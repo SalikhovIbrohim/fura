@@ -9,7 +9,6 @@ import {
   EXPENSE_CONSTRAINTS,
   EXPENSES_PAGE_MAX,
   LITERS,
-  ODOMETER,
   cancelDriverExpense,
   correctDriverExpense,
   driverCategories,
@@ -25,7 +24,7 @@ import {
   type MyExpense,
 } from "./expenses.js";
 import { expensesWhere } from "./expense-view.js";
-import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal, requireActive } from "./forms.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal, requireActive, ODOMETER } from "./forms.js";
 import type { Acting } from "./journal.js";
 import { note } from "./notify.js";
 import { effectiveRates } from "./rates.js";

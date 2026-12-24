@@ -45,10 +45,10 @@ export function Choice<T extends string>({ label, value, options, onChange, colu
   );
 }
 
-type NumberFieldProps = { name: string; label: string; aside?: ReactNode; value: string; onChange: (value: string) => void; whole?: boolean; placeholder?: string; autoFocus?: boolean; bad?: boolean; above?: ReactNode };
+type NumberFieldProps = { name: string; label: string; aside?: ReactNode; value: string; onChange: (value: string) => void; whole?: boolean; placeholder?: string; autoFocus?: boolean; bad?: boolean; above?: ReactNode; /** The ordinary size: a form of the owner, not of a person behind a wheel. */ plain?: boolean };
 
 /** A field of a number with its thousands apart while it is typed; the cursor stays after the digit it was after. */
-export function NumberField({ name, label, aside, value, onChange, whole = false, placeholder = "0", autoFocus, bad, above }: NumberFieldProps) {
+export function NumberField({ name, label, aside, value, onChange, whole = false, placeholder = "0", autoFocus, bad, above, plain = false }: NumberFieldProps) {
   const id = useId();
   const field = useRef<HTMLInputElement>(null);
   const caret = useRef<number | null>(null);
@@ -62,7 +62,7 @@ export function NumberField({ name, label, aside, value, onChange, whole = false
   });
   return (
     <div className="grid gap-2">
-      <label htmlFor={id} className="flex flex-wrap items-baseline justify-between gap-x-3 text-[17px] font-semibold">
+      <label htmlFor={id} className={cn("flex flex-wrap items-baseline justify-between gap-x-3 font-semibold", plain ? "text-base" : "text-[17px]")}>
         {label}
         {aside}
       </label>
@@ -78,7 +78,7 @@ export function NumberField({ name, label, aside, value, onChange, whole = false
         maxLength={24}
         autoFocus={autoFocus}
         aria-invalid={bad || undefined}
-        className={bigField}
+        className={plain ? "tabular-nums" : bigField}
         value={value}
         onChange={(event) => {
           caret.current = event.target.value.slice(0, event.target.selectionStart ?? event.target.value.length).replace(/\s/g, "").length;
@@ -115,7 +115,7 @@ export function OdometerField({ value, onChange, previous, tried = false, autoFo
 export const currencyColumns = (count: number): number => (count <= 5 ? count : 4);
 
 /** An amount: the currency in short words above, chosen first and wide enough for a thumb, and the sum in a row of its own. */
-export function AmountField({ name, label, aside, currency, currencies, onCurrency, value, onChange }: { name: string; label: string; aside?: ReactNode; currency: string; currencies: readonly string[]; onCurrency: (code: string) => void; value: string; onChange: (value: string) => void }) {
+export function AmountField({ name, label, aside, currency, currencies, onCurrency, value, onChange, plain }: { name: string; label: string; aside?: ReactNode; currency: string; currencies: readonly string[]; onCurrency: (code: string) => void; value: string; onChange: (value: string) => void; plain?: boolean }) {
   const t = useT();
   const word = (code: string) => {
     const key = currencyButton(code);
@@ -128,6 +128,7 @@ export function AmountField({ name, label, aside, currency, currencies, onCurren
       aside={aside}
       value={value}
       onChange={onChange}
+      plain={plain}
       above={<Choice label={`${label}: ${t("cash.field.currency")}`} value={currency} options={inButtonOrder(currencies).map((code) => ({ value: code, label: word(code) }))} onChange={onCurrency} columns={currencyColumns(currencies.length)} />}
     />
   );
@@ -248,7 +249,7 @@ function useKeyboardGap() {
 }
 
 /** The frame of a form: its title, the fields, what is wrong, and at the foot "cancel" (a third) and the main button. */
-export function FormPage({ title, submitLabel, ask, disabled, onSubmit, onClose, children }: { title: string; submitLabel: string; ask: Ask; disabled?: boolean; onSubmit: (event: FormEvent) => void; onClose: () => void; children: ReactNode }) {
+export function FormPage({ title, submitLabel, ask, disabled, plain = false, onSubmit, onClose, children }: { title: string; submitLabel: string; ask: Ask; disabled?: boolean; plain?: boolean; onSubmit: (event: FormEvent) => void; onClose: () => void; children: ReactNode }) {
   const t = useT();
   useKeyboardGap();
   return (
@@ -256,23 +257,26 @@ export function FormPage({ title, submitLabel, ask, disabled, onSubmit, onClose,
       <DialogTitle className="text-[24px]">{title}</DialogTitle>
       <DialogDescription className="sr-only">{title}</DialogDescription>
       {children}
-      {ask.error !== null && (
-        <p className={cn(alertVariants({ variant: "destructive" }), "text-[16px]")} role="alert">
-          {ask.error}
-        </p>
-      )}
-      {ask.error === null && ask.ask !== null && (
-        <p className={cn(alertVariants({ variant: "warning" }), "text-[16px]")} role="alert" data-check>
-          {ask.ask}
-        </p>
-      )}
-      <div className="sticky bottom-[calc(var(--keyboard,0px)-1px)] mt-auto grid grid-cols-[1fr_2fr] gap-2.5 bg-gradient-to-t from-sheet from-75% to-transparent pt-4 pb-1">
-        <Button type="button" variant="outline" size="lg" className="h-[58px] px-2 text-[17px]" onClick={onClose}>
-          {t("common.cancel")}
-        </Button>
-        <Button type="submit" size="lg" className="h-[58px] px-3 text-[17px]" disabled={ask.busy || disabled}>
-          {ask.busy ? t("common.saving") : submitLabel}
-        </Button>
+      {/* What is wrong stands with the buttons: at the end of a long form it would be under them. */}
+      <div className="form-foot sticky bottom-[calc(var(--keyboard,0px)-1px)] z-[1] mt-auto grid gap-2.5 pt-4 pb-1">
+        {ask.error !== null && (
+          <p className={cn(alertVariants({ variant: "destructive" }), "text-[16px]")} role="alert">
+            {ask.error}
+          </p>
+        )}
+        {ask.error === null && ask.ask !== null && (
+          <p className={cn(alertVariants({ variant: "warning" }), "text-[16px]")} role="alert" data-check>
+            {ask.ask}
+          </p>
+        )}
+        <div className="grid grid-cols-[1fr_2fr] gap-2.5">
+          <Button type="button" variant="outline" size="lg" className={plain ? "px-2" : "h-[58px] px-2 text-[17px]"} onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button type="submit" size="lg" className={plain ? "px-3" : "h-[58px] px-3 text-[17px]"} disabled={ask.busy || disabled}>
+            {ask.busy ? t("common.saving") : submitLabel}
+          </Button>
+        </div>
       </div>
     </form>
   );

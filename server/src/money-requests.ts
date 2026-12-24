@@ -266,6 +266,18 @@ export async function askForShortfall(
   await tell(client, acting, "money_to_give", { moneyRequestId: asked.rows[0]!.id });
 }
 
+/** Money for the road the owner tells the staff to hand out (build.ts): agreed from the start, it waits for whoever has it. */
+export async function giveByOwner(client: pg.PoolClient, acting: Acting, money: { id: string; driverId: string; tripId: string; currency: string; amountMinor: string }): Promise<void> {
+  const companyId = String(acting.companyId);
+  await requireCurrency(client, companyId, money.currency);
+  await client.query(
+    `INSERT INTO money_requests (id, company_id, driver_id, trip_id, currency_code, amount_minor, status, by_owner, decided_at, decided_by, created_at, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, 'approved', true, $7, $8, $7, $8)`,
+    [money.id, companyId, money.driverId, money.tripId, money.currency, money.amountMinor, acting.at, acting.actor],
+  );
+  await tell(client, acting, "money_to_give", { moneyRequestId: money.id });
+}
+
 /** The payment is off: the money asked for it and not handed out yet is not needed either. */
 export async function dropShortfall(client: pg.PoolClient, acting: Acting, paymentRequestId: string): Promise<void> {
   await client.query("UPDATE money_requests SET status = 'cancelled', decided_at = $3, decided_by = $4 WHERE company_id = $1 AND payment_request_id = $2 AND status = 'approved'", [acting.companyId, paymentRequestId, acting.at, acting.actor]);
@@ -287,7 +299,7 @@ const CREATE_BODY = {
 const ISSUE_BODY = { type: "object", required: ["advanceId", "documentId"], additionalProperties: false, properties: { advanceId: UUID, documentId: UUID } } as const;
 const PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
 
-const CONSTRAINTS: Record<string, Refusal> = {
+export const MONEY_REQUEST_CONSTRAINTS: Record<string, Refusal> = {
   ...DOCUMENT_CONSTRAINTS,
   ...ADVANCE_CONSTRAINTS,
   money_requests_pkey: conflict("id_conflict"),
@@ -316,7 +328,7 @@ export async function registerMoneyRequests(app: FastifyInstance, options: { poo
           throw journalRefusal(error);
         }
       },
-      CONSTRAINTS,
+      MONEY_REQUEST_CONSTRAINTS,
     );
 
   app.get("/api/me/money-requests", drivers, async (request, reply) => {

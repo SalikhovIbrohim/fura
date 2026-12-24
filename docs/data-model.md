@@ -347,6 +347,8 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 
 **`suppliers`** (миграция `0017_suppliers.sql`): посредники, которые платят за водителя в пути (проход по Узбекистану), а владелец рассчитывается с ними позже. `id`, `name` (обязательное, непустое), `phone` (может быть пустым), `is_active`. Ведёт админ, правки идут в `audit_log`.
 
+С миграции `0030_trip_build.sql` здесь же диспетчеры, которые нашли груз: `is_dispatcher` (boolean, по умолчанию `false`). Диспетчера, как клиента и город, владелец называет прямо в форме рейса или груза, сервер находит его по телефону, иначе по имени, или добавляет строку. Водителю в списке посредников диспетчеры не предлагаются.
+
 **`cities`**: `id`, `name_ru`, `name_uz`, `is_active`.
 
 **`income_types`**: `id`, `name_ru`, `name_uz`, `onec_code`, `is_active`.
@@ -476,6 +478,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `amount_minor` | bigint | больше нуля |
 | `currency_code` | text | |
 | `accrual_document_id` | uuid | 1:1 на `documents`, обязательный |
+| `dispatcher_id` | bigint | с миграции `0030_trip_build.sql`: кто нашёл груз, N:1 на `suppliers` той же компании (`loads_dispatcher_fkey`) или пусто; только у груза рейса, не у начального долга (`loads_dispatcher_check`) |
 | `accrual_kind` | text | `load_accrual` при `kind = 'trip'`, `opening_balance` при `kind = 'opening'` |
 
 Начальный долг клиента хранится как груз вида `opening` без рейса. Благодаря этому распределение оплат, давность долга и уведомление о просрочке работают для старых долгов так же, как для новых. Его документ имеет вид `opening_balance`: дебет расчётов с клиентом, кредит капитала владельца, без строки дохода. Как вносятся и исправляются начальные остатки, описано в разделе 6, «Начальные остатки».
@@ -766,6 +769,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `status` | text | `pending` → `approved` / `rejected` / `cancelled`; `approved` → `paid` / `rejected` / `cancelled` (последнее с миграции `0022`: отменил водитель или закончился рейс); назад не ходит (триггер `payment_requests_guard`), кроме одного: `paid` возвращается в `approved` (рейс закрыт: в `cancelled`), когда расход, которым запрос оплачен, отменён |
 | `decided_at`, `decided_by` | | заполнены с первого решения (`CHECK`) |
 | `supplier_id` | bigint | с миграции `0017_suppliers.sql`: посредник, которому должны по записи; ключ `(company_id, supplier_id)` на `suppliers`; пусто у обычного запроса; не меняется (триггер). Сервер принимает посредника только у категории с `driver_mode = 'supplier'` и только действующего |
+| `load_id` | uuid | с миграции `0030_trip_build.sql`: груз, за который это комиссия диспетчера; тройка `(company_id, load_id, trip_id)` на `loads` (`payment_requests_load_trip_fkey`): груз того же рейса; только вместе с `supplier_id` (`payment_requests_load_check`); у груза не больше одной действующей комиссии (`payment_requests_load_key`, частичный `UNIQUE` по `pending`, `approved`, `paid`); не меняется (триггер) |
 | `expense_id` | uuid | 1:1 на `expenses`: расход из кассы, которым запрос оплачен; заполнен ровно при `paid` (`CHECK`) |
 
 Оплата (`POST /api/payment-requests/:id/pay`) пишет обычный расход кассы: документ `cash_expense` (Дт расход: категория, рейс, фура / Кт касса), строку `expenses` (`paid_from = 'cash'`, `scope = 'trip'`) и литры с одометром в `fuel_details`. Дальше это расход кассы, его правят и отменяют в кассе. Строки запроса не удаляются, кто, на каком рейсе и что просил не меняется.
@@ -784,7 +788,8 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `category_id` | bigint | на что; ключ `(company_id, category_id)` на `expense_categories` |
 | `currency_code`, `amount_minor` | text, bigint | валюта из `company_currencies`, сумма больше нуля |
 | `note` | text | непустой, до 200 знаков, или пусто |
-| `status` | text | `pending` → `approved` / `rejected` / `cancelled` / `ended`; `approved` → `issued` / `rejected` / `cancelled` / `ended`; назад не ходит. Новый всегда `pending`; сразу `approved` только у нехватки (`payment_request_id` заполнен): владелец уже подтвердил саму оплату |
+| `status` | text | `pending` → `approved` / `rejected` / `cancelled` / `ended`; `approved` → `issued` / `rejected` / `cancelled` / `ended`; назад не ходит. Новый всегда `pending`; сразу `approved` только у нехватки (`payment_request_id` заполнен: владелец уже подтвердил саму оплату) и у денег, которые велел выдать владелец (`by_owner`) |
+| `by_owner` | boolean | с миграции `0030_trip_build.sql`: деньги велел выдать владелец (аванс на рейс), водитель не просил. Такой запрос пишется сразу `approved` и не связан с `payment_request_id` (`money_requests_by_owner_check`); не меняется (триггер) |
 | `decided_at`, `decided_by` | timestamptz, bigint | заполнены с первого решения; кто: N:1 на `memberships` |
 | `advance_id` | uuid | заполнен ровно при `issued`; `UNIQUE`; ключ `(company_id, advance_id)` на `advances`; выдача того же водителя, в той же валюте и на ту же сумму в момент ответа (триггер `money_requests_guard`) |
 
@@ -1445,6 +1450,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | Расчёт с водителем (24.12.2026) | `settlements`, `settlement_documents`, `advances.settles`, `notifications.settlement_id`, виды документов `wallet_setoff`, `wallet_difference`, `system_code` = `shortage` (миграция `0027_settlements.sql`) |
 | Один человек пробует все роли (24.12.2026) | `memberships.may_switch_role` (миграция `0028_switch_role.sql`) |
 | Первый экран владельца и карточка фуры (24.12.2026) | колонки `trucks`, `trips.called_at`, `expense_categories.is_repair` (миграция `0029_owner_home.sql`) |
+| Сборка рейса одной формой (24.12.2026) | `suppliers.is_dispatcher`, `loads.dispatcher_id`, `payment_requests.load_id`, `money_requests.by_owner` (миграция `0030_trip_build.sql`) |
 | Роль водителя: категории по странам (24.12.2026) | `expense_categories.countries`, `note_required`; `expenses.country` (одна из пяти стран) и `expenses.note` (непустой, до 200 знаков) (миграция `0024_category_countries.sql`) |
 
 Задачи 11, 13, 16, 17, 19 и 20 новых таблиц не создают. Задача 16 (отчёты и Excel) не добавила и миграции: отчёты читают журнал теми индексами, что уже есть (раздел 5.4, «Отчёты»). Задачи 17 и 19 (закрытие месяца и начальные остатки) сделаны вместе и добавили миграцию `0014_opening_balances.sql` без таблиц: одно правило триггера строк журнала о счетах документа `opening_balance` и одна колонка настроек, `company_settings.auto_close_since` (раздел 6). Таблицы `notification_settings` (какие уведомления нужны владельцу) в первоначальном описании модели не было, она пришла с задачей 18; задачи 14 и 15 таблиц не добавили, только колонки. Задача 13 (правки, отмены и история) сделана вместе с задачей 12 и схему не меняет: история читается из журнала и из `audit_log` (раздел 5.4). Задача 11 (закрытие рейса и зарплата) добавила миграцию `0011_trip_closing.sql` без таблиц: три проверки указателя рейса на начисление зарплаты (раздел 5.3) и индекс рейсов водителя. Очередь зеркал появляется в задаче 5 вместе с журналом: запись в неё идёт в одной транзакции с документом, а задачи 14 и 15 добавляют отправку в свои каналы и то, что для неё нужно в очереди (раздел 5.6).

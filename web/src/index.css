@@ -351,3 +351,21 @@
     animation: none;
   }
 }
+
+/* The foot of a long form covers what is scrolled under it, down to the edge of the window; the color is that of the window it stands in. */
+.form-foot {
+  --foot: var(--sheet);
+  background: linear-gradient(to top, var(--foot) calc(100% - 1rem), transparent);
+}
+.form-foot::after {
+  content: "";
+  position: absolute;
+  inset: 100% -1rem auto;
+  height: 3rem;
+  background: var(--foot);
+}
+@media (max-width: 639px) {
+  [data-page] .form-foot {
+    --foot: var(--background);
+  }
+}

@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
-import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency, ODOMETER } from "./forms.js";
 import { JournalError, MIRROR_CHANNELS, accountTotalsBy, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, usdMinorOf, type Acting, type LineInput, type PostedDocument } from "./journal.js";
 import { endCoupons } from "./coupons.js";
 import { endMoneyRequests } from "./money-requests.js";
@@ -10,10 +10,10 @@ import { note, noteTripClosed } from "./notify.js";
 import { endPaymentRequests } from "./requests.js";
 import { requireArrival } from "./road.js";
 import { pendingClaimOf } from "./driver-money.js";
-import { driverStep, requireSettled } from "./settlements.js";
+import { driverStep, requireSettled, roundTrips } from "./settlements.js";
 import { NoRateError, rateOn } from "./rates.js";
 import { ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
-import { ODOMETER, SALARY, TRIP_NUMBER_MAX, tripOf, type TripStatus } from "./trips.js";
+import { SALARY, TRIP_NUMBER_MAX, tripOf, type TripStatus } from "./trips.js";
 
 /**
  * The end of a trip, and the driver's salary. The driver presses "close the trip" and says the odometer; the owner
@@ -161,13 +161,6 @@ async function close(client: pg.PoolClient, acting: Acting, trip: OnTheRoad, odo
   const driver = await client.query<{ driver_id: string }>("SELECT driver_id FROM trips WHERE company_id = $1 AND id = $2", [acting.companyId, trip.id]);
   const { step } = await driverStep(client, String(acting.companyId), driver.rows[0]!.driver_id, businessDay(acting.at, acting.timeZone));
   if (step === "give") await note(client, acting, "rest_to_take", { tripId: trip.id });
-}
-
-/** Whether the company works in rounds from Tashkent to Tashkent (company_settings.round_trips). */
-export async function roundTrips(db: Queryable, companyId: string | number): Promise<boolean> {
-  // Read through the row as JSON: a server started against a database that is still being migrated (the tests of the
-  // migrations do it) finds no such column, and that is a company that does not work in rounds yet.
-  return (await db.query<{ round_trips: boolean | null }>("SELECT (to_jsonb(s) ->> 'round_trips')::boolean AS round_trips FROM company_settings s WHERE company_id = $1", [companyId])).rows[0]?.round_trips ?? false;
 }
 
 /**
@@ -679,7 +672,7 @@ export async function registerClosing(app: FastifyInstance, options: ClosingRout
     const { id } = request.params;
     const trip = await act(request, reply, async (client) => {
       await closeTripFor(client, acting(request), id, request.body.odometerEndKm);
-      return (await tripOf(client, companyId, id))!;
+      return (await tripOf(client, companyId, id, now(), timeZone))!;
     });
     if (reply.sent) return reply;
     return { trip };
@@ -692,7 +685,7 @@ export async function registerClosing(app: FastifyInstance, options: ClosingRout
     const { id } = request.params;
     const result = await act(request, reply, async (client) => {
       const confirmation = await confirmTrip(client, acting(request), id, request.body);
-      return { confirmation, trip: (await tripOf(client, companyId, id))! };
+      return { confirmation, trip: (await tripOf(client, companyId, id, now(), timeZone))! };
     });
     if (reply.sent || !result) return reply;
     return { trip: result.trip, salaryDocumentId: result.confirmation.salaryDocumentId, revaluationDocumentId: result.confirmation.revaluationDocumentId };
@@ -704,7 +697,7 @@ export async function registerClosing(app: FastifyInstance, options: ClosingRout
     const { id } = request.params;
     const trip = await act(request, reply, async (client) => {
       await correctSalary(client, acting(request), id, request.body);
-      return (await tripOf(client, companyId, id))!;
+      return (await tripOf(client, companyId, id, now(), timeZone))!;
     });
     if (reply.sent) return reply;
     return { trip };

@@ -5,8 +5,7 @@ import { isOpenTrip, parseOdometer } from "./trips";
 
 /**
  * What the screens of the closing of a trip and of the salaries work out, kept apart from the screens so it can be
- * tested: who may still write into a trip, what a person typed as the odometer at its end, how a list of trips puts
- * those that wait for the owner first, and how a salary reads when it is owed, settled, or owed back.
+ * tested: who may still write into a trip, what a person typed as the odometer at its end, and how a salary reads when it is owed, settled, or owed back.
  */
 
 /**
@@ -30,23 +29,6 @@ export function endReading(text: string, startKm: number | null): number | "bad"
 /** The kilometres a trip covered, once both readings are there; null before. */
 export const distanceKm = (trip: { odometerStartKm: number | null; odometerEndKm: number | null }): number | null =>
   trip.odometerStartKm === null || trip.odometerEndKm === null ? null : trip.odometerEndKm - trip.odometerStartKm;
-
-/** What the filter of the list of trips offers, in the order of its chips: the trips that wait for the owner come first. */
-export const TRIP_FILTERS = ["closed_by_driver", "all", "in_transit", "created", "confirmed"] as const;
-export type TripFilter = (typeof TRIP_FILTERS)[number];
-
-/** The statuses a filter asks the server for; none for "all". */
-export const filterStatuses = (filter: TripFilter): TripStatus[] | undefined => (filter === "all" ? undefined : [filter]);
-
-/**
- * A list of trips with those that wait for the owner's confirmation first, each group in the order it came in.
- * `waiting` are the trips known to wait (the list of all of them, read apart): they lead, and a trip of the page that
- * is among them, or waits itself, is not shown a second time.
- */
-export function waitingFirst<T extends { id: number; status: TripStatus }>(waiting: readonly T[], page: readonly T[]): T[] {
-  const leading = new Set(waiting.map((trip) => trip.id));
-  return [...waiting, ...page.filter((trip) => !leading.has(trip.id) && trip.status !== "closed_by_driver")];
-}
 
 /**
  * What is left of a salary, in a word: "payable" (the company owes the driver), "debt" (he was paid above what was

@@ -127,6 +127,7 @@ describe("trips and loads", () => {
     expect(response.status).toBe(status);
   };
 
+  const buildTrip = (cookie: string | undefined, body: object) => postJson(app, "/api/trips/build", body, cookie);
   const createTrip = (cookie: string | undefined, body: object) => postJson(app, "/api/trips", body, cookie);
   const patchTrip = (cookie: string | undefined, id: number, body: object) => patchJson(app, `/api/trips/${id}`, body, cookie);
   const startTrip = (cookie: string | undefined, id: number, body: object = {}) => postJson(app, `/api/trips/${id}/start`, body, cookie);
@@ -240,6 +241,9 @@ describe("trips and loads", () => {
       { name: "POST /api/trips/:id/odometer/confirm", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/odometer/confirm`, undefined, cookie) },
       { name: "POST /api/trips/:id/odometer/reject", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/odometer/reject`, { which: "start" }, cookie) },
       { name: "POST /api/trips/:id/called", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/called`, undefined, cookie) },
+      { name: "POST /api/trips/build", ok: 201, call: async (cookie) => buildTrip(cookie, { truckId: (await newTruck(fleet.id)).id, driverId: await newDriver(fleet.id, "Собран"), load: loadBody(fleet), advances: [] }) },
+      { name: "POST /api/trips/:id/advances", ok: 200, call: (cookie, { moving }) => postJson(app, `/api/trips/${moving.id}/advances`, { advances: [{ id: uuid(), currency: "USD", amountMinor: "5000", from: "staff" }] }, cookie) },
+      { name: "POST /api/trips/:id/unbuild", ok: 200, call: (cookie, { waiting }) => postJson(app, `/api/trips/${waiting.id}/unbuild`, undefined, cookie) },
     ];
 
     it("the list above is every route the server has under /api/trips and /api/loads", async () => {
@@ -322,6 +326,9 @@ describe("trips and loads", () => {
         confirmedAt: null,
         createdAt: expect.any(String),
         loadsCount: 0,
+        route: [],
+        quietDays: null,
+        waits: null,
         totals: { incomeUsdMinor: "0", expensesUsdMinor: "0", salaryUsdMinor: "0", fxUsdMinor: "0", profitUsdMinor: "0" },
       });
       expect(second).toMatchObject({ number: 2, salaryMinor: "0", driver: { name: "Бобур" } });
@@ -714,6 +721,7 @@ describe("trips and loads", () => {
           paidMinor: "0",
           paymentStatus: "unpaid",
           hiddenAt: null,
+          dispatcher: null,
         },
       ]);
       expect(detail.expenses).toEqual([

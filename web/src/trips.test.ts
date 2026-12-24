@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Driver, Load, Trip, Truck } from "./api";
-import { freeDrivers, freeTrucks, isOpenTrip, loadChange, parseOdometer, parseTripNumber, routeText, toneOf } from "./trips";
+import type { Driver, Load, Trip, TripExpense, Truck } from "./api";
+import { between, byCategory, filterStatuses, freeDrivers, freeTrucks, fullPhone, inTripOrder, isOpenTrip, oddPrice, parseOdometer, parseTripNumber, phoneText, routeText, shortName, toneOf, townHints, tripState, usualSalaries } from "./trips";
 
 const truck = (id: number, isActive = true): Truck => ({ id, plate: `01 A ${id} AA`, trailerType: "tent", tankLiters: null, make: null, year: null, normL100km: null, fridgeTankLiters: null, insuranceUntil: null, inspectionUntil: null, isActive });
 const driver = (id: number, isActive = true): Driver => ({ id, name: `Водитель ${id}`, phone: null, defaultSalaryMinor: 30000, userId: null, userName: null, isActive });
@@ -82,25 +82,11 @@ describe("a load", () => {
     paidMinor: "0",
     paymentStatus: "unpaid",
     hiddenAt: null,
+    dispatcher: null,
   };
-  const same = { clientId: 1, fromCityId: 10, toCityId: 11, loadDate: "2026-11-24", currency: "USD", amountMinor: "250000" };
-
   it("reads its route in the language of the screen", () => {
     expect(routeText(load, "ru")).toBe("Ташкент → Москва");
     expect(routeText(load, "uz")).toBe("Toshkent → Moskva");
-  });
-
-  it("a correction of the amount, the currency or the day is a correction of the money", () => {
-    expect(loadChange(load, { ...same, amountMinor: "230000" })).toBe("money");
-    expect(loadChange(load, { ...same, currency: "UZS" })).toBe("money");
-    expect(loadChange(load, { ...same, loadDate: "2026-11-25" })).toBe("money");
-    expect(loadChange(load, { ...same, amountMinor: "230000", toCityId: 12 })).toBe("money");
-  });
-
-  it("a correction of the cities alone is a correction of the route; the same form again is none", () => {
-    expect(loadChange(load, { ...same, toCityId: 12 })).toBe("route");
-    expect(loadChange(load, { ...same, fromCityId: 11, toCityId: 10 })).toBe("route");
-    expect(loadChange(load, same)).toBe("none");
   });
 });
 
@@ -112,5 +98,79 @@ describe("the tone of a figure", () => {
     expect(toneOf("0")).toBe("none");
     expect(toneOf("-0")).toBe("none");
     expect(toneOf("")).toBe("none");
+  });
+});
+
+describe("the list of trips", () => {
+  const trip = (number: number, status: "created" | "in_transit" | "closed_by_driver") => ({ number, status });
+
+  it("the first chip shows what is not over: those that wait first, then the road, then the ones still here", () => {
+    expect(filterStatuses("all")).not.toContain("confirmed");
+    expect(filterStatuses("confirmed")).toEqual(["confirmed"]);
+    expect(inTripOrder([trip(5, "created"), trip(3, "in_transit"), trip(4, "in_transit"), trip(2, "closed_by_driver")]).map((item) => item.number)).toEqual([2, 4, 3, 5]);
+  });
+
+  it("says what a trip is doing", () => {
+    const base = { loadsCount: 1, quietDays: null, waits: null };
+    expect(tripState({ ...base, status: "created", loadsCount: 0 })).toEqual({ tone: "wait", key: "trip.state.empty" });
+    expect(tripState({ ...base, status: "created" }).tone).toBe("plain");
+    expect(tripState({ ...base, status: "in_transit" }).tone).toBe("go");
+    expect(tripState({ ...base, status: "in_transit", quietDays: 3 })).toEqual({ tone: "wait", key: "trip.state.quiet", days: 3 });
+    expect(tripState({ ...base, status: "closed_by_driver", waits: "rest" })).toEqual({ tone: "wait", key: "trip.state.rest" });
+    expect(tripState({ ...base, status: "confirmed" }).tone).toBe("plain");
+  });
+
+  it("a name is short on a card", () => {
+    expect(shortName("Алишер  Каримов")).toBe("Алишер К.");
+    expect(shortName("Алишер")).toBe("Алишер");
+  });
+});
+
+describe("the forms of a trip", () => {
+  it("offers the known towns while one is typed, and none once it is there", () => {
+    const towns = ["Самара", "Самарканд", "Самбор", "Самтредиа", "Москва"];
+    expect(townHints("сам", towns)).toEqual(["Самара", "Самарканд", "Самбор"]);
+    expect(townHints("самара", towns)).toEqual([]);
+    expect(townHints(" ", towns)).toEqual([]);
+  });
+
+  it("a phone of nine digits is one of Uzbekistan, and is read in groups", () => {
+    expect(fullPhone("90 000-10-05")).toBe("+998900001005");
+    expect(fullPhone("+7 900 000 10 05")).toBe("+79000001005");
+    expect(phoneText("+998900001005")).toBe("+998\u{A0}90\u{A0}000\u{A0}10\u{A0}05");
+    expect(phoneText("+375290000000")).toBe("+375290000000");
+  });
+
+  it("asks about a price with a digit too few or too many, in the currencies it knows", () => {
+    expect(oddPrice("4200", 2, "USD")).toBe(true);
+    expect(oddPrice("420000", 2, "USD")).toBe(false);
+    expect(oddPrice("4200000", 2, "USD")).toBe(true);
+    expect(oddPrice("420000", 0, "UZS")).toBe(true);
+    expect(oddPrice("1", 2, "CNY")).toBe(false);
+  });
+
+  it("offers the salaries of the driver first, and says what he had the last time", () => {
+    const paid = (number: number, id: number, salaryMinor: string) => ({ number, salaryMinor, driver: { id, name: "" } });
+    const trips = [paid(1, 7, "40000"), paid(2, 8, "70000"), paid(3, 7, "50000"), paid(4, 7, "0"), paid(5, 8, "60000"), paid(6, 8, "45000")];
+    expect(usualSalaries(trips, 7)).toEqual({ last: "50000", offers: ["40000", "45000", "50000", "60000"] });
+    expect(usualSalaries([], 7)).toEqual({ last: null, offers: [] });
+  });
+});
+
+describe("the page of a trip", () => {
+  it("adds up the expenses of a kind, the dearest first", () => {
+    const expense = (id: number, usdMinor: string) => ({ category: { id }, usdMinor }) as unknown as TripExpense;
+    expect(byCategory([expense(1, "100"), expense(2, "900"), expense(1, "300")]).map((group) => [group.category.id, group.usdMinor, group.expenses.length])).toEqual([
+      [2, "900", 1],
+      [1, "400", 2],
+    ]);
+  });
+
+  it("says how long a stretch took", () => {
+    const at = (hours: number) => new Date(Date.UTC(2026, 11, 1) + hours * 3_600_000).toISOString();
+    expect(between(at(0), at(0.5))).toEqual({ key: "way.minutes", count: 30 });
+    expect(between(at(0), at(47))).toEqual({ key: "way.hours", count: 47 });
+    expect(between(at(0), at(96))).toEqual({ key: "way.days", count: 4 });
+    expect(between(at(1), at(0))).toEqual({ key: "way.minutes", count: 1 });
   });
 });

@@ -1,8 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
-import { ODOMETER } from "./expenses.js";
-import { UUID, conflict } from "./forms.js";
+import { UUID, conflict, ODOMETER } from "./forms.js";
 import type { Acting } from "./journal.js";
 import { COUNTRIES, type Country } from "./notes.js";
 import { note } from "./notify.js";

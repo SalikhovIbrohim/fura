@@ -5,8 +5,8 @@ import type { Role } from "./accounts.js";
 import { ADVANCE_CONSTRAINTS, cancelAdvance } from "./advances.js";
 import { lockClients } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
-import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, PROMPT_AFTER_MOVE, categoryRule, fuelOfBody, proofAfterMove, releasePaidRequest, requireWalletEditor, requireWalletTrip, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
-import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
+import { EXPENSE_CONSTRAINTS, LITERS, PROMPT_AFTER_MOVE, categoryRule, fuelOfBody, proofAfterMove, releasePaidRequest, requireWalletEditor, requireWalletTrip, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency, ODOMETER } from "./forms.js";
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { requireOpeningCashFree } from "./opening.js";
 import { cancelPayment } from "./payments.js";
@@ -766,6 +766,8 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         // An opening balance is cancelled only until the first operation with the desk in its currency (opening.ts).
         if (found.kind === "opening_balance" && found.hiddenAt === null) await requireOpeningCashFree(client, companyId, found.currency);
         await reverseDocument(client, { ...acting(request), documentId: id });
+        // What the desk paid to an intermediary is owed to him again.
+        if (found.expenseId !== null && found.hiddenAt === null) await releasePaidRequest(client, companyId, found.expenseId);
       }
       return operationOf(client, companyId, id);
     });

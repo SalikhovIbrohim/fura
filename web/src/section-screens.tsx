@@ -9,7 +9,7 @@ import { People } from "./screens/People";
 import { Reference } from "./screens/Reference";
 import { Reports } from "./screens/Reports";
 import { Settings } from "./screens/Settings";
-import { Trips } from "./screens/Trips";
+import { Trips } from "./screens/owner/Trips";
 import { Road } from "./screens/driver/Road";
 import { Wallet } from "./screens/driver/Wallet";
 import type { SectionKey } from "./sections";

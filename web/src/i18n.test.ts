@@ -358,7 +358,7 @@ describe("the words of the closing of a trip and of the salary", () => {
   const others: TextKey[] = ["trips.closed", "trips.confirmed", "trips.closedHint", "trips.closedHint.admin", "trips.expenses.hint.closed", "trips.waiting.empty", "trips.field.odometerEnd", "trips.detail.distance", "cash.kind.salary_payout", "wallet.movement.salary_offset", "drivers.totals.payable"];
   const errorCodes = ["already_confirmed", "odometer_start_missing", "odometer_below_start"];
   it("are there in both languages, each a text of its own", () => {
-    expect(keys.length).toBeGreaterThanOrEqual(75);
+    expect(keys.length).toBeGreaterThanOrEqual(55);
     for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
       expect(DICTIONARY.ru[key], key).toBeTruthy();
       expect(DICTIONARY.uz[key], key).toBeTruthy();

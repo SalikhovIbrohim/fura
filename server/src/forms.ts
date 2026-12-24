@@ -14,6 +14,8 @@ export const UUID = { type: "string", pattern: UUID_PATTERN } as const;
 export const DAY = { type: "string", pattern: DAY_PATTERN } as const;
 export const CURRENCY = { type: "string", pattern: "^[A-Z]{3}$" } as const;
 /** Minor units, more than zero, eighteen digits at most: it fits a bigint with room to spare, and no JSON number. */
+/** The reading of an odometer, whole kilometres. */
+export const ODOMETER = { type: "integer", minimum: 0, maximum: 9_999_999 } as const;
 export const AMOUNT = { type: "string", pattern: "^[1-9][0-9]{0,17}$" } as const;
 
 /** The request asks for something the state of the data does not allow: 409 with the machine code of why. */
