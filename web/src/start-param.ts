@@ -10,20 +10,27 @@ import { telegramLaunchData } from "./telegram";
  *   trip-<id>     the page of a trip (a driver closed it and it waits for confirmation)
  *   driver-<id>   the page of a driver (his wallet went below zero)
  *   client-<id>   the page of a client (a load is not paid in time)
+ *   requests, desk, road, wallet, coupons
+ *                 a screen with no page of its own: what waits for the owner, the desk of the office, the trip, the
+ *                 wallet and the coupons of the driver
  *
  * An invite code is 22 characters or more of another alphabet (invite-code.ts), so the two are never taken for each
  * other: a start parameter that is one of these is not an invite, and an invite is none of these.
  */
 
-export type StartTarget = { kind: "trip" | "driver" | "client"; id: number };
+/** The section of a screen that is named without an id. */
+const SCREENS = { requests: "cash", desk: "desk", road: "road", wallet: "wallet", coupons: "road" } as const satisfies Record<string, SectionKey>;
+
+export type StartTarget = { kind: "trip" | "driver" | "client"; id: number } | { kind: keyof typeof SCREENS };
 
 /** The longest id a link names is twelve digits: with its word in front, a code stays shorter than any invite code. */
 const TARGET = /^(trip|driver|client)-([1-9][0-9]{0,11})$/;
 
 /** The screen a code names, or null when the text is no such code. */
 export function parseStartTarget(code: string | null | undefined): StartTarget | null {
+  if (typeof code === "string" && Object.hasOwn(SCREENS, code)) return { kind: code as keyof typeof SCREENS };
   const match = typeof code === "string" ? TARGET.exec(code) : null;
-  return match ? { kind: match[1] as StartTarget["kind"], id: Number(match[2]) } : null;
+  return match ? { kind: match[1] as "trip" | "driver" | "client", id: Number(match[2]) } : null;
 }
 
 /**
@@ -48,7 +55,7 @@ export function startTargetFrom(url: string, launchData: string | null): StartTa
 }
 
 /** The section a target is in. */
-const SECTION_OF: Record<StartTarget["kind"], SectionKey> = { trip: "trips", driver: "cash", client: "debts" };
+const SECTION_OF: Record<StartTarget["kind"], SectionKey> = { ...SCREENS, trip: "trips", driver: "cash", client: "debts" };
 
 /**
  * The section to open for a target, or null when the person has no such section (a driver who was sent the owner's
@@ -75,7 +82,7 @@ export function pendingTarget(): StartTarget | null {
     if (found !== null) {
       pending = found;
       try {
-        sessionStorage.setItem(KEY, `${found.kind}-${found.id}`);
+        sessionStorage.setItem(KEY, "id" in found ? `${found.kind}-${found.id}` : found.kind);
       } catch {
         // not kept: it lasts as long as the page does
       }

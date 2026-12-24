@@ -114,10 +114,10 @@ export function mirrorsKit(app: TestApp) {
     return { ...driver, tripId: trip.id, tripNumber: trip.number, truckId: trip.truckId, plate: trip.plate };
   };
 
-  /** The notifications of a company, oldest first. */
+  /** The notifications of a company, oldest first: the three kinds an owner can switch off. What the steps of the work tell has a file of its own (notes.test.ts). */
   const notifications = (companyId: number) =>
     app.query<{ id: string; user_id: number; kind: string; status: string; error: string | null; trip_id: string | null; document_id: string | null; load_id: string | null; attempts: number }>(
-      "SELECT id::text AS id, user_id::int AS user_id, kind, status, error, trip_id::text AS trip_id, document_id, load_id, attempts FROM notifications n WHERE company_id = $1 ORDER BY n.id",
+      "SELECT id::text AS id, user_id::int AS user_id, kind, status, error, trip_id::text AS trip_id, document_id, load_id, attempts FROM notifications n WHERE company_id = $1 AND kind IN ('trip_closed', 'wallet_overdrawn', 'payment_overdue') ORDER BY n.id",
       [companyId],
     );
 

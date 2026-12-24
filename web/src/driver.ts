@@ -31,6 +31,13 @@ export function wholeDollars(minor: string): string {
 const CURRENCY_BUTTON = { USD: "currency.short.USD", KZT: "currency.short.KZT", RUB: "currency.short.RUB", UZS: "currency.short.UZS", BYN: "currency.short.BYN" } as const satisfies Record<string, TextKey>;
 export const currencyButton = (code: string): TextKey | null => (Object.hasOwn(CURRENCY_BUTTON, code) ? CURRENCY_BUTTON[code as keyof typeof CURRENCY_BUTTON] : null);
 
+/** The order the buttons stand in: the money of the road from home outwards, the dollar last; any other after them. */
+const BUTTON_ORDER = ["UZS", "KZT", "RUB", "BYN", "USD"];
+export const inButtonOrder = (codes: readonly string[]): string[] => [...BUTTON_ORDER.filter((code) => codes.includes(code)), ...codes.filter((code) => !BUTTON_ORDER.includes(code))];
+
+/** Whether his rate is further than a tenth from the rate of the day: the same tenth the server asks about. */
+export const isFarRate = (his: number, ofTheDay: number): boolean => his > 0 && ofTheDay > 0 && Math.abs(his / ofTheDay - 1) > 0.1;
+
 /** The money of a country, when the company uses it: what a form starts with there. */
 const LOCAL_MONEY: Record<Country, string> = { uz: "UZS", kz: "KZT", ru: "RUB", by: "BYN", cn: "USD" };
 export const localMoney = (country: Country, codes: readonly string[]): string => (codes.includes(LOCAL_MONEY[country]) ? LOCAL_MONEY[country] : codes.includes("USD") ? "USD" : (codes[0] ?? ""));

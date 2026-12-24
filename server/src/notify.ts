@@ -34,18 +34,42 @@ import { NoRateError, rateOn } from "./rates.js";
  * of a driver on the road is not refused because an owner could not be told of it. The failure is said on the
  * standard error of the process (a warning with the code SAFAR_NOTIFY), never to the person who made the entry.
  *
+ *   note(client, acting, kind, subject)
+ *     A step of a request, of money handed out or of an odometer (docs/spec.md, section 24), told to those it waits
+ *     for or answers: the owners, the driver, the office members with an open desk (NOTE_AUDIENCE). A driver whose card
+ *     has no account is told nothing: there is nobody to write to.
+ *
  * This file is a leaf on purpose: the journal imports it, so it imports nothing that imports the forms.
  */
 
-export type NotificationKind = "trip_closed" | "wallet_overdrawn" | "payment_overdue";
+type SwitchedKind = "trip_closed" | "wallet_overdrawn" | "payment_overdue";
+/** What a note is about: exactly one of these. */
+export type NoteSubject = { tripId: Id } | { advanceId: string } | { paymentRequestId: string } | { moneyRequestId: string } | { couponRequestId: string };
+/** Who a note goes to. `giver`: the owners, and the person who handed the money out. */
+type Audience = "owners" | "driver" | "office" | "giver";
+/** The kinds a step of the work writes (docs/spec.md, section 24): nobody switches them off, each asks for something or answers. */
+export const NOTE_AUDIENCE = {
+  request_new: "owners",
+  odometer_check: "owners",
+  request_approved: "driver",
+  request_rejected: "driver",
+  advance_issued: "driver",
+  trip_ready: "driver",
+  trip_confirmed: "driver",
+  odometer_wrong: "driver",
+  money_to_give: "office",
+  advance_denied: "giver",
+} as const satisfies Record<string, Audience>;
+export type NoteKind = keyof typeof NOTE_AUDIENCE;
+export type NotificationKind = SwitchedKind | NoteKind;
 
 /** The column of `notification_settings` that switches a kind. Written in the code, never taken from a request. */
-const SWITCH: Record<NotificationKind, string> = { trip_closed: "trip_closed", wallet_overdrawn: "wallet_overdrawn", payment_overdue: "payment_overdue" };
+const SWITCH: Record<SwitchedKind, string> = { trip_closed: "trip_closed", wallet_overdrawn: "wallet_overdrawn", payment_overdue: "payment_overdue" };
 
 type Queryable = pg.Pool | pg.PoolClient;
 
 /** Writes a notification of a kind about a subject for every owner who wants it; answers how many rows were written. */
-async function tellOwners(db: Queryable, input: { companyId: Id; kind: NotificationKind; tripId?: Id | null; documentId?: string | null; loadId?: string | null; at: Date; actor: Id | null }): Promise<number> {
+async function tellOwners(db: Queryable, input: { companyId: Id; kind: SwitchedKind; tripId?: Id | null; documentId?: string | null; loadId?: string | null; at: Date; actor: Id | null }): Promise<number> {
   const written = await db.query(
     `INSERT INTO notifications (company_id, user_id, kind, trip_id, document_id, load_id, next_try_at, created_at, created_by)
      SELECT m.company_id, m.user_id, $2, $3, $4, $5, $6, $6, $7
@@ -83,6 +107,39 @@ async function apart(client: pg.PoolClient, what: string, work: () => Promise<vo
 export async function noteTripClosed(client: pg.PoolClient, acting: Acting, tripId: Id): Promise<void> {
   await apart(client, "trip_closed", async () => {
     await tellOwners(client, { companyId: acting.companyId, kind: "trip_closed", tripId, at: acting.at, actor: acting.actor });
+  });
+}
+
+/** The members a note goes to, as a condition on `m`. `driver` is the query of the driver of the subject ($4). */
+const REACHES: Record<Audience, (driver: string) => string> = {
+  owners: () => "m.role = 'owner'",
+  driver: (driver) => `m.role = 'driver' AND m.user_id = (SELECT dr.user_id FROM drivers dr WHERE dr.company_id = m.company_id AND dr.id = (${driver}))`,
+  office: () => "m.role = 'office' AND EXISTS (SELECT 1 FROM cash_desks c WHERE c.company_id = m.company_id AND c.user_id = m.user_id AND c.is_active)",
+  giver: () => "(m.role = 'owner' OR (m.role IN ('admin', 'office') AND m.user_id = (SELECT a.created_by FROM advances a WHERE a.company_id = m.company_id AND a.id = $4)))",
+};
+const SUBJECT = {
+  tripId: { column: "trip_id", table: "trips" },
+  advanceId: { column: "advance_id", table: "advances" },
+  paymentRequestId: { column: "payment_request_id", table: "payment_requests" },
+  moneyRequestId: { column: "money_request_id", table: "money_requests" },
+  couponRequestId: { column: "coupon_request_id", table: "coupon_requests" },
+} as const;
+
+/** See the top of this file. */
+export async function note(client: pg.PoolClient, acting: Acting, kind: NoteKind, subject: NoteSubject): Promise<void> {
+  const [[name, id]] = Object.entries(subject) as [[keyof typeof SUBJECT, Id]];
+  const { column, table } = SUBJECT[name];
+  await apart(client, kind, async () => {
+    await client.query(
+      `INSERT INTO notifications (company_id, user_id, kind, ${column}, next_try_at, created_at, created_by)
+       SELECT m.company_id, m.user_id, $2, $4, $3, $3, $5
+         FROM memberships m
+        WHERE m.company_id = $1 AND m.is_active AND m.user_id IS DISTINCT FROM $5::bigint
+          AND ${REACHES[NOTE_AUDIENCE[kind]](`SELECT x.driver_id FROM ${table} x WHERE x.company_id = m.company_id AND x.id = $4`)}
+        ORDER BY m.user_id
+       ON CONFLICT DO NOTHING`,
+      [acting.companyId, kind, acting.at, id, acting.actor],
+    );
   });
 }
 

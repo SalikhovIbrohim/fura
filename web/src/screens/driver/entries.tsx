@@ -5,8 +5,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { exponentIn, grouped, shortMoney } from "@/driver";
-import { formatLiters, rateLine, rateTone } from "@/expenses";
+import { exponentIn, grouped, isFarRate, shortMoney } from "@/driver";
+import { formatLiters, rateLine } from "@/expenses";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
@@ -204,7 +204,7 @@ export function ExchangeSheet({ exchange, wallet, currencies, onEdit, onDelete }
         <Fact name={t("exchange.gave")}>{gave}</Fact>
         <Fact name={t("exchange.got")}>{got}</Fact>
         <Fact name={t("drv.rate")}>
-          <span className={cn(rateTone(rate, exchange.fromCurrency) === "worse" && "text-destructive")}>{rateLine(rate.base, rate.quote, rate.actual)}</span>
+          <span className={cn(isFarRate(Number(rate.actual), Number(rate.reference)) && "text-destructive")}>{rateLine(rate.base, rate.quote, rate.actual)}</span>
         </Fact>
         <Fact name={t("drv.rateOfDay")}>{rateLine(rate.base, rate.quote, rate.reference)}</Fact>
         <Fact name={t("cash.detail.date")}>{dayText(exchange.docDate)}</Fact>

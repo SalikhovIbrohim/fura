@@ -26,7 +26,7 @@ import { amountToInput, formatAmount, newId, parseAmount } from "@/cash";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
-import { asksLoad, currencySign, exponentIn, givableCurrencies, grouped, groupTyped, heldWith, lastReading, leavesIn, localMoney, shortMoney, stepCoupons, sumLiters, wholeCoupons } from "@/driver";
+import { asksLoad, currencyButton, currencySign, exponentIn, givableCurrencies, grouped, groupTyped, heldWith, inButtonOrder, isFarRate, lastReading, leavesIn, localMoney, shortMoney, stepCoupons, sumLiters, wholeCoupons } from "@/driver";
 import { exchangeChanged, exchangeHint, formatLiters, litersToInput, parseLiters, withKept } from "@/expenses";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
@@ -36,7 +36,7 @@ import { findPlace, openPlaceSettings, type NoPlace } from "@/place";
 import { localName } from "@/reference";
 import { fuelAmount } from "@/requests";
 import { parseOdometer } from "@/trips";
-import { AmountField, Aside, Choice, CountryField, Fact, Facts, FormPage, NoteField, NumberField, OdometerField, useAsk, useDelivery } from "./parts";
+import { AmountField, currencyColumns, Aside, Choice, CountryField, Fact, Facts, FormPage, NoteField, NumberField, OdometerField, useAsk, useDelivery } from "./parts";
 
 /**
  * The driver's forms (docs/spec.md, sections 20 to 24). No date: an entry is made when it is made. No place to pick:
@@ -313,10 +313,13 @@ const StepButton = ({ label, sign, onClick }: { label: string; sign: string; onC
   </button>
 );
 
-const CURRENCY_WORD = { USD: "currency.short.USD", KZT: "currency.short.KZT", RUB: "currency.short.RUB", UZS: "currency.short.UZS", BYN: "currency.short.BYN" } as const satisfies Record<string, TextKey>;
 function CurrencyChoice({ codes, value, onChange }: { codes: readonly string[]; value: string; onChange: (code: string) => void }) {
   const t = useT();
-  return <Choice label={t("cash.field.currency")} value={value} options={codes.map((code) => ({ value: code, label: Object.hasOwn(CURRENCY_WORD, code) ? t(CURRENCY_WORD[code as keyof typeof CURRENCY_WORD]) : code }))} onChange={onChange} columns={Math.min(5, codes.length)} />;
+  const wordOf = (code: string) => {
+    const key = currencyButton(code);
+    return key === null ? code : t(key);
+  };
+  return <Choice label={t("cash.field.currency")} value={value} options={inButtonOrder(codes).map((code) => ({ value: code, label: wordOf(code) }))} onChange={onChange} columns={currencyColumns(codes.length)} />;
 }
 
 /** The crossing of Kazakhstan (asked of the owner) and the passage through Uzbekistan (an intermediary paid; written down). */
@@ -332,7 +335,7 @@ export function CrossingForm({ road, options, currencies, payments, queued, onCl
   const [kindId, setKindId] = useState(String(kinds[0]?.leaf.id ?? ""));
   const kind = kinds.find((item) => String(item.leaf.id) === kindId);
   const codes = currencies.filter((item) => item.isActive).map((item) => item.code);
-  const offered = codes.filter((code) => (kind?.bySupplier ? ["UZS", "USD"] : ["KZT", "RUB", "USD"]).includes(code));
+  const offered = (kind?.bySupplier ? ["UZS", "USD"] : ["KZT", "RUB", "USD"]).filter((code) => codes.includes(code));
   const choices = offered.length > 0 ? offered : codes;
   const [picked, setPicked] = useState("");
   const currency = choices.includes(picked) ? picked : (choices[0] ?? "");
@@ -548,6 +551,8 @@ export function ExchangeForm({ road, options, wallet: held, queued, editing, onS
   const [gaveMinor, gotMinor] = [parseAmount(gave, exponentOf(from)), parseAmount(got, exponentOf(to))];
   const unitsPerUsd = (code: string) => (code === "USD" ? "1" : (options.rates.rates.find((rate) => rate.currency === code)?.unitsPerUsd ?? null));
   const hint = gaveMinor !== null && gotMinor !== null ? exchangeHint({ currency: from, amountMinor: gaveMinor, exponent: exponentOf(from) }, { currency: to, amountMinor: gotMinor, exponent: exponentOf(to) }, unitsPerUsd) : null;
+  const inUsd = (minor: string | null, code: string) => Number(minor ?? "0") / 10 ** exponentOf(code) / Number(unitsPerUsd(code) ?? "0");
+  const far = isFarRate(inUsd(gotMinor, to), inUsd(gaveMinor, from));
   const ask = useAsk([from, to, gave, got].join("|"), { rate: t("drv.check.rate") });
   return (
     <FormPage
@@ -572,7 +577,7 @@ export function ExchangeForm({ road, options, wallet: held, queued, editing, onS
       {hint !== null && (
         <Facts>
           <Fact name={t("drv.rate")}>
-            <span className={cn(hint.tone === "worse" && "text-destructive")} data-rate="implied">
+            <span className={cn(far && "text-destructive")} data-rate="implied">
               {hint.implied}
             </span>
           </Fact>

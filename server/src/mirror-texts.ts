@@ -80,6 +80,29 @@ type Words = {
     openTrip: string;
     openDriver: string;
     openClient: string;
+    /** Whom and what a request is about: the driver, then what he asks for. */
+    asks: (driver: string, what: string) => string;
+    coupons: (liters: string) => string;
+    fuel: (name: string, liters: string) => string;
+    approved: (what: string) => string;
+    mayPay: string;
+    willBeGiven: (amount: string) => string;
+    couponsGiven: (liters: string, count: number, day: string) => string;
+    rejected: (what: string) => string;
+    issued: (amount: string) => string;
+    confirmReceipt: string;
+    giveOut: (driver: string, amount: string) => string;
+    denied: (driver: string, amount: string) => string;
+    tripReady: (number: number, plate: string) => string;
+    tripConfirmed: (number: number) => string;
+    salary: (amount: string) => string;
+    departed: (driver: string, number: number, km: string) => string;
+    odometerWrong: (number: number, km: string, end: boolean) => string;
+    openRequests: string;
+    openDesk: string;
+    openRoad: string;
+    openWallet: string;
+    openCoupons: string;
   };
 };
 
@@ -170,6 +193,28 @@ const WORDS: Record<Lang, Words> = {
       openTrip: "Открыть рейс",
       openDriver: "Открыть водителя",
       openClient: "Открыть клиента",
+      asks: (driver, what) => `${driver}: ${what}. Подтвердите.`,
+      coupons: (liters) => `солярка талоном, ${liters} л`,
+      fuel: (name, liters) => `${name}, ${liters} л`,
+      approved: (what) => `Подтверждено: ${what}.`,
+      mayPay: "Можно платить.",
+      willBeGiven: (amount) => `Вам выдадут ${amount}.`,
+      couponsGiven: (liters, count, day) => `Вам выдали талоны: ${liters} л, талонов: ${count}, до ${day}.`,
+      rejected: (what) => `Отказ: ${what}.`,
+      issued: (amount) => `Вам выдали ${amount}.`,
+      confirmReceipt: "Подтвердите получение.",
+      giveOut: (driver, amount) => `Выдайте ${amount}. Водитель: ${driver}.`,
+      denied: (driver, amount) => `${driver} не получал ${amount}.`,
+      tripReady: (number, plate) => `Новый рейс №${number}, фура ${plate}.`,
+      tripConfirmed: (number) => `Рейс №${number} подтверждён.`,
+      salary: (amount) => `Зарплата: ${amount}`,
+      departed: (driver, number, km) => `${driver} выехал, рейс №${number}. Одометр ${km} км. Проверьте.`,
+      odometerWrong: (number, km, end) => `Рейс №${number}: одометр ${end ? "в конце" : "на выезде"} ${km} км неверный. Исправьте.`,
+      openRequests: "Открыть запросы",
+      openDesk: "Открыть кассу",
+      openRoad: "Открыть рейс",
+      openWallet: "Открыть кошелёк",
+      openCoupons: "Открыть талоны",
     },
   },
   uz: {
@@ -258,6 +303,28 @@ const WORDS: Record<Lang, Words> = {
       openTrip: "Reysni ochish",
       openDriver: "Haydovchini ochish",
       openClient: "Mijozni ochish",
+      asks: (driver, what) => `${driver}: ${what}. Tasdiqlang.`,
+      coupons: (liters) => `talon bilan solyarka, ${liters} l`,
+      fuel: (name, liters) => `${name}, ${liters} l`,
+      approved: (what) => `Tasdiqlandi: ${what}.`,
+      mayPay: "Toʻlash mumkin.",
+      willBeGiven: (amount) => `Sizga ${amount} beriladi.`,
+      couponsGiven: (liters, count, day) => `Sizga talonlar berildi: ${liters} l, talonlar: ${count}, ${day} gacha.`,
+      rejected: (what) => `Rad etildi: ${what}.`,
+      issued: (amount) => `Sizga ${amount} berildi.`,
+      confirmReceipt: "Olganingizni tasdiqlang.",
+      giveOut: (driver, amount) => `${amount} bering. Haydovchi: ${driver}.`,
+      denied: (driver, amount) => `${driver} ${amount} olmagan.`,
+      tripReady: (number, plate) => `Yangi reys №${number}, fura ${plate}.`,
+      tripConfirmed: (number) => `№${number} reys tasdiqlandi.`,
+      salary: (amount) => `Oylik: ${amount}`,
+      departed: (driver, number, km) => `${driver} yoʻlga chiqdi, reys №${number}. Odometr ${km} km. Tekshiring.`,
+      odometerWrong: (number, km, end) => `№${number} reys: ${end ? "oxiridagi" : "yoʻlga chiqishdagi"} odometr ${km} km notoʻgʻri. Tuzating.`,
+      openRequests: "Soʻrovlarni ochish",
+      openDesk: "Kassani ochish",
+      openRoad: "Reysni ochish",
+      openWallet: "Hamyonni ochish",
+      openCoupons: "Talonlarni ochish",
     },
   },
 };
@@ -272,6 +339,13 @@ export const formatDay = (day: string): string => `${day.slice(8, 10)}.${day.sli
 
 /** An amount with its currency: "4 750.00 RUB". */
 export const money = (amountMinor: string, currency: string, exponents: Exponents): string => `${formatMinor(amountMinor, exponents.get(currency) ?? 2)} ${currency}`;
+
+const SIGNS: Record<string, string> = { USD: "$", KZT: "₸", RUB: "₽" };
+/** An amount as the screens of the driver say it: "500 $", "50 000 ₸", "12.50 $". */
+export function shortMoney(amountMinor: string, currency: string, exponents: Exponents, lang: Lang): string {
+  const sign = currency === "UZS" ? (lang === "uz" ? "soʻm" : "сум") : (SIGNS[currency] ?? currency);
+  return `${formatMinor(amountMinor, exponents.get(currency) ?? 2).replace(/\.0+$/, "")} ${sign}`;
+}
 
 /** US cents as dollars: "50.00 USD". */
 export const dollars = (usdMinor: string): string => `${formatMinor(usdMinor, 2)} USD`;

@@ -8,6 +8,7 @@ import { heldBy, usdOf } from "./driver-money.js";
 import { categoryRule } from "./expenses.js";
 import { AMOUNT, CURRENCY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal, requireCurrency } from "./forms.js";
 import type { Acting } from "./journal.js";
+import { note as tell } from "./notify.js";
 import { COUNTRIES, NOTE, noteOf, type Country } from "./notes.js";
 import { ID, Refusal, askToCheck, change, notFound } from "./reference.js";
 import { requireDriver, sessionDriver, type SessionDriver } from "./wallet.js";
@@ -178,6 +179,7 @@ async function createMoneyRequest(client: pg.PoolClient, acting: Acting, driver:
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [body.id, companyId, driver.id, trip.id, body.country, body.categoryId, body.currency, body.amountMinor, note, acting.at, acting.actor],
   );
+  await tell(client, acting, "request_new", { moneyRequestId: body.id });
   return { created: true, request: await one(client, companyId, body.id) };
 }
 
@@ -200,6 +202,8 @@ async function step(client: pg.PoolClient, acting: Acting, id: string, to: "appr
   if (locked.status !== to) {
     if (!from.includes(locked.status)) throw conflict("wrong_status");
     await client.query("UPDATE money_requests SET status = $3, decided_at = $4, decided_by = $5 WHERE company_id = $1 AND id = $2", [companyId, id, to, acting.at, acting.actor]);
+    if (to !== "cancelled") await tell(client, acting, to === "approved" ? "request_approved" : "request_rejected", { moneyRequestId: id });
+    if (to === "approved") await tell(client, acting, "money_to_give", { moneyRequestId: id });
   }
   return one(client, companyId, id);
 }
@@ -254,11 +258,12 @@ export async function askForShortfall(
   const amount = BigInt(payment.amountMinor);
   const lacking = free <= 0n ? amount : amount - free;
   if (lacking <= 0n) return;
-  await client.query(
+  const asked = await client.query<{ id: string }>(
     `INSERT INTO money_requests (id, company_id, driver_id, trip_id, payment_request_id, category_id, currency_code, amount_minor, status, decided_at, decided_by, created_at, created_by)
-     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, 'approved', $8, $9, $8, $9)`,
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, 'approved', $8, $9, $8, $9) RETURNING id`,
     [companyId, payment.driverId, payment.tripId, payment.id, payment.categoryId, payment.currency, lacking.toString(), acting.at, acting.actor],
   );
+  await tell(client, acting, "money_to_give", { moneyRequestId: asked.rows[0]!.id });
 }
 
 /** The payment is off: the money asked for it and not handed out yet is not needed either. */
@@ -347,6 +352,7 @@ export async function registerMoneyRequests(app: FastifyInstance, options: { poo
       if (advance.confirm_document_id !== null) throw conflict("confirmed");
       if (advance.hidden_at !== null) throw conflict("advance_cancelled");
       await client.query("UPDATE advances SET denied_at = COALESCE(denied_at, $3) WHERE company_id = $1 AND id = $2", [companyId, advance.id, now()]);
+      await tell(client, acting(request), "advance_denied", { advanceId: advance.id });
     });
     if (reply.sent) return reply;
     return { denied: true };

@@ -5,6 +5,7 @@ import { ODOMETER } from "./expenses.js";
 import { UUID, conflict } from "./forms.js";
 import type { Acting } from "./journal.js";
 import { COUNTRIES, type Country } from "./notes.js";
+import { note } from "./notify.js";
 import { ID_PARAMS, NAME, Refusal, askToCheck, change, cleanName, createBody, idOf, notFound, patchBody, registerList } from "./reference.js";
 import { requireDriver, sessionDriver } from "./wallet.js";
 import { kmBetween, wayOf, type Way } from "./way.js";
@@ -351,6 +352,7 @@ export async function registerRoad(app: FastifyInstance, options: { pool: pg.Poo
       await client.query(`UPDATE trips SET odometer_${which}_km = $3, odometer_rejected = NULL WHERE company_id = $1 AND id = $2`, [companyId, request.params.id, request.body.odometerKm]);
       // The mark says what the trip says. (An end made of the last mark of the road keeps its own reading beside it.)
       await client.query("UPDATE trip_marks SET odometer_km = $3 WHERE company_id = $1 AND trip_id = $2 AND kind = $4", [companyId, request.params.id, request.body.odometerKm, which]);
+      if (which === "start") await note(client, acting(request), "odometer_check", { tripId: request.params.id });
       return roadOf(client, companyId, driver.id);
     });
     if (reply.sent || !road) return reply;
@@ -389,6 +391,7 @@ export async function registerRoad(app: FastifyInstance, options: { pool: pg.Poo
       const there = which === "start" ? trip.odometer_start_km !== null && (trip.status === "in_transit" || trip.status === "closed_by_driver") : trip.status === "closed_by_driver";
       if (!there || trip.odometer_rejected !== null) throw conflict("wrong_status");
       await client.query(`UPDATE trips SET odometer_rejected = $3${which === "start" ? ", start_odometer_ok_at = NULL, start_odometer_ok_by = NULL" : ""} WHERE company_id = $1 AND id = $2`, [request.auth!.company.id, request.params.id, which]);
+      await note(client, acting(request), "odometer_wrong", { tripId: request.params.id });
     });
     if (reply.sent) return reply;
     return { rejected: which };

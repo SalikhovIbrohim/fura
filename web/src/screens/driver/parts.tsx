@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
-import { currencyButton, grouped, groupTyped, odometerLow } from "@/driver";
+import { currencyButton, inButtonOrder, grouped, groupTyped, odometerLow } from "@/driver";
 import type { TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
@@ -33,7 +33,7 @@ export function Choice<T extends string>({ label, value, options, onChange, colu
           aria-pressed={option.value === value}
           data-value={option.value}
           className={cn(
-            "min-h-[48px] min-w-0 cursor-pointer rounded-[15px] border border-input-edge bg-secondary px-1 text-[15px] leading-tight font-semibold [overflow-wrap:break-word] active:scale-[0.97]",
+            "min-h-[48px] min-w-0 cursor-pointer rounded-[15px] border border-input-edge bg-secondary px-0.5 text-[14.5px] leading-tight font-semibold [overflow-wrap:break-word] active:scale-[0.97]",
             option.value === value && "border-primary bg-primary text-primary-foreground",
           )}
           onClick={() => onChange(option.value)}
@@ -111,6 +111,9 @@ export function OdometerField({ value, onChange, previous, tried = false, autoFo
   );
 }
 
+/** Five fit in a row of a phone; more of them stand by four, so that no word breaks. */
+export const currencyColumns = (count: number): number => (count <= 5 ? count : 4);
+
 /** An amount: the currency in short words above, chosen first and wide enough for a thumb, and the sum in a row of its own. */
 export function AmountField({ name, label, aside, currency, currencies, onCurrency, value, onChange }: { name: string; label: string; aside?: ReactNode; currency: string; currencies: readonly string[]; onCurrency: (code: string) => void; value: string; onChange: (value: string) => void }) {
   const t = useT();
@@ -125,7 +128,7 @@ export function AmountField({ name, label, aside, currency, currencies, onCurren
       aside={aside}
       value={value}
       onChange={onChange}
-      above={<Choice label={`${label}: ${t("cash.field.currency")}`} value={currency} options={currencies.map((code) => ({ value: code, label: word(code) }))} onChange={onCurrency} columns={Math.min(5, currencies.length)} />}
+      above={<Choice label={`${label}: ${t("cash.field.currency")}`} value={currency} options={inButtonOrder(currencies).map((code) => ({ value: code, label: word(code) }))} onChange={onCurrency} columns={currencyColumns(currencies.length)} />}
     />
   );
 }
@@ -296,7 +299,7 @@ export function Fact({ name, children }: { name: string; children: ReactNode }) 
   return (
     <div className="flex items-baseline justify-between gap-4 px-4 py-3 text-[16px]">
       <dt className="flex-none text-muted-foreground">{name}</dt>
-      <dd className="min-w-0 text-right font-semibold tabular-nums [overflow-wrap:anywhere]">{children}</dd>
+      <dd className="min-w-0 text-right font-semibold tabular-nums [overflow-wrap:break-word]">{children}</dd>
     </div>
   );
 }

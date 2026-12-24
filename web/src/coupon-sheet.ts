@@ -7,8 +7,20 @@ import type jsQR from "jsqr";
 
 const WIDTH_MAX = 1600;
 const WIDTH_MIN = 900;
-/** The reader finds one code in a picture, so the sheet is walked through in overlapping squares: these shares of its width. */
-const SQUARES = [1, 0.5, 0.34, 0.24, 0.18];
+/**
+ * The reader finds one code in a picture, so the sheet is walked through in overlapping squares: the share of its width
+ * they take, and the part of a square they move by. The last ones move in small steps: a code that fell between the
+ * squares of the first is caught by them.
+ */
+const SQUARES = [
+  [1, 2],
+  [0.5, 2],
+  [0.34, 2],
+  [0.24, 2],
+  [0.18, 2],
+  [0.3, 5],
+  [0.22, 5],
+] as const;
 const SMALLEST = 60;
 /** A code shorter than this is a misreading, not a coupon. */
 const SHORTEST_CODE = 6;
@@ -16,24 +28,26 @@ const SHORTEST_CODE = 6;
 const BREATH_MS = 40;
 
 export type Pixels = { width: number; height: number; read: (x: number, y: number, width: number, height: number) => Uint8ClampedArray };
-export type Reader = (data: Uint8ClampedArray, width: number, height: number) => { data: string; x: number; y: number } | null;
+export type Reader = (data: Uint8ClampedArray, width: number, height: number) => { data: string; x: number; y: number; middleX: number; middleY: number } | null;
 
 /** The codes of a sheet in the order they stand on it, row by row. `found` hears how many there are so far. */
 export async function readSheet(sheet: Pixels, reader: Reader, found: (count: number) => void, signal: AbortSignal): Promise<string[]> {
   const { width, height } = sheet;
-  const codes = new Map<string, { x: number; y: number }>();
+  const codes = new Map<string, { x: number; y: number; middleX: number; middleY: number }>();
   let since = performance.now();
-  for (const share of SQUARES) {
+  for (const [share, part] of SQUARES) {
     const size = Math.round(width * share);
-    const step = Math.max(1, size >> 1);
+    const step = Math.max(1, Math.floor(size / part));
     for (let y = 0; ; y += step) {
-      for (let x = 0; x === 0 || x < width - step; x += step) {
+      for (let x = 0; x === 0 || x < width - size / 2; x += step) {
         const [w, h] = [Math.min(size, width - x), Math.min(size, height - y)];
         if (w < SMALLEST || h < SMALLEST) continue;
+        // A small step around a code that is read already would only read it again.
+        if (part > 2 && [...codes.values()].some((code) => Math.abs(code.middleX - x - w / 2) < size / 4 && Math.abs(code.middleY - y - h / 2) < size / 4)) continue;
         const code = reader(sheet.read(x, y, w, h), w, h);
         const text = code?.data.trim() ?? "";
         if (code && text.length >= SHORTEST_CODE && !codes.has(text)) {
-          codes.set(text, { x: x + code.x, y: y + code.y });
+          codes.set(text, { x: x + code.x, y: y + code.y, middleX: x + code.middleX, middleY: y + code.middleY });
           found(codes.size);
         }
         if (performance.now() - since > BREATH_MS) {
@@ -70,7 +84,9 @@ export async function readPictures(files: readonly File[], found: (count: number
   const read: typeof jsQR = (await import("jsqr")).default;
   const reader: Reader = (data, width, height) => {
     const code = read(data, width, height, { inversionAttempts: "dontInvert" });
-    return code && { data: code.data, x: code.location.topLeftCorner.x, y: code.location.topLeftCorner.y };
+    if (!code) return null;
+    const { topLeftCorner: from, bottomRightCorner: to } = code.location;
+    return { data: code.data, x: from.x, y: from.y, middleX: (from.x + to.x) / 2, middleY: (from.y + to.y) / 2 };
   };
   const all = new Set<string>();
   for (const file of files) {

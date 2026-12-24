@@ -5,6 +5,7 @@ import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { correctionDays, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
+import { note } from "./notify.js";
 import { ID, ID_PARAMS, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireOpenTrip, requireWritableTrip } from "./trips.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, emptyWallet, movementOf, walletMovements, walletsOf, type Wallet } from "./wallet.js";
@@ -357,6 +358,7 @@ export async function issueAdvance(client: pg.PoolClient, who: Acting, body: Adv
     );
     // The id of the advance is taken, by another advance: the document just written is not kept either.
     if (inserted.rowCount !== 1) throw conflict("id_conflict");
+    await note(client, who, "advance_issued", { advanceId: body.id });
   } else {
     // The document was there: the request is the same one again only if it is a version of the issue of this very advance.
     const advance = await client.query<{ issue_document_id: string }>("SELECT issue_document_id FROM advances WHERE company_id = $1 AND id = $2", [companyId, body.id]);

@@ -42,9 +42,10 @@ const PAGES: ReadonlyArray<NonNullable<Open>["kind"]> = ["mark", "fuel", "crossi
 export function Road() {
   const t = useT();
   const lang = useLang();
-  const { me, open: openSection } = useSession();
+  const { me, open: openSection, target } = useSession();
   const { data, refresh, queued, offline } = useDriverData(["who", "road", "wallet", "asks", "payments", "money", "couponAsks", "coupons", "trips", "currencies"]);
-  const [open, setOpen] = useState<Open>(null);
+  // The bot told him of coupons and he pressed the button under it: they open at once, when there are any.
+  const [open, setOpen] = useState<Open>(() => (target?.kind === "coupons" ? { kind: "coupons" } : null));
   const [hidden, setHidden] = useState(readHidden);
   const termOf = useTerm();
 

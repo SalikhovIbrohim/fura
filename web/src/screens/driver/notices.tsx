@@ -54,7 +54,7 @@ export function QueuedRows({ entries, currencies }: { entries: readonly Queued[]
     const { body, money, refused } = entry;
     const liters = typeof body.litersMilli === "string" && money === null ? t("expense.liters", { value: formatLiters(body.litersMilli) }) : null;
     const amount = (minor: unknown, currency: unknown) => shortMoney(String(minor), exponentIn(currencies, String(currency)), String(currency), lang);
-    const sum = money ? amount(money.amountMinor, money.currency) : entry.kind === "exchange" ? `${amount(body.fromAmountMinor, body.fromCurrency)} → ${amount(body.toAmountMinor, body.toCurrency)}` : liters;
+    const sum = money ? `${entry.kind === "expense" || entry.kind === "paid" ? "−" : ""}${amount(money.amountMinor, money.currency)}` : entry.kind === "exchange" ? `${amount(body.fromAmountMinor, body.fromCurrency)} → ${amount(body.toAmountMinor, body.toCurrency)}` : liters;
     return (
       <li key={entry.id} className="flex items-center justify-between gap-3 px-4 py-3" data-queued={entry.kind} data-refused={refused ?? undefined}>
         <span className="grid min-w-0 gap-0.5">

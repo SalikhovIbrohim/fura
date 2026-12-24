@@ -6,7 +6,7 @@ import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentEx
 import { JournalError, MIRROR_CHANNELS, accountTotalsBy, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, usdMinorOf, type Acting, type LineInput, type PostedDocument } from "./journal.js";
 import { endCoupons } from "./coupons.js";
 import { endMoneyRequests } from "./money-requests.js";
-import { noteTripClosed } from "./notify.js";
+import { note, noteTripClosed } from "./notify.js";
 import { endPaymentRequests } from "./requests.js";
 import { requireArrival } from "./road.js";
 import { pendingClaimOf } from "./claims.js";
@@ -364,6 +364,7 @@ export async function confirmTrip(client: pg.PoolClient, acting: Acting, tripId:
     salaryDocumentId === null ? null : "salary_accrual",
   ]);
   const revaluation = await revalueWallet(client, acting, trip.driver_id, body.revaluationDocumentId, today);
+  await note(client, acting, "trip_confirmed", { tripId: trip.id });
   return { confirmed: true, salaryDocumentId, revaluationDocumentId: revaluation?.id ?? null };
 }
 

@@ -17,6 +17,11 @@ describe("the screen a code names", () => {
   it("is a trip, a driver or a client by its id", () => {
     expect(parseStartTarget("trip-41")).toEqual({ kind: "trip", id: 41 });
     expect(parseStartTarget("driver-7")).toEqual({ kind: "driver", id: 7 });
+    expect(parseStartTarget("requests")).toEqual({ kind: "requests" });
+    expect(sectionOfTarget({ kind: "requests" }, sectionsOf("owner"))).toBe("cash");
+    expect(sectionOfTarget({ kind: "coupons" }, sectionsOf("driver"))).toBe("road");
+    expect(sectionOfTarget({ kind: "desk" }, sectionsOf("office"))).toBe("desk");
+    expect(sectionOfTarget({ kind: "wallet" }, sectionsOf("owner"))).toBeNull();
     expect(parseStartTarget("client-123456789012")).toEqual({ kind: "client", id: 123456789012 });
   });
 

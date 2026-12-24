@@ -8,6 +8,7 @@ import { expenseRowOf } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { postDocument, type Acting } from "./journal.js";
 import { askForShortfall, dropShortfall } from "./money-requests.js";
+import { note } from "./notify.js";
 import { Refusal, askToCheck, badRequest, change, notFound } from "./reference.js";
 import { ODOMETER_JUMP_KM, lastOdometer } from "./road.js";
 import { requireDriver, sessionDriver, type SessionDriver } from "./wallet.js";
@@ -226,6 +227,8 @@ export async function createRequest(client: pg.PoolClient, acting: Acting, drive
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
     [body.id, companyId, driver.id, trip.id, trip.truckId, body.categoryId, body.supplierId ?? null, body.currency, body.amountMinor, body.litersMilli ?? null, body.odometerKm ?? null, acting.at, acting.actor],
   );
+  // A record of an intermediary is a debt: it waits for nobody's word.
+  if (body.supplierId === undefined) await note(client, acting, "request_new", { paymentRequestId: body.id });
   return { created: true, request: (await requestOf(client, companyId, body.id))! };
 }
 
@@ -253,6 +256,7 @@ async function step(client: pg.PoolClient, acting: Acting, id: string, to: "appr
     // The driver pays himself; what an intermediary paid takes nothing from his wallet.
     if (to !== "approved") await dropShortfall(client, acting, id);
     else if (locked.supplier_id === null) await askForShortfall(client, acting, { id, driverId: locked.driver_id, tripId: locked.trip_id, categoryId: locked.category_id, currency: locked.currency_code, amountMinor: locked.amount_minor });
+    if (to !== "cancelled" && locked.supplier_id === null) await note(client, acting, to === "approved" ? "request_approved" : "request_rejected", { paymentRequestId: id });
   }
   return (await requestOf(client, companyId, id))!;
 }

@@ -45,6 +45,7 @@ const FETCHERS = {
   exchanges: fetchMyExchanges,
 } as const;
 type Name = keyof typeof FETCHERS;
+const NAMES = Object.keys(FETCHERS) as Name[];
 type Answer<K extends Name> = Awaited<ReturnType<(typeof FETCHERS)[K]>>;
 export type DriverData<K extends Name> = { [Key in K]: Loaded<Answer<Key>> };
 
@@ -90,7 +91,10 @@ export function useDriverData<const K extends Name>(names: readonly K[]): { data
       ),
     );
     void Promise.all(all).then(() => {
-      if (newest()) setOffline(away);
+      if (!newest()) return;
+      setOffline(away);
+      // The other tab is read once while there is a connection: where there is none he must be able to write there too.
+      if (!away) for (const name of NAMES) if (!wanted.includes(name as K) && !kept.has(`${person}.${name}`)) FETCHERS[name]().then((answer) => kept.set(`${person}.${name}`, answer), () => {});
     });
   }, [begin, lost, person, refused, wanted]);
 

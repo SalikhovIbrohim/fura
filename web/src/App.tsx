@@ -207,7 +207,8 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
   const [opened, setOpened] = useState<SectionKey>(() => sectionOfTarget(pendingTarget(), sections) ?? sections[0]!);
   useEffect(() => {
     // A link to a screen the person has no section for opens nothing, now or at the next visit.
-    if (target !== null && sectionOfTarget(target, sections) === null) clearTarget();
+    // One that names no page of its own is done with once its section is drawn: the section has read it by then.
+    if (target !== null && (!("id" in target) || sectionOfTarget(target, sections) === null)) clearTarget();
   }, [target, sections, clearTarget]);
   // A role changed while the app was open may take the open section away.
   const active = sections.includes(opened) ? opened : sections[0]!;

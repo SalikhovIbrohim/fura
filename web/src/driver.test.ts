@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OptionCategory, OptionGroup, WalletMovement } from "./api";
-import { couponTerm, currencyButton, givableCurrencies, groupTyped, heldWith, lastReading, leavesIn, localMoney, moneyNotCome, moneyOnTheWay, odometerLow, operationDays, paymentState, shortMoney, stepCoupons, wholeCoupons, wholeDollars } from "./driver";
+import { couponTerm, currencyButton, givableCurrencies, groupTyped, heldWith, inButtonOrder, isFarRate, lastReading, leavesIn, localMoney, moneyNotCome, moneyOnTheWay, odometerLow, operationDays, paymentState, shortMoney, stepCoupons, wholeCoupons, wholeDollars } from "./driver";
 import type { Queued } from "./outbox";
 
 const NBSP = "\u{A0}";
@@ -32,6 +32,19 @@ describe("money and numbers in large print", () => {
     expect(localMoney("ru", ["USD", "KZT"])).toBe("USD");
     expect(localMoney("ru", ["KZT"])).toBe("KZT");
     expect(currencyButton("EUR")).toBeNull();
+  });
+});
+
+describe("the buttons of the currencies and a rate", () => {
+  it("stand in the order of the road, the unknown ones last", () => {
+    expect(inButtonOrder(["USD", "CNY", "KZT", "UZS"])).toEqual(["UZS", "KZT", "USD", "CNY"]);
+  });
+  it("is far when it is more than a tenth off, either way, and never while there is nothing to compare", () => {
+    expect(isFarRate(12_000, 12_600)).toBe(false);
+    expect(isFarRate(11_000, 12_600)).toBe(true);
+    expect(isFarRate(14_000, 12_600)).toBe(true);
+    expect(isFarRate(0, 12_600)).toBe(false);
+    expect(isFarRate(Infinity, 0)).toBe(false);
   });
 });
 

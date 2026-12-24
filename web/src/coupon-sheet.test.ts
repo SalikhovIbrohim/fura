@@ -8,7 +8,9 @@ function sheet(width: number, height: number, codes: Array<{ text: string; x: nu
   const reader: Reader = (_data, w, h) => {
     const seen = codes.filter((code) => code.x >= window.x && code.y >= window.y && code.x + code.size <= window.x + w && code.y + code.size <= window.y + h);
     // Two codes in one window confuse it, as they do a real one.
-    return seen.length === 1 ? { data: seen[0]!.text, x: seen[0]!.x - window.x, y: seen[0]!.y - window.y } : null;
+    if (seen.length !== 1) return null;
+    const [x, y] = [seen[0]!.x - window.x, seen[0]!.y - window.y];
+    return { data: seen[0]!.text, x, y, middleX: x + seen[0]!.size / 2, middleY: y + seen[0]!.size / 2 };
   };
   const read = (x: number, y: number) => {
     window = { x, y };

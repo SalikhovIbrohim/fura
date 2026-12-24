@@ -4,8 +4,8 @@ import type { Lang } from "./accounts.js";
 import { businessDay } from "./days.js";
 import { withTransaction } from "./db.js";
 import { readableDocuments } from "./history.js";
-import { dollars, formatDay, money, summaryText, wordsOf } from "./mirror-texts.js";
-import { noteOverdueLoads, walletNetUsd, type NotificationKind } from "./notify.js";
+import { dollars, formatDay, money, summaryText, wordsOf, shortMoney } from "./mirror-texts.js";
+import { NOTE_AUDIENCE, noteOverdueLoads, walletNetUsd, type NoteKind, type NotificationKind } from "./notify.js";
 import { backoffMs, OUTBOX_LEASE_MS, OUTBOX_MAX_ROW_ATTEMPTS } from "./outbox.js";
 import { TelegramError, type BotClient } from "./telegram-bot.js";
 import { exponentsOf, pacer } from "./telegram-group.js";
@@ -18,6 +18,8 @@ import { exponentsOf, pacer } from "./telegram-group.js";
  *   wallet_overdrawn  a document left a driver's wallet worth less than nothing    written by the journal, at once
  *   payment_overdue   a client has not paid a load for longer than the company allows (`payment_due_days`)
  *                                                                                 written by the daily check
+ * and since migration 0026 the owner, the driver and the office about the steps of the work (section 24 of the spec): the
+ * kinds of NOTE_AUDIENCE, written by `note` of notify.ts and worded by `noteText` below.
  * The rows are written inside the transaction of the event (notify.ts) and DELIVERED here, by the worker of the
  * queue of the mirrors (outbox.ts gives this file its turn), after the commit: a request never waits for Telegram.
  *
@@ -73,7 +75,7 @@ export type NotifierOptions = {
   pacing?: { capacity: number; refillMs: number };
 };
 
-/** The notifications of a company as the admin is shown them. `notStarted`: the owners the bot cannot write to. */
+/** The notifications of a company as the admin is shown them. `notStarted`: the people the bot cannot write to. */
 export type NotificationsStatus = { pending: number; failed: number; lastSuccessAt: string | null; notStarted: string[] };
 
 export type Notifier = {
@@ -88,9 +90,106 @@ export type Notifier = {
   requeueFailed(companyId: string): Promise<number>;
 };
 
-type Claimed = { id: string; company_id: string; user_id: string; kind: NotificationKind; trip_id: string | null; document_id: string | null; load_id: string | null; attempts: number };
+type Claimed = { id: string; company_id: string; user_id: string; kind: NotificationKind; trip_id: string | null; document_id: string | null; load_id: string | null; payment_request_id: string | null; money_request_id: string | null; coupon_request_id: string | null; advance_id: string | null; attempts: number };
 
 type Message = { text: string; target: string | null; button: string };
+
+/** The roles a kind may still be told to by the time it is sent: a driver who became an owner is told nothing of his old trips. */
+const READERS = { owners: ["owner"], driver: ["driver"], office: ["office"], giver: ["owner", "admin", "office"] } as const;
+
+const litersText = (litersMilli: string): string => {
+  const milli = litersMilli.padStart(4, "0");
+  return `${milli.slice(0, -3)}.${milli.slice(-3)}`.replace(/\.?0+$/, "");
+};
+const kmText = (km: number): string => String(km).replace(/\B(?=(\d{3})+$)/g, " ");
+
+/**
+ * What the steps of the work say (docs/spec.md, section 24), and null when the step has been overtaken: the request is
+ * answered, the money is handed out or received, the odometer is corrected. The code of a coupon is never in it.
+ */
+async function noteText(db: Queryable, row: Claimed & { kind: NoteKind }, lang: Lang, role: string): Promise<Message | null> {
+  const words = wordsOf(lang).notify;
+  const exponents = await exponentsOf(db);
+  const amountOf = (item: { amount_minor: string; currency: string }) => shortMoney(item.amount_minor, item.currency, exponents, lang);
+  const toOwner: Pick<Message, "target" | "button"> = { target: "requests", button: words.openRequests };
+  const toRoad: Pick<Message, "target" | "button"> = { target: "road", button: words.openRoad };
+  const toWallet: Pick<Message, "target" | "button"> = { target: "wallet", button: words.openWallet };
+
+  if (row.trip_id !== null) {
+    const trip = (
+      await db.query<{ number: number; status: string; plate: string; driver: string; start_km: number | null; end_km: number | null; rejected: "start" | "end" | null; start_ok: boolean; salary_minor: string }>(
+        `SELECT t.number, t.status, k.plate, d.name AS driver, t.odometer_start_km AS start_km, t.odometer_end_km AS end_km, t.odometer_rejected AS rejected,
+                t.start_odometer_ok_at IS NOT NULL AS start_ok, t.salary_minor::text AS salary_minor
+           FROM trips t JOIN trucks k ON k.company_id = t.company_id AND k.id = t.truck_id JOIN drivers d ON d.company_id = t.company_id AND d.id = t.driver_id
+          WHERE t.company_id = $1 AND t.id = $2`,
+        [row.company_id, row.trip_id],
+      )
+    ).rows[0];
+    if (!trip) return null;
+    if (row.kind === "trip_ready") return trip.status === "created" ? { text: words.tripReady(trip.number, trip.plate), ...toRoad } : null;
+    if (row.kind === "trip_confirmed") {
+      const salary = trip.salary_minor === "0" ? [] : [words.salary(amountOf({ amount_minor: trip.salary_minor, currency: "USD" }))];
+      return trip.status === "confirmed" ? { text: [words.tripConfirmed(trip.number), ...salary].join("\n"), ...toWallet } : null;
+    }
+    if (row.kind === "odometer_check") return trip.start_ok || trip.rejected === "start" || trip.start_km === null || trip.status === "confirmed" ? null : { text: words.departed(trip.driver, trip.number, kmText(trip.start_km)), ...toOwner };
+    const km = trip.rejected === "end" ? trip.end_km : trip.start_km;
+    return trip.rejected === null || km === null ? null : { text: words.odometerWrong(trip.number, kmText(km), trip.rejected === "end"), ...toRoad };
+  }
+
+  if (row.advance_id !== null) {
+    const advance = (
+      await db.query<{ amount_minor: string; currency: string; driver: string; confirmed: boolean; denied: boolean; hidden: boolean }>(
+        `SELECT a.amount_minor::text AS amount_minor, a.currency_code AS currency, dr.name AS driver, a.confirm_document_id IS NOT NULL AS confirmed, a.denied_at IS NOT NULL AS denied, d.hidden_at IS NOT NULL AS hidden
+           FROM advances a JOIN drivers dr ON dr.company_id = a.company_id AND dr.id = a.driver_id JOIN documents d ON d.company_id = a.company_id AND d.id = a.issue_document_id
+          WHERE a.company_id = $1 AND a.id = $2`,
+        [row.company_id, row.advance_id],
+      )
+    ).rows[0];
+    if (!advance || advance.confirmed || advance.hidden) return null;
+    if (row.kind === "advance_issued") return advance.denied ? null : { text: `${words.issued(amountOf(advance))} ${words.confirmReceipt}`, ...toWallet };
+    return { text: words.denied(advance.driver, amountOf(advance)), ...(role === "office" ? { target: "desk", button: words.openDesk } : toOwner) };
+  }
+
+  if (row.coupon_request_id !== null) {
+    const asked = (
+      await db.query<{ status: string; driver: string; liters: string; count: number | null; last_day: string | null }>(
+        `SELECT r.status, dr.name AS driver, r.liters_milli::text AS liters, r.coupon_count AS count,
+                (SELECT to_char(min(p.valid_until), 'YYYY-MM-DD') FROM coupons c JOIN coupon_purchases p ON p.company_id = c.company_id AND p.id = c.purchase_id WHERE c.company_id = r.company_id AND c.request_id = r.id) AS last_day
+           FROM coupon_requests r JOIN drivers dr ON dr.company_id = r.company_id AND dr.id = r.driver_id
+          WHERE r.company_id = $1 AND r.id = $2`,
+        [row.company_id, row.coupon_request_id],
+      )
+    ).rows[0];
+    if (!asked) return null;
+    const what = words.coupons(litersText(asked.liters));
+    if (row.kind === "request_new") return asked.status === "pending" ? { text: words.asks(asked.driver, what), ...toOwner } : null;
+    if (row.kind === "request_rejected") return { text: words.rejected(what), ...toRoad };
+    // Its trip is over and the coupons are the owner's again: there is nothing to open.
+    return asked.last_day === null ? null : { text: words.couponsGiven(litersText(asked.liters), asked.count!, formatDay(asked.last_day)), target: "coupons", button: words.openCoupons };
+  }
+
+  const ofPayment = row.payment_request_id !== null;
+  const asked = (
+    await db.query<{ status: string; driver: string; amount_minor: string; currency: string; liters: string | null; name_ru: string; name_uz: string; missing: string | null }>(
+      `SELECT r.status, dr.name AS driver, r.amount_minor::text AS amount_minor, r.currency_code AS currency, ${ofPayment ? "r.liters_milli::text" : "NULL"} AS liters, c.name_ru, c.name_uz,
+              ${ofPayment ? "(SELECT s.amount_minor::text FROM money_requests s WHERE s.company_id = r.company_id AND s.payment_request_id = r.id AND s.status = 'approved' LIMIT 1)" : "NULL"} AS missing
+         FROM ${ofPayment ? "payment_requests" : "money_requests"} r JOIN drivers dr ON dr.company_id = r.company_id AND dr.id = r.driver_id
+         JOIN expense_categories c ON c.company_id = r.company_id AND c.id = r.category_id
+        WHERE r.company_id = $1 AND r.id = $2`,
+      [row.company_id, row.payment_request_id ?? row.money_request_id],
+    )
+  ).rows[0];
+  if (!asked) return null;
+  const name = lang === "uz" ? asked.name_uz : asked.name_ru;
+  const what = `${asked.liters === null ? name : words.fuel(name, litersText(asked.liters))}, ${amountOf(asked)}`;
+  const toDriver = ofPayment ? toRoad : toWallet;
+  if (row.kind === "request_new") return asked.status === "pending" ? { text: words.asks(asked.driver, what), ...toOwner } : null;
+  if (row.kind === "request_rejected") return asked.status === "rejected" ? { text: words.rejected(what), ...toDriver } : null;
+  if (row.kind === "money_to_give") return asked.status === "approved" ? { text: words.giveOut(asked.driver, amountOf(asked)), target: "desk", button: words.openDesk } : null;
+  if (asked.status !== "approved") return null;
+  const next = !ofPayment ? words.willBeGiven(amountOf(asked)) : asked.missing === null ? words.mayPay : words.willBeGiven(amountOf({ amount_minor: asked.missing, currency: asked.currency }));
+  return { text: `${words.approved(what)} ${next}`, ...toDriver };
+}
 
 export function createNotifier(options: NotifierOptions): Notifier {
   const { pool, bot, now, timeZone, log } = options;
@@ -102,9 +201,10 @@ export function createNotifier(options: NotifierOptions): Notifier {
   const release = (id: string, at: Date) => pool.query("UPDATE notifications SET next_try_at = $2, attempts = GREATEST(attempts - 1, 0) WHERE id = $1 AND status = 'pending'", [id, at]);
 
   /** What a notification says, in the language of its reader; null when it has nothing left to say. */
-  const messageOf = async (row: Claimed, lang: Lang, today: string): Promise<Message | null> => {
+  const messageOf = async (row: Claimed, lang: Lang, today: string, role: string): Promise<Message | null> => {
     const words = wordsOf(lang).notify;
     const all = wordsOf(lang);
+    if (row.kind in NOTE_AUDIENCE) return noteText(pool, row as Claimed & { kind: NoteKind }, lang, role);
     if (row.kind === "trip_closed") {
       const found = await pool.query<{ number: number; plate: string; driver: string }>(
         `SELECT t.number, k.plate, d.name AS driver
@@ -170,9 +270,9 @@ export function createNotifier(options: NotifierOptions): Notifier {
   const deliver = async (row: Claimed): Promise<boolean> => {
     const at = now();
     try {
-      const reader = await pool.query<{ telegram_id: string; lang: Lang }>(
-        "SELECT u.telegram_id::text AS telegram_id, u.lang FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.company_id = $1 AND m.user_id = $2 AND m.role = 'owner' AND m.is_active",
-        [row.company_id, row.user_id],
+      const reader = await pool.query<{ telegram_id: string; lang: Lang; role: string }>(
+        "SELECT u.telegram_id::text AS telegram_id, u.lang, m.role FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.company_id = $1 AND m.user_id = $2 AND m.role = ANY($3::text[]) AND m.is_active",
+        [row.company_id, row.user_id, READERS[row.kind in NOTE_AUDIENCE ? NOTE_AUDIENCE[row.kind as NoteKind] : "owners"]],
       );
       if (!reader.rows[0]) {
         await fail(row.id, "obsolete");
@@ -182,7 +282,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
         await fail(row.id, "no_bot");
         return false;
       }
-      const message = await messageOf(row, reader.rows[0].lang, businessDay(at, timeZone));
+      const message = await messageOf(row, reader.rows[0].lang, businessDay(at, timeZone), reader.rows[0].role);
       if (message === null) {
         await fail(row.id, "obsolete");
         return false;
@@ -203,7 +303,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
       const code = telegram?.code ?? "internal";
       if (telegram?.code === "forbidden") {
         // He has not started the bot, or has blocked it: trying again changes nothing until he does.
-        log.warn({ notification: row.id, kind: row.kind }, "An owner cannot be notified: the bot may not write to them until they start it");
+        log.warn({ notification: row.id, kind: row.kind }, "A person cannot be notified: the bot may not write to them until they start it");
         await fail(row.id, "forbidden");
         return false;
       }
@@ -235,7 +335,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
            )
            UPDATE notifications n SET next_try_at = $2, attempts = n.attempts + 1
              FROM due WHERE n.id = due.id
-           RETURNING n.id, n.company_id, n.user_id, n.kind, n.trip_id, n.document_id, n.load_id, n.attempts`,
+           RETURNING n.id, n.company_id, n.user_id, n.kind, n.trip_id, n.document_id, n.load_id, n.payment_request_id, n.money_request_id, n.coupon_request_id, n.advance_id, n.attempts`,
           [at, new Date(at.getTime() + OUTBOX_LEASE_MS), limit],
         );
         if (claimed.rows.length === 0) break;
@@ -273,11 +373,11 @@ export function createNotifier(options: NotifierOptions): Notifier {
            FROM notifications WHERE company_id = $1`,
         [companyId],
       );
-      // The owners whose newest notification could not be delivered because the bot may not write to them.
+      // The people whose newest notification could not be delivered because the bot may not write to them.
       const silent = await pool.query<{ name: string }>(
         `SELECT m.name
            FROM memberships m
-          WHERE m.company_id = $1 AND m.role = 'owner' AND m.is_active
+          WHERE m.company_id = $1 AND m.is_active
             AND (SELECT n.status = 'failed' AND n.error = 'forbidden' FROM notifications n
                   WHERE n.company_id = m.company_id AND n.user_id = m.user_id AND (n.status = 'sent' OR (n.status = 'failed' AND n.error = 'forbidden'))
                   ORDER BY n.id DESC LIMIT 1)

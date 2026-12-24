@@ -7,6 +7,7 @@ import { toExchange, tripExchanges } from "./exchange-view.js";
 import { toExpense, tripExpenses, type Expense } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { documentVersions, lockPeriod, postDocument, replaceDocument, reverseDocument, tripTotals, type Acting, type LineInput, type TripTotals } from "./journal.js";
+import { note } from "./notify.js";
 import { ID, ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { walletOf, type Wallet } from "./wallet.js";
 
@@ -475,6 +476,7 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
             [companyId, request.auth!.user.id, number, body.truckId, body.driverId, salary, body.odometerStartKm ?? null],
           );
           await client.query("RELEASE SAVEPOINT trip_number");
+          await note(client, { companyId, actor: request.auth!.user.id, at: now(), timeZone }, "trip_ready", { tripId: inserted.rows[0]!.id });
           return (await tripOf(client, companyId, inserted.rows[0]!.id))!;
         } catch (error) {
           await client.query("ROLLBACK TO SAVEPOINT trip_number");

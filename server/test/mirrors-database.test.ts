@@ -55,7 +55,7 @@ describe("the database of the mirrors and the notifications", () => {
       expect(await note()).toEqual(ACCEPTED);
       expect(await note({ kind: "wallet_overdrawn", trip_id: null, document_id: documentId })).toEqual(ACCEPTED);
       expect(await note({ kind: "payment_overdue", trip_id: null, load_id: loadId })).toEqual(ACCEPTED);
-      const rows = await app.query("SELECT kind, status, attempts, error, sent_at, external_ref, created_by FROM notifications WHERE company_id = $1 ORDER BY id", [first.id]);
+      const rows = await app.query("SELECT kind, status, attempts, error, sent_at, external_ref, created_by FROM notifications WHERE company_id = $1 AND kind <> 'trip_ready' ORDER BY id", [first.id]);
       expect(rows).toEqual(["trip_closed", "wallet_overdrawn", "payment_overdue"].map((kind) => ({ kind, status: "pending", attempts: 0, error: null, sent_at: null, external_ref: null, created_by: null })));
     });
 

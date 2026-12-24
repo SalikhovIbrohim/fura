@@ -27,6 +27,7 @@ import {
 import { expensesWhere } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal, requireActive } from "./forms.js";
 import type { Acting } from "./journal.js";
+import { note } from "./notify.js";
 import { effectiveRates } from "./rates.js";
 import { COUNTRIES, NOTE } from "./notes.js";
 import type { Proofs } from "./proofs.js";
@@ -427,6 +428,7 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
           request.body.odometerStartKm,
         ]);
         await markDeparture(client, acting(request), { id: next.id, truckId: next.truck_id }, driver.id, request.body.odometerStartKm, request.body.place ?? null);
+        await note(client, acting(request), "odometer_check", { tripId: next.id });
         return myTrip((await tripInTransit(client, companyId, driver.id))!);
       },
       START_CONSTRAINTS,

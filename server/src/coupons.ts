@@ -9,6 +9,7 @@ import { LITERS, ODOMETER, tripInTransit } from "./expenses.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal, requireCurrency } from "./forms.js";
 import { agrees, cashBalances, lockPeriod, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { divide, formatScaled } from "./rates.js";
+import { note } from "./notify.js";
 import { ID, Refusal, askToCheck, badRequest, change, idOf, notFound } from "./reference.js";
 import { aboveTanks } from "./requests.js";
 import { ODOMETER_JUMP_KM, lastOdometer } from "./road.js";
@@ -612,6 +613,7 @@ async function askForCoupons(client: pg.PoolClient, acting: Acting, driver: Sess
   const waits = await client.query("SELECT 1 FROM coupon_requests WHERE company_id = $1 AND driver_id = $2 AND status = 'pending' LIMIT 1", [companyId, driver.id]);
   askToCheck([(await heldCoupons(client, companyId, today)).has(driver.id) && "held", waits.rowCount !== 0 && "waiting", (await aboveTanks(client, companyId, trip.truckId, plain(liters))) && "liters"], body.checked);
   await client.query("INSERT INTO coupon_requests (id, company_id, driver_id, trip_id, liters_milli, created_at, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)", [body.id, companyId, driver.id, trip.id, plain(liters), acting.at, acting.actor]);
+  await note(client, acting, "request_new", { couponRequestId: body.id });
   return { created: true, request: await requestOf(client, companyId, body.id) };
 }
 
@@ -665,6 +667,7 @@ async function handOut(client: pg.PoolClient, acting: Acting, body: RequestBody 
     [body.id, companyId, driver.id, trip.id, plain(liters), coupons.length, acting.at, acting.actor],
   );
   await give(client, acting, coupons, { id: body.id, driverId: driver.id, tripId: trip.id });
+  await note(client, acting, "request_approved", { couponRequestId: body.id });
   return { created: true, request: await requestOf(client, companyId, body.id) };
 }
 
@@ -682,6 +685,7 @@ async function decide(client: pg.PoolClient, acting: Acting, id: string, to: "ap
     const coupons = to === "approved" ? await pick(client, companyId, BigInt(locked.liters_milli), businessDay(acting.at, acting.timeZone)) : [];
     await client.query("UPDATE coupon_requests SET status = $3, coupon_count = $4, decided_at = $5, decided_by = $6 WHERE company_id = $1 AND id = $2", [companyId, id, to, to === "approved" ? coupons.length : null, acting.at, acting.actor]);
     if (to === "approved") await give(client, acting, coupons, { id, driverId: whose.driver_id, tripId: whose.trip_id });
+    if (to !== "cancelled") await note(client, acting, to === "approved" ? "request_approved" : "request_rejected", { couponRequestId: id });
   }
   return requestOf(client, companyId, id);
 }

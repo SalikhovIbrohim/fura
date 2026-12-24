@@ -25,8 +25,8 @@ export function CashSection() {
   const t = useT();
   const { me, target } = useSession();
   const admin = me.role === "admin";
-  // A link of the bot to a driver opens the tab of the drivers; that tab opens his page.
-  const [tab, setTab] = useState<TabKey>(() => (target?.kind === "driver" ? "drivers" : "desk"));
+  // A link of the bot to a driver opens the tab of the drivers, and that tab opens his page; one to the requests, theirs.
+  const [tab, setTab] = useState<TabKey>(() => (target?.kind === "driver" ? "drivers" : target?.kind === "requests" ? "requests" : "desk"));
   return (
     // One column that may shrink: nothing inside widens the page.
     <div className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5">
