@@ -7,6 +7,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import { exponentIn, grouped, shortMoney, wholeDollars } from "@/driver";
+import { formatLiters } from "@/expenses";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
@@ -237,7 +238,7 @@ export function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
       </section>
     );
 
-  const { trip, totals, loads, expenses, exchanges, given } = detail;
+  const { trip, totals, loads, expenses, exchanges, stockFuel, given } = detail;
   const money = (minor: string, currency: string) => shortMoney(minor, exponentIn(known, currency), currency, lang);
   const admin = me.role === "admin";
   const running = isOpenTrip(trip.status);
@@ -364,7 +365,7 @@ export function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
       {!empty && (
         <>
           <SectionTitle end={editable && <AddLink label={t("trip.write")} action="expense" onClick={() => setOpen({ kind: "expense" })} />}>{t("trips.expenses")}</SectionTitle>
-          {groups.length === 0 && exchanges.length === 0 ? (
+          {groups.length + exchanges.length + stockFuel.length === 0 ? (
             <Nothing>{t("trips.expenses.empty")}</Nothing>
           ) : (
             <FewRows
@@ -384,6 +385,10 @@ export function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
                     end={wholeDollars(group.usdMinor)}
                     onClick={() => setOpen({ kind: "spent", categoryId: group.category.id })}
                   />
+                )),
+                // What the trip got from the stock of the company: nobody paid for it on the road.
+                ...stockFuel.map((item) => (
+                  <Row key={item.id} data-spent={item.kind} title={t(item.kind === "tank" ? "trip.fuel.tank" : "trip.fuel.coupon")} text={`${dayText(item.day)} · ${t("truck.liters", { value: formatLiters(item.litersMilli) })}`} end={wholeDollars(item.usdMinor)} />
                 )),
                 ...(exchanges.length === 0 ? [] : [<Row key="fx" data-spent="fx" title={t("trips.totals.fx")} text={t("trip.exchanges")} end={wholeDollars(fx.toString())} onClick={() => setOpen({ kind: "exchanges" })} />]),
               ]}

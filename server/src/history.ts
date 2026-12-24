@@ -265,6 +265,20 @@ function fieldsOfDocument(row: DocumentRow): HistoryFields {
       put("truck", row.plate);
       break;
     }
+    case "tank_opening":
+    case "tank_arrival":
+    case "tank_fill":
+    case "tank_measure":
+    case "supplier_payment": {
+      // What was bought or paid in its own currency; what moved inside the company in dollars.
+      const bought = lines.find((item) => item.account === "cash" || item.account === "supplier_payable" || item.account === "owner_equity");
+      const moved = bought ?? lines.find((item) => item.account === "tank_stock");
+      if (moved) fields.amount = moneyOf(moved);
+      put("category", spent?.category);
+      put("trip", row.trip_number);
+      put("truck", row.plate);
+      break;
+    }
     default:
       break;
   }
@@ -351,7 +365,13 @@ function amountLine(row: DocumentRow): LineJson | undefined {
     case "owner_withdrawal":
     case "diesel_sale":
     case "coupon_purchase":
+    case "supplier_payment":
       return line("cash");
+    case "tank_opening":
+    case "tank_arrival":
+    case "tank_fill":
+    case "tank_measure":
+      return line("cash") ?? line("supplier_payable") ?? line("owner_equity") ?? line("tank_stock");
     // Of one sheet the line says the rate it was bought at; of several no one line speaks for all.
     case "coupon_use":
     case "coupon_expired":

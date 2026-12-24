@@ -120,6 +120,8 @@ export const ACCOUNTS = [
   "fx_difference",
   "owner_equity",
   "coupon_stock",
+  "tank_stock",
+  "supplier_payable",
 ] as const;
 export type Account = (typeof ACCOUNTS)[number];
 
@@ -145,6 +147,11 @@ export const DOCUMENT_KINDS = [
   "coupon_expired",
   "wallet_setoff",
   "wallet_difference",
+  "tank_opening",
+  "tank_arrival",
+  "tank_fill",
+  "tank_measure",
+  "supplier_payment",
   "reversal",
 ] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
@@ -391,6 +398,8 @@ const ACCOUNT_DIMENSIONS: Record<Account, { required: readonly Dimension[]; opti
   cash: { required: [], optional: [] },
   owner_equity: { required: [], optional: [] },
   coupon_stock: { required: [], optional: [] },
+  tank_stock: { required: [], optional: [] },
+  supplier_payable: { required: [], optional: [] },
   advance_pending: { required: ["driverId"], optional: [] },
   driver_wallet: { required: ["driverId"], optional: [] },
   client_receivable: { required: ["clientId"], optional: ["loadId"] },
@@ -399,6 +408,8 @@ const ACCOUNT_DIMENSIONS: Record<Account, { required: readonly Dimension[]; opti
   expense: { required: ["categoryId"], optional: ["tripId", "truckId", "driverId", "loadId"] },
   fx_difference: { required: [], optional: ["tripId", "truckId"] },
 };
+
+const TANK_KINDS: readonly DocumentKind[] = ["tank_opening", "tank_arrival", "tank_fill", "tank_measure"];
 
 /** What is wrong with the dimensions of a line of this account in a document of this kind; null when nothing is. */
 function dimensionsProblem(kind: DocumentKind, account: Account, dimensions: Record<Dimension, string | null>): string | null {
@@ -421,6 +432,9 @@ function dimensionsProblem(kind: DocumentKind, account: Account, dimensions: Rec
   if (account === "income" && (kind === "diesel_sale" || kind === "wallet_difference") !== (dimensions.loadId === null)) return "income names its load, except in a sale of diesel and in a settlement";
   // The stock of coupons moves with coupons alone (migration 0025, coupons.ts).
   if (account === "coupon_stock" && kind !== "coupon_purchase" && kind !== "coupon_use" && kind !== "coupon_expired") return `coupon_stock is not moved by ${kind}`;
+  // So does the diesel of the tank, and what is owed for it (migration 0032, tank.ts).
+  if (account === "tank_stock" && !TANK_KINDS.includes(kind)) return `tank_stock is not moved by ${kind}`;
+  if (account === "supplier_payable" && kind !== "tank_arrival" && kind !== "supplier_payment") return `supplier_payable is not moved by ${kind}`;
   if (dimensions.loadId !== null && !isUuid(dimensions.loadId)) return "loadId is not a UUID";
   for (const name of DIMENSIONS) {
     if (name !== "loadId" && dimensions[name] !== null && !/^[1-9]\d{0,18}$/.test(dimensions[name])) return `${name} is not an id`;

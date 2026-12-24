@@ -105,7 +105,7 @@ export type Category = CategorySettings & {
   parentId: number | null;
   nameRu: string;
   nameUz: string;
-  systemCode: "salary" | "other" | "expired_coupons" | "shortage" | null;
+  systemCode: "salary" | "other" | "expired_coupons" | "shortage" | "fuel_shortage" | null;
   isActive: boolean;
 };
 export type CategoryNode = Category & { subcategories: Category[] };
@@ -132,7 +132,7 @@ export type CashKind = (typeof CASH_KINDS)[number];
  * moves between the desk and the drivers: the issue of an advance, the return of money from a wallet, and a salary
  * paid from the desk.
  */
-export type CashListedKind = CashKind | "coupon_purchase" | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout" | "diesel_sale";
+export type CashListedKind = CashKind | "coupon_purchase" | "tank_arrival" | "supplier_payment" | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout" | "diesel_sale";
 /**
  * What the routes of one document answer with (a correction, a cancellation, the history): what the desk lists, and
  * an expense a driver paid from his wallet, which is corrected through the same routes and is never in the list.
@@ -377,6 +377,8 @@ export type TripDetail = {
   loads: Load[];
   expenses: TripExpense[];
   exchanges: Exchange[];
+  /** Diesel out of the tank of the company or by coupons: a cost of the trip that nobody paid for on it. */
+  stockFuel: { id: string; kind: "coupon" | "tank"; day: string; litersMilli: string; usdMinor: string }[];
   totals: TripTotals;
   closing: TripClosing;
   today: string;
@@ -881,6 +883,11 @@ const ERROR_TEXT = {
   no_fuel_category: "error.no_fuel_category",
   already_loaded: "error.already_loaded",
   not_enough_coupons: "error.not_enough_coupons",
+  tank_short: "error.tank_short",
+  tank_empty: "error.tank_empty",
+  tank_spent: "error.tank_spent",
+  tank_paid: "error.tank_paid",
+  tank_started: "error.tank_started",
   // Said by the app itself: what waits in the phone has not reached the server (outbox.ts).
   not_sent: "error.not_sent",
   network: "error.network",
@@ -1591,9 +1598,9 @@ export const fetchPaymentRequests = (status?: RequestStatus) =>
 export const decidePaymentRequest = (id: string, decision: "approve" | "reject") => request<{ request: PaymentRequest }>("POST", `/api/payment-requests/${encodeURIComponent(id)}/${decision}`).then((answer) => answer.request);
 
 /** The debts to one intermediary: what the drivers wrote down and nobody has paid yet. */
-export type SupplierDebt = { supplier: { id: number; name: string }; totals: { currency: string; amountMinor: string }[]; records: PaymentRequest[] };
+export type SupplierDebt = { supplier: { id: number; name: string }; totals: { currency: string; amountMinor: string }[]; records: PaymentRequest[]; tank: { id: string; day: string; litersMilli: string; currency: string; amountMinor: string }[] };
 export const fetchSupplierDebts = () => request<{ debts: SupplierDebt[] }>("GET", "/api/supplier-debts").then((answer) => answer.debts);
-export const paySupplier = (supplierId: number, input: { docDate: string; items: { requestId: string; documentId: string; expenseId: string }[] }) =>
+export const paySupplier = (supplierId: number, input: { docDate: string; items: { requestId: string; documentId: string; expenseId: string }[]; tank: { moveId: string; documentId: string }[] }) =>
   request<{ requests: PaymentRequest[] }>("POST", `/api/suppliers/${supplierId}/pay`, input).then((answer) => answer.requests);
 
 // The sale of diesel (docs/spec.md, section 17): the owner sold what was drained from a truck.
@@ -1849,7 +1856,8 @@ export type Todo =
       mark: { at: string; point: string | null } | null;
     }
   | { kind: "paper"; paper: Paper; truckId: number; plate: string; until: string; daysLeft: number }
-  | { kind: "coupons"; litersMilli: string; until: string };
+  | { kind: "coupons"; litersMilli: string; until: string }
+  | { kind: "tank"; litersMilli: string };
 export type CallTodo = Extract<Todo, { kind: "call" }>;
 
 /** Every amount is US cents by the accounts; what the company owes is below zero. */
@@ -1865,6 +1873,7 @@ export type Overview = {
     clientsUsdMinor: string;
     pendingUsdMinor: string;
     couponsUsdMinor: string;
+    tankUsdMinor: string;
     suppliersUsdMinor: string;
     salariesUsdMinor: string;
     prepaidUsdMinor: string;
@@ -1895,3 +1904,45 @@ export type RepairsReport = ReportPeriod & {
   records: { id: string; docDate: string; nameRu: string; nameUz: string; plate: string | null; trip: number | null; currency: string; amountMinor: string; usdMinor: string }[];
 };
 export const fetchRepairs = (period: ReportPeriod) => request<RepairsReport>("GET", `/api/reports/repairs?${periodQuery(period)}`);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The tank of the company (docs/spec.md, section 30)
+
+/** The litres and the cents are signed: into the tank is plus. */
+export type TankMove = {
+  id: string;
+  kind: "opening" | "arrival" | "fill" | "measure";
+  day: string;
+  litersMilli: string;
+  usdMinor: string;
+  truck: { id: number; plate: string } | null;
+  trip: { id: number; number: number; driver: string; status: string } | null;
+  supplier: { id: number; name: string } | null;
+  amount: { currency: string; amountMinor: string } | null;
+  onCredit: boolean;
+  paidOn: string | null;
+  bookLitersMilli: string | null;
+  createdBy: string | null;
+  cancelledAt: string | null;
+};
+export type Tank = {
+  today: string;
+  closedThrough: string | null;
+  litersMilli: string;
+  usdMinor: string;
+  low: boolean;
+  used: boolean;
+  uzsPerUsd: string | null;
+  moves: TankMove[];
+  trucks: { id: number; plate: string; trips: { id: number; number: number; driver: string; status: string }[] }[];
+  suppliers: { id: number; name: string }[];
+};
+type TankSum = { id: string; day: string; litersMilli: string; currency: string; amountMinor: string };
+const writeTank = (path: string, body?: object) => request<{ move: TankMove }>("POST", `/api/tank/${path}`, body).then((answer) => answer.move);
+export const fetchTank = () => request<Tank>("GET", "/api/tank");
+export const tankPhotoUrl = (id: string) => `/api/tank/moves/${id}/photo`;
+export const addTankOpening = (input: TankSum) => writeTank("opening", input);
+export const addTankArrival = (input: TankSum & { supplierId?: number; supplierName?: string; onCredit: boolean; checked: boolean }) => writeTank("arrivals", input);
+export const addTankFill = (input: { id: string; day: string; truckId: number; tripId: number | null; litersMilli: string; photo: string; checked: boolean }) => writeTank("fills", input);
+export const addTankMeasure = (input: { id: string; litersMilli: string; checked: boolean }) => writeTank("measures", input);
+export const cancelTankMove = (id: string) => writeTank(`moves/${id}/cancel`);

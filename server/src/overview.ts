@@ -8,6 +8,7 @@ import { DAY, conflict } from "./forms.js";
 import { ID_PARAMS, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { PROFIT_LINES, periodOf, snapshot, type Period } from "./reports.js";
 import { supplierDebts } from "./requests.js";
+import { TANK_LOW_MILLI, tankLevel } from "./tank.js";
 import { settlementBoard } from "./settlements.js";
 
 /**
@@ -45,7 +46,9 @@ export type Todo =
   | { kind: "buildTrip"; tripId: number | null; truckId: number; plate: string; going: boolean; days: number | null }
   | { kind: "call"; reason: "quiet" | "coupons"; days: number | null; litersMilli: string | null; until: string | null; tripId: number; plate: string; driver: { id: number; name: string; phone: string | null }; mark: { at: string; point: string | null } | null }
   | { kind: "paper"; paper: "insurance" | "inspection"; truckId: number; plate: string; until: string; daysLeft: number }
-  | { kind: "coupons"; litersMilli: string; until: string };
+  | { kind: "coupons"; litersMilli: string; until: string }
+  /** The tank of the company is low. */
+  | { kind: "tank"; litersMilli: string };
 
 export type Overview = {
   today: string;
@@ -60,6 +63,8 @@ export type Overview = {
     clientsUsdMinor: string;
     pendingUsdMinor: string;
     couponsUsdMinor: string;
+    /** The diesel in the tank. */
+    tankUsdMinor: string;
     suppliersUsdMinor: string;
     salariesUsdMinor: string;
     prepaidUsdMinor: string;
@@ -223,6 +228,9 @@ export async function overviewOf(db: Queryable, companyId: string, at: Date, tim
   ).rows[0]!;
   if (free.liters !== null) todo.push({ kind: "coupons", litersMilli: free.liters, until: free.until! });
 
+  const tank = await tankLevel(db, companyId);
+  if (tank.used && tank.liters < TANK_LOW_MILLI) todo.push({ kind: "tank", litersMilli: tank.liters.toString() });
+
   const clients = await accountTotalsBy(db, companyId, { account: "client_receivable", groupBy: "client" });
   const byClient = new Map<string | null, bigint>();
   for (const total of clients) byClient.set(total.key, (byClient.get(total.key) ?? 0n) + total.usdMinor);
@@ -250,6 +258,7 @@ export async function overviewOf(db: Queryable, companyId: string, at: Date, tim
       clientsUsdMinor: owed.filter((usd) => usd > 0n).reduce((sum, usd) => sum + usd, 0n).toString(),
       pendingUsdMinor: sumUsd(await accountTotals(db, companyId, { account: "advance_pending" })).toString(),
       couponsUsdMinor: sumUsd(await accountTotals(db, companyId, { account: "coupon_stock" })).toString(),
+      tankUsdMinor: tank.usd.toString(),
       suppliersUsdMinor: (-suppliers).toString(),
       salariesUsdMinor: sumUsd(await accountTotals(db, companyId, { account: "driver_payable" })).toString(),
       prepaidUsdMinor: owed.filter((usd) => usd < 0n).reduce((sum, usd) => sum + usd, 0n).toString(),

@@ -201,6 +201,8 @@ function matter(item: Todo, today: string, t: Translate): { title: string; text:
       };
     case "paper":
       return { title: t(paperRenew(item.paper)), text: item.daysLeft < 0 ? t("todo.paper.over") : item.daysLeft === 0 ? t("todo.paper.last") : t("todo.paper.left", { days: days(item.daysLeft) }), end: item.plate };
+    case "tank":
+      return { title: t("todo.tank"), text: t("todo.tank.why"), end: t("truck.liters", { value: formatLiters(item.litersMilli) }) };
     case "coupons":
       return { title: t("todo.coupons"), text: t(item.until === today ? "todo.coupons.today" : "todo.coupons.tomorrow"), end: t("truck.liters", { value: formatLiters(item.litersMilli) }) };
   }
@@ -290,6 +292,7 @@ export function WealthSheet({ money }: { money: Overview["money"] }) {
     ["money.clients", money.clientsUsdMinor],
     ["money.pending", money.pendingUsdMinor],
     ["money.coupons", money.couponsUsdMinor],
+    ["money.tank", money.tankUsdMinor],
     ["money.suppliers", money.suppliersUsdMinor],
     ["money.salaries", money.salariesUsdMinor],
     ["money.prepaid", money.prepaidUsdMinor],

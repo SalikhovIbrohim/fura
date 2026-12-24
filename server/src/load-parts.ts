@@ -36,7 +36,7 @@ export const DISPATCHER = {
 export type DispatcherInput = { name?: string; phone?: string; feeMinor?: string };
 
 /** One request at a time looks for a name of a company and adds it: two would both add it. */
-const holdNames = (client: pg.PoolClient, companyId: string, list: string) => client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`names:${list}:${companyId}`]);
+export const holdNames = (client: pg.PoolClient, companyId: string, list: string) => client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`names:${list}:${companyId}`]);
 
 const capital = (name: string): string => name.charAt(0).toLocaleUpperCase("ru") + name.slice(1);
 

@@ -402,6 +402,24 @@ export async function findTrip(client: Queryable, companyId: string, tripId: num
   return found.rows[0] ? toRef(found.rows[0]) : null;
 }
 
+/** The diesel a trip got from the stock of the company: a cost of the trip that nobody paid for on it. */
+type StockFuel = { id: string; kind: "coupon" | "tank"; day: string; litersMilli: string; usdMinor: string };
+
+async function stockFuelOf(db: Queryable, companyId: string, tripId: string): Promise<StockFuel[]> {
+  // A database that is being updated may not have the tables yet.
+  if (!(await db.query<{ there: boolean }>("SELECT to_regclass('tank_moves') IS NOT NULL AS there")).rows[0]!.there) return [];
+  const rows = await db.query<{ id: string; kind: StockFuel["kind"]; day: string; liters: string; usd: string }>(
+    `SELECT f.id, f.kind, to_char(d.doc_date, 'YYYY-MM-DD') AS day, f.liters::text AS liters, COALESCE((SELECT sum(l.usd_minor) FROM entry_lines l WHERE l.document_id = d.id AND l.account = 'expense'), 0)::text AS usd
+       FROM (SELECT id, 'tank' AS kind, document_id, -liters_milli AS liters FROM tank_moves WHERE company_id = $1 AND trip_id = $2 AND cancelled_at IS NULL
+             UNION ALL
+             SELECT id, 'coupon', document_id, liters_milli FROM coupon_fills WHERE company_id = $1 AND trip_id = $2 AND cancelled_at IS NULL) f
+       JOIN documents d ON d.company_id = $1 AND d.id = f.document_id
+      ORDER BY d.doc_date, d.seq`,
+    [companyId, tripId],
+  );
+  return rows.rows.map((row) => ({ id: row.id, kind: row.kind, day: row.day, litersMilli: row.liters, usdMinor: row.usd }));
+}
+
 /** Whether a trip in this state takes loads and expenses. */
 export const isOpenTrip = (status: TripStatus): boolean => OPEN_TRIP_STATUSES.includes(status);
 
@@ -724,6 +742,8 @@ export async function registerTrips(app: FastifyInstance, options: TripRoutesOpt
       loads: await toLoads(pool, companyId, loads.rows),
       // From the cash desk and from the driver's wallet: who paid, the fuel fields and the proof are on each.
       expenses: shown,
+      // Diesel that was no payment: out of the tank of the company, or by coupons.
+      stockFuel: await stockFuelOf(pool, companyId, request.params.id),
       // What the driver exchanged on this trip, with the rate he got beside the reference one.
       exchanges: exchanges.map(toExchange),
       totals: trip.totals,

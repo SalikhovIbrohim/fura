@@ -68,6 +68,7 @@ export function todoKey(item: Todo): string {
   switch (item.kind) {
     case "confirm":
     case "coupons":
+    case "tank":
       return item.kind;
     case "denied":
       return `denied-${item.driver.id}`;

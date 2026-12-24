@@ -132,7 +132,7 @@ async function openDay(client: pg.PoolClient, acting: Acting, day: string): Prom
 }
 
 /** The category of the diesel: one of a trip that asks for litres; of several, the one drivers ask the owner about. */
-async function fuelCategory(client: pg.PoolClient, companyId: string): Promise<string> {
+export async function fuelCategory(client: pg.PoolClient, companyId: string): Promise<string> {
   const found = await client.query<{ id: string }>(
     `SELECT c.id FROM expense_categories c LEFT JOIN expense_categories p ON p.company_id = c.company_id AND p.id = c.parent_id
       WHERE c.company_id = $1 AND c.is_active AND COALESCE(p.is_active, true) AND c.has_fuel_fields AND c.scope_trip AND c.system_code IS NULL
@@ -255,7 +255,7 @@ async function freshCodes(db: Queryable, companyId: string, codes: readonly stri
 }
 
 /** The desk of the owner (the cash of the company minus the desks of the office) has the money. The database holds only the desks of the office to this. */
-async function requireOwnersCash(client: pg.PoolClient, companyId: string, currency: string, amount: bigint): Promise<void> {
+export async function requireOwnersCash(client: pg.PoolClient, companyId: string, currency: string, amount: bigint): Promise<void> {
   // Two purchases at once are weighed one after the other.
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended('coupon_purchase', $1::bigint))", [companyId]);
   let held = (await cashBalances(client, companyId)).find((total) => total.currency === currency)?.amountMinor ?? 0n;

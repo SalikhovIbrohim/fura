@@ -900,6 +900,8 @@ describe("the database of trips and loads", () => {
         "payment_requests_trip_truck_fkey",
         // The settlement with a driver names the trip it closed (migration 0027).
         "settlements_trip_driver_fkey",
+        // A fill out of the tank of the company names the trip of that truck (migration 0032).
+        "tank_moves_trip_truck_fkey",
         // A mark of a driver names his trip (migration 0023).
         "trip_marks_trip_driver_fkey",
       ]);

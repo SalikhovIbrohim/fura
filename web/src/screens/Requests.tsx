@@ -16,8 +16,10 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import { exponentIn, shortMoney } from "@/driver";
+import { formatLiters } from "@/expenses";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
+import { dayText } from "@/rates";
 import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { useFresh } from "./Cash";
@@ -129,14 +131,15 @@ export function SupplierSheet({ debt, currencies, onDone }: { debt: SupplierDebt
   const [busy, setBusy] = useState(false);
   // The ids of a payment are made once and kept until it is through: sent twice, written once.
   const [ids] = useState(() => debt.records.map((record) => ({ requestId: record.id, documentId: newId(), expenseId: newId() })));
+  const [tank] = useState(() => debt.tank.map((item) => ({ moveId: item.id, documentId: newId() })));
   const money = (amountMinor: string, currency: string) => shortMoney(amountMinor, exponentIn(currencies, currency), currency, lang);
 
   async function pay() {
     setBusy(true);
     try {
       const { today } = await fetchCash();
-      await paySupplier(debt.supplier.id, { docDate: today, items: ids });
-      toast(t("supplier.paidDone"));
+      await paySupplier(debt.supplier.id, { docDate: today, items: ids, tank });
+      toast(t(ids.length === 0 ? "supplier.paidOnly" : "supplier.paidDone"));
     } catch (caught) {
       if (lost(caught)) return;
       await refused(caught);
@@ -159,6 +162,15 @@ export function SupplierSheet({ debt, currencies, onDone }: { debt: SupplierDebt
               </span>
             </span>
             <span className="flex-none font-semibold tabular-nums">{money(record.amountMinor, record.currency)}</span>
+          </li>
+        ))}
+        {debt.tank.map((item) => (
+          <li key={item.id} className="flex items-baseline justify-between gap-3 px-4 py-2.5 text-[15px]" data-tank={item.id}>
+            <span className="grid min-w-0">
+              <span className="font-medium">{t("tank.debt", { liters: formatLiters(item.litersMilli) })}</span>
+              <span className="text-[13.5px] text-muted-foreground">{dayText(item.day)}</span>
+            </span>
+            <span className="flex-none font-semibold tabular-nums">{money(item.amountMinor, item.currency)}</span>
           </li>
         ))}
       </ul>

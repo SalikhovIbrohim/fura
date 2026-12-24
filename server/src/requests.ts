@@ -11,6 +11,7 @@ import { askForShortfall, dropShortfall } from "./money-requests.js";
 import { note } from "./notify.js";
 import { Refusal, askToCheck, badRequest, change, notFound } from "./reference.js";
 import { ODOMETER_JUMP_KM, lastOdometer } from "./road.js";
+import { payArrival, tankDebts, type TankDebt } from "./tank.js";
 import { requireDriver, sessionDriver, type SessionDriver } from "./wallet.js";
 
 /**
@@ -48,7 +49,8 @@ import { requireDriver, sessionDriver, type SessionDriver } from "./wallet.js";
  *   'pending': the debt to that intermediary. GET /api/me/request-options lists these categories under
  *   `supplierCategories` and the intermediaries under `suppliers`.
  *   GET  /api/supplier-debts                 the owner: per intermediary, the records not paid yet and their sums
- *   POST /api/suppliers/:id/pay              { docDate, items: [{ requestId, documentId, expenseId }] }
+ *                                            and, under `tank`, the diesel of the tank bought on credit (tank.ts)
+ *   POST /api/suppliers/:id/pay              { docDate, items: [{ requestId, documentId, expenseId }], tank?: [{ moveId, documentId }] }
  *     The owner pays the intermediary at once for the records he names (each pending, of that intermediary): each
  *     becomes an expense of its trip paid from the cash desk, as `pay` above, in one transaction.
  *   The ordinary list (GET /api/payment-requests) leaves the records of intermediaries out.
@@ -367,7 +369,13 @@ export async function payRequest(client: pg.PoolClient, acting: Acting, id: stri
 }
 
 /** The debts to one intermediary: the records not paid yet, and their sums per currency. */
-export type SupplierDebt = { supplier: { id: number; name: string }; totals: { currency: string; amountMinor: string }[]; records: PaymentRequest[] };
+export type SupplierDebt = { supplier: { id: number; name: string }; totals: { currency: string; amountMinor: string }[]; records: PaymentRequest[]; tank: TankDebt[] };
+
+function owe(debt: SupplierDebt, { currency, amountMinor }: { currency: string; amountMinor: string }): void {
+  const total = debt.totals.find((item) => item.currency === currency);
+  if (total) total.amountMinor = String(BigInt(total.amountMinor) + BigInt(amountMinor));
+  else debt.totals.push({ currency, amountMinor });
+}
 
 export async function supplierDebts(db: Queryable, companyId: string): Promise<SupplierDebt[]> {
   const rows = (await db.query<RequestRow>(`${REQUESTS_SQL} AND s.id IS NOT NULL AND r.status IN ('pending', 'approved') ORDER BY lower(s.name), s.id, r.created_at, r.id`, [companyId])).rows;
@@ -375,22 +383,31 @@ export async function supplierDebts(db: Queryable, companyId: string): Promise<S
   for (const row of rows) {
     const record = toRequest(row);
     let debt = debts.get(row.supplier_id!);
-    if (!debt) debts.set(row.supplier_id!, (debt = { supplier: record.supplier!, totals: [], records: [] }));
+    if (!debt) debts.set(row.supplier_id!, (debt = { supplier: record.supplier!, totals: [], records: [], tank: [] }));
     debt.records.push(record);
-    const total = debt.totals.find((item) => item.currency === record.currency);
-    if (total) total.amountMinor = String(BigInt(total.amountMinor) + BigInt(record.amountMinor));
-    else debt.totals.push({ currency: record.currency, amountMinor: record.amountMinor });
+    owe(debt, record);
   }
-  return [...debts.values()];
+  // What is owed for the diesel of the tank stands beside it (tank.ts).
+  for (const item of await tankDebts(db, companyId)) {
+    const key = String(item.supplier.id);
+    let debt = debts.get(key);
+    if (!debt) debts.set(key, (debt = { supplier: item.supplier, totals: [], records: [], tank: [] }));
+    debt.tank.push(item);
+    owe(debt, item);
+  }
+  return [...debts.values()].sort((a, b) => a.supplier.name.localeCompare(b.supplier.name, "ru"));
 }
 
-type SupplierPayBody = { docDate: string; items: { requestId: string; documentId: string; expenseId: string }[] };
+type SupplierPayBody = { docDate: string; items: { requestId: string; documentId: string; expenseId: string }[]; tank?: { moveId: string; documentId: string }[] };
 
 /** The owner pays an intermediary at once: see the top of this file. A record already paid by the same expense answers quietly. */
 export async function paySupplier(client: pg.PoolClient, acting: Acting, supplierId: string, body: SupplierPayBody): Promise<PaymentRequest[]> {
   const companyId = String(acting.companyId);
   const found = await client.query("SELECT 1 FROM suppliers WHERE company_id = $1 AND id = $2", [companyId, supplierId]);
   if (found.rowCount !== 1) throw notFound();
+  const arrivals = [...(body.tank ?? [])].sort((a, b) => (a.moveId < b.moveId ? -1 : 1));
+  if (body.items.length + arrivals.length === 0 || new Set(arrivals.map((item) => item.moveId)).size !== arrivals.length) throw badRequest();
+  for (const item of arrivals) await payArrival(client, acting, supplierId, body.docDate, item);
   const ids = body.items.map((item) => item.requestId);
   if (new Set(ids).size !== ids.length) throw badRequest();
   // In the order of the ids, so two payments of the same records wait for each other instead of locking each other.
@@ -417,10 +434,10 @@ const SUPPLIER_PAY_BODY = {
     docDate: DAY,
     items: {
       type: "array",
-      minItems: 1,
       maxItems: 200,
       items: { type: "object", required: ["requestId", "documentId", "expenseId"], additionalProperties: false, properties: { requestId: UUID, documentId: UUID, expenseId: UUID } },
     },
+    tank: { type: "array", maxItems: 200, items: { type: "object", required: ["moveId", "documentId"], additionalProperties: false, properties: { moveId: UUID, documentId: UUID } } },
   },
 } as const;
 const ID_PARAMS = { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[1-9][0-9]{0,17}$" } } } as const;
@@ -469,7 +486,7 @@ export async function registerRequests(app: FastifyInstance, options: RequestRou
     const tripLeaf = (item: DriverCategoryOption) => item.subcategories.length > 0 || ("scope" in item && item.scope === "trip");
     const supplierCategories: DriverCategoryOption[] = trip ? (await driverCategories(pool, companyId, trip, "supplier")).filter(tripLeaf) : [];
     const suppliers = trip
-      ? (await pool.query<{ id: string; name: string }>("SELECT id, name FROM suppliers WHERE company_id = $1 AND is_active AND NOT is_dispatcher ORDER BY lower(name), id", [companyId])).rows.map((row) => ({ id: Number(row.id), name: row.name }))
+      ? (await pool.query<{ id: string; name: string }>("SELECT id, name FROM suppliers WHERE company_id = $1 AND is_active AND NOT is_dispatcher AND NOT is_fuel ORDER BY lower(name), id", [companyId])).rows.map((row) => ({ id: Number(row.id), name: row.name }))
       : [];
     return { trip: trip ? { id: Number(trip.id), number: trip.number, truckPlate: trip.plate } : null, categories, supplierCategories, suppliers };
   });

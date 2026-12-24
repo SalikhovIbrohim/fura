@@ -7,20 +7,23 @@ import { formatLiters } from "@/expenses";
 import { useT } from "@/i18n-context";
 import { monthName } from "@/overview";
 import { presetPeriod } from "@/reports";
+import { useSession } from "@/session";
 import { isLoaded, useFresh } from "../Cash";
 import { CouponStock } from "../Coupons";
 import { DieselForm } from "../Diesel";
 import { Window } from "../driver/parts";
 import { LoadState, useLoaded } from "../reference/parts";
 import { column, Dock, FewRows, Hero, Row, SwipeTabs } from "./parts";
+import { TankTab } from "./Tank";
 
-const TABS = ["coupons", "sale"] as const;
+const TABS = ["coupons", "tank", "sale"] as const;
 type Tab = (typeof TABS)[number];
 
-/** The section of the diesel (docs/spec.md, sections 23 and 27): the coupons in stock, and what was drained in Tashkent and sold. */
+/** The section of the diesel (docs/spec.md, sections 23, 27 and 30): the coupons in stock, the tank of the company, and what was drained in Tashkent and sold. */
 export function FuelSection() {
   const t = useT();
-  const [tab, setTab] = useState<Tab>("coupons");
+  const { target } = useSession();
+  const [tab, setTab] = useState<Tab>(target?.kind === "tank" ? "tank" : "coupons");
   return (
     <div className={column}>
       <Tabs value={tab} onValueChange={(next) => setTab(next as Tab)}>
@@ -33,7 +36,7 @@ export function FuelSection() {
         </TabsList>
         <SwipeTabs tabs={TABS} active={tab} onChange={setTab}>
           <TabsContent value={tab} className="grid grid-cols-[minmax(0,1fr)] gap-3">
-            {tab === "coupons" ? <CouponStock /> : <Sales />}
+            {tab === "coupons" ? <CouponStock /> : tab === "tank" ? <TankTab /> : <Sales />}
           </TabsContent>
         </SwipeTabs>
       </Tabs>

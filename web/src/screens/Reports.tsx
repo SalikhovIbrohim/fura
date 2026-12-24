@@ -127,6 +127,8 @@ export function Reports() {
         return setSheet({ kind: "paper", truck: { id: item.truckId, plate: item.plate }, paper: item.paper, until: item.until });
       case "coupons":
         return openTarget({ kind: "fuel" });
+      case "tank":
+        return openTarget({ kind: "tank" });
     }
   };
   const onPlace = (place: MoneyPlace) => (place === "clients" ? setTab("debts") : openTarget({ kind: place === "cash" ? "desks" : "drivers" }));

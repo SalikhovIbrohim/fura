@@ -23,7 +23,7 @@ import { telegramLaunchData } from "./telegram";
  */
 
 /** The section of a screen that is named without an id. */
-const SCREENS = { requests: "cash", desk: "desk", road: "road", wallet: "wallet", coupons: "road", desks: "cash", drivers: "cash", fuel: "fuel" } as const satisfies Record<string, SectionKey>;
+const SCREENS = { requests: "cash", desk: "desk", road: "road", wallet: "wallet", coupons: "road", desks: "cash", drivers: "cash", fuel: "fuel", tank: "fuel" } as const satisfies Record<string, SectionKey>;
 
 type PageKind = "trip" | "driver" | "client" | "truck" | "build";
 export type StartTarget = { kind: PageKind; id: number } | { kind: keyof typeof SCREENS };

@@ -14,6 +14,7 @@ import { NOTE, noteOf } from "./notes.js";
 import type { Proofs } from "./proofs.js";
 import { ID, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireLiveLoad, requireWritableTrip } from "./trips.js";
+import { cancelTankDocument } from "./tank.js";
 
 /**
  * The cash desk: the money of the owner, one desk with a balance in every currency. What goes through it: the
@@ -60,7 +61,7 @@ export type CashKind = (typeof CASH_KINDS)[number];
  * paid from the desk; the sale of diesel drained from a truck, which brings money in as income of its trip; and a sheet
  * of coupons bought for diesel (coupons.ts), which takes money out and is a stock, not an expense.
  */
-export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return", "salary_payout", "diesel_sale", "coupon_purchase"] as const;
+export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return", "salary_payout", "diesel_sale", "coupon_purchase", "tank_arrival", "supplier_payment"] as const;
 export type CashListedKind = (typeof CASH_LISTED_KINDS)[number];
 /**
  * The kinds of documents the routes of one document take (its correction, its cancellation, its history): those the
@@ -766,6 +767,11 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
       if (!found || found.kind === "reversal") throw notFound();
       // Coupons that were bought stay bought: drivers may have used them.
       if (found.kind === "coupon_purchase") throw conflict("not_reversible");
+      // The diesel of the tank and the payment of a debt for it are taken back with what they are about.
+      if (found.kind === "tank_arrival" || found.kind === "supplier_payment") {
+        await cancelTankDocument(client, acting(request), request.auth!.role, id);
+        return operationOf(client, companyId, id);
+      }
       if (found.kind === "driver_expense") {
         // An expense a driver paid is cancelled by the admin alone, whatever has become of its trip; the owner reads it.
         requireWalletEditor(request.auth!.role);

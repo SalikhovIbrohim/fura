@@ -8,6 +8,7 @@ import { registerCategories } from "./categories.js";
 import { registerClosing } from "./closing.js";
 import { parseOrigin } from "./config.js";
 import { expireCoupons, registerCoupons } from "./coupons.js";
+import { registerTank } from "./tank.js";
 import { registerCurrencies } from "./currencies.js";
 import { DEFAULT_TIME_ZONE, isTimeZone } from "./days.js";
 import { createDatabase } from "./db.js";
@@ -384,6 +385,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerClaims(app, { pool: database.pool, now, timeZone });
   await registerMoneyRequests(app, { pool: database.pool, now, timeZone });
   await registerCoupons(app, { pool: database.pool, now, timeZone });
+  await registerTank(app, { pool: database.pool, now, timeZone });
   await registerRoad(app, { pool: database.pool, now, timeZone });
   await registerBuild(app, { pool: database.pool, now, timeZone });
   await registerOverview(app, { pool: database.pool, now, timeZone });

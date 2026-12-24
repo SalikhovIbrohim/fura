@@ -387,6 +387,8 @@ describe("the database of the journal", () => {
       { account: "cash", allowed: [[]], refused: nothing },
       { account: "owner_equity", allowed: [[]], refused: nothing },
       { account: "coupon_stock", allowed: [[]], refused: nothing },
+      { account: "tank_stock", allowed: [[]], refused: nothing },
+      { account: "supplier_payable", allowed: [[]], refused: nothing },
       { account: "advance_pending", ...driverOnly },
       { account: "driver_wallet", ...driverOnly },
       {
@@ -447,8 +449,8 @@ describe("the database of the journal", () => {
       try {
         await client.query("BEGIN");
         const id = uuid();
-        // A load stands in a line of a client's debt only in the accrual of that load; coupons move with documents of theirs alone.
-        await insertDocument(client, first, id, rule.account === "coupon_stock" ? "coupon_purchase" : "load_accrual");
+        // A load stands in a line of a client's debt only in the accrual of that load; coupons and the tank move with documents of theirs alone.
+        await insertDocument(client, first, id, { coupon_stock: "coupon_purchase", tank_stock: "tank_arrival", supplier_payable: "tank_arrival" }[rule.account] ?? "load_accrual");
 
         for (const names of rule.allowed) {
           expect(await refusedInside(client, LINE_SQL, lineParams(first, id, rule.account, "USD", 100, 1, 100, pick(names))), `allowed: ${names.join(", ") || "none"}`).toEqual(ACCEPTED);
