@@ -12,7 +12,6 @@ import {
   hasPeriod,
   isDay,
   keepReportsView,
-  negated,
   PERIOD_MAX_DAYS,
   PERIOD_PRESETS,
   periodOfView,
@@ -20,10 +19,7 @@ import {
   presetPeriod,
   reportsViewOf,
   signOf,
-  singleCurrency,
-  tripRowKey,
   withCustom,
-  withExpensesOf,
   withPreset,
   type ReportsView,
 } from "./reports";
@@ -85,7 +81,7 @@ describe("the period of a report", () => {
 
 describe("the view the reports were left with", () => {
   const october = { from: "2026-10-01", to: "2026-10-31" };
-  const left: ReportsView = { tab: "trips", preset: "lastMonth", custom: null, filter: { truckId: 4 }, openedTrip: 12 };
+  const left: ReportsView = { tab: "trucks", preset: "lastMonth", custom: null, truckId: null };
   /** The buttons of the tabs as the screen draws them for a person: which report each is, and whether it is the open one. */
   const tabsFor = (companyId: number, userId: number): Record<string, boolean> => {
     const me = { user: { id: userId, name: "Owner", lang: "ru" }, company: { id: companyId, name: "Fleet", appName: "Logistics" }, role: "owner" } as unknown as Me;
@@ -94,10 +90,10 @@ describe("the view the reports were left with", () => {
     const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>/g)].map(([tag]) => [/data-report-tab="(\w+)"/.exec(tag)?.[1] ?? "?", tag.includes('aria-selected="true"')] as const);
     return Object.fromEntries(tabs);
   };
-  const only = (name: string) => ({ summary: false, trucks: false, trips: false, expenses: false, debts: false, [name]: true });
+  const only = (name: string) => ({ summary: false, trucks: false, expenses: false, debts: false, [name]: true });
 
-  it("opens on the summary of this month, with every expense and no trip opened", () => {
-    expect(FIRST_VIEW).toEqual({ tab: "summary", preset: "month", custom: null, filter: {}, openedTrip: null });
+  it("opens on the summary of this month, with no truck opened", () => {
+    expect(FIRST_VIEW).toEqual({ tab: "summary", preset: "month", custom: null, truckId: null });
     expect(reportsViewOf("1:1")).toEqual(FIRST_VIEW);
     expect(periodOfView(FIRST_VIEW, "2026-11-26")).toEqual({ from: "2026-11-01", to: "2026-11-30" });
   });
@@ -106,7 +102,7 @@ describe("the view the reports were left with", () => {
     keepReportsView("3:7", left);
     expect(reportsViewOf("3:7")).toEqual(left);
     // Another person in the same window, or the same person in another company, starts from the beginning: the
-    // filter by a truck of one company is never asked of another.
+    // truck of one company is never asked for in another.
     expect(reportsViewOf("3:8")).toEqual(FIRST_VIEW);
     expect(reportsViewOf("4:7")).toEqual(FIRST_VIEW);
     expect(reportsViewOf("3:7")).toEqual(left);
@@ -116,7 +112,7 @@ describe("the view the reports were left with", () => {
 
   it("is what the screen opens with for the person who comes back from the page of a trip", () => {
     keepReportsView("3:7", left);
-    expect(tabsFor(3, 7)).toEqual(only("trips"));
+    expect(tabsFor(3, 7)).toEqual(only("trucks"));
     expect(tabsFor(3, 8)).toEqual(only("summary"));
     keepReportsView("3:7", { ...left, tab: "debts" });
     expect(tabsFor(3, 7)).toEqual(only("debts"));
@@ -135,17 +131,16 @@ describe("the view the reports were left with", () => {
   });
 
   it("starts the days by hand from the period that was on the screen", () => {
-    expect(withPreset(left, "custom", october)).toEqual({ ...left, preset: "custom", custom: october, openedTrip: null });
+    expect(withPreset(left, "custom", october)).toEqual({ ...left, preset: "custom", custom: october });
     // Going back to a ready span does not forget them.
     const back = withPreset(withPreset(left, "custom", october), "year", october);
-    expect(back).toEqual({ ...left, preset: "year", custom: october, openedTrip: null });
+    expect(back).toEqual({ ...left, preset: "year", custom: october });
   });
 
-  it("closes the lines of a trip when the period changes, and only then", () => {
-    expect(withPreset(left, "quarter", october).openedTrip).toBeNull();
-    expect(withCustom({ ...left, preset: "custom" }, october).openedTrip).toBeNull();
-    expect(withExpensesOf(left, 9)).toEqual({ ...left, tab: "expenses", filter: { truckId: 9 } });
-    expect(withExpensesOf(left, 9).openedTrip).toBe(12);
+  it("keeps the page of a truck while its period changes, so that the way back leads to the same place", () => {
+    const opened = { ...left, truckId: 9 };
+    expect(withPreset(opened, "quarter", october).truckId).toBe(9);
+    expect(withCustom({ ...opened, preset: "custom" }, october).truckId).toBe(9);
   });
 });
 
@@ -196,21 +191,6 @@ describe("a signed figure", () => {
     expect(signOf("9007199254740993123")).toBe(1);
     expect(signOf("-9007199254740993123")).toBe(-1);
   });
-
-  it("turns an expense into what it takes off the profit, and never writes a minus before nothing", () => {
-    expect(negated("50000")).toBe("-50000");
-    expect(negated("-1250")).toBe("1250");
-    expect(negated("0")).toBe("0");
-    expect(negated("-0")).toBe("0");
-    expect(negated("9007199254740993123")).toBe("-9007199254740993123");
-  });
-
-  it("shows the own amount of a sum only when it is in one currency", () => {
-    const uzs = { currency: "UZS", amountMinor: "120000000", usdMinor: "9600" };
-    expect(singleCurrency([uzs])).toBe(uzs);
-    expect(singleCurrency([uzs, { currency: "USD", amountMinor: "2000", usdMinor: "2000" }])).toBeNull();
-    expect(singleCurrency([])).toBeNull();
-  });
 });
 
 describe("the words of the reports", () => {
@@ -218,11 +198,9 @@ describe("the words of the reports", () => {
     for (const lang of ["ru", "uz"] as const) {
       for (const report of REPORTS) expect(DICTIONARY[lang][`reports.tab.${report}` as TextKey], `${lang}: ${report}`).toBeTruthy();
       for (const preset of PERIOD_PRESETS) expect(DICTIONARY[lang][`reports.period.${preset}` as TextKey], `${lang}: ${preset}`).toBeTruthy();
-      for (const kind of ["load", "expense", "salary", "exchange"] as const) expect(DICTIONARY[lang][tripRowKey(kind)], `${lang}: ${kind}`).toBeTruthy();
     }
     expect(DICTIONARY.ru["reports.tab.summary"]).toBe("Сводка");
     expect(DICTIONARY.uz["reports.tab.summary"]).toBe("Xulosa");
-    expect(DICTIONARY.ru["reports.expenses.none"]).toBe("без подкатегории");
   });
 
   it("keeps the same places to fill in both languages", () => {

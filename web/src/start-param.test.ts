@@ -81,11 +81,13 @@ describe("an invite and a screen", () => {
 });
 
 describe("the section of a screen", () => {
-  it("is the trips for a trip, the cash desk for a driver, the debts for a client, for the owner and the admin", () => {
+  it("is the trips for a trip, the cash desk for a driver, the reports for a client and a truck, for the owner and the admin", () => {
     for (const role of ["owner", "admin"] as const) {
       expect(sectionOfTarget({ kind: "trip", id: 1 }, sectionsOf(role))).toBe("trips");
       expect(sectionOfTarget({ kind: "driver", id: 1 }, sectionsOf(role))).toBe("cash");
-      expect(sectionOfTarget({ kind: "client", id: 1 }, sectionsOf(role))).toBe("debts");
+      expect(sectionOfTarget({ kind: "client", id: 1 }, sectionsOf(role))).toBe("reports");
+      expect(sectionOfTarget({ kind: "truck", id: 1 }, sectionsOf(role))).toBe("reports");
+      expect(sectionOfTarget({ kind: "build", id: 1 }, sectionsOf(role))).toBe("trips");
     }
   });
 

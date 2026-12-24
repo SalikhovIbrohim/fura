@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Driver, Load, Trip, Truck } from "./api";
 import { freeDrivers, freeTrucks, isOpenTrip, loadChange, parseOdometer, parseTripNumber, routeText, toneOf } from "./trips";
 
-const truck = (id: number, isActive = true): Truck => ({ id, plate: `01 A ${id} AA`, trailerType: "tent", tankLiters: null, isActive });
+const truck = (id: number, isActive = true): Truck => ({ id, plate: `01 A ${id} AA`, trailerType: "tent", tankLiters: null, make: null, year: null, normL100km: null, fridgeTankLiters: null, insuranceUntil: null, inspectionUntil: null, isActive });
 const driver = (id: number, isActive = true): Driver => ({ id, name: `Водитель ${id}`, phone: null, defaultSalaryMinor: 30000, userId: null, userName: null, isActive });
 const onTheRoad = (truckId: number, driverId: number): Pick<Trip, "truck" | "driver"> => ({ truck: { id: truckId, plate: "" }, driver: { id: driverId, name: "" } });
 
