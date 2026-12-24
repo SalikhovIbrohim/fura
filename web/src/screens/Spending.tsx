@@ -166,7 +166,6 @@ export function ExpenseList({ expenses, settings, currencies, loads = [], showPl
           )}
           {open?.kind === "edit" && (
             <OperationForm
-              kind="cash_expense"
               editing={operationOfExpense(open.expense)}
               fuel={open.expense.fuel}
               cash={settings}

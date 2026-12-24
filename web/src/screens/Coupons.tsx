@@ -3,7 +3,6 @@ import {
   buyCoupons,
   changeCouponPurchase,
   checkCouponCodes,
-  decideCouponRequest,
   errorTextKey,
   fetchCouponPurchases,
   fetchCouponRequests,
@@ -30,45 +29,27 @@ import { useSession } from "@/session";
 import { isLoaded, useFresh } from "./Cash";
 import { AmountField, FormPage, useAsk } from "./driver/parts";
 import { listClass, useLoaded } from "./reference/parts";
-import { RequestCard } from "./Requests";
 
 /**
- * Diesel by coupons on the owner's side (docs/spec.md, section 23): what the drivers ask for, the sheet of the seller
- * loaded from a picture, and the purchases with their dates. The codes are read in the browser and go to the server
+ * Diesel by coupons on the owner's side (docs/spec.md, section 23): the sheet of the seller loaded from
+ * a picture, and the purchases with their dates; what the drivers ask for is decided on the tab "To confirm". The codes are read in the browser and go to the server
  * alone; no screen shows them.
  */
 
 const READING_DAYS = 3;
 type Step = null | { kind: "reading"; found: number } | { kind: "form"; codes: string[]; known: number } | { kind: "purchases" } | { kind: "date"; purchase: CouponPurchase };
 
-export function CouponRequests({ part }: { part: "requests" | "stock" }) {
+export function CouponStock() {
   const t = useT();
   const { lost, refused } = useSession();
   const list = useFresh(fetchCouponRequests);
   const [currencies] = useLoaded(fetchCurrencies);
-  const [busy, setBusy] = useState(false);
   const [step, setStep] = useState<Step>(null);
   const reading = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => () => reading.current?.abort(), []);
   if (!isLoaded(list.value)) return null;
-  const { requests, freeCount, freeLitersMilli, couponLitersMilli } = list.value;
-
-  async function decide(id: string, answer: "approve" | "reject") {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await decideCouponRequest(id, answer);
-      toast(t(answer === "approve" ? "request.approvedDone" : "request.rejectedDone"));
-    } catch (caught) {
-      if (lost(caught)) return;
-      await refused(caught);
-      toast(t(errorTextKey(caught)), "error");
-    } finally {
-      setBusy(false);
-      list.refresh();
-    }
-  }
+  const { freeCount, freeLitersMilli, couponLitersMilli } = list.value;
 
   async function read(files: File[]) {
     if (files.length === 0) return;
@@ -114,41 +95,7 @@ export function CouponRequests({ part }: { part: "requests" | "stock" }) {
   const known = Array.isArray(currencies) ? currencies : [];
   return (
     <>
-      {part === "requests" && requests.length > 0 && (
-        <ul className={listClass} aria-label={t("drv.coupons.title")}>
-          {requests.map((item) => (
-            <RequestCard
-              key={item.id}
-              data-coupons={item.id}
-              what={t("drv.fuel.byCoupon")}
-              who={`${item.driver.name}, ${item.trip.truckPlate}`}
-              amount={t("expense.liters", { value: formatLiters(item.litersMilli) })}
-              badge={item.missing > 0 && <Badge variant="destructive">{t("coupons.missing", { count: item.missing })}</Badge>}
-              note={
-                (item.held.count > 0 || item.aboveTanks) && (
-                  <span className="text-sm text-warning">
-                    {[item.held.count > 0 ? t("coupons.has", { liters: formatLiters(item.held.litersMilli) }) : null, item.aboveTanks ? t("coupons.aboveTanks", { liters: grouped(item.tankLiters ?? 0) }) : null].filter(Boolean).join(" ")}
-                  </span>
-                )
-              }
-            >
-              {item.missing > 0 ? (
-                <Button type="button" size="sm" onClick={pick}>
-                  {t("coupons.load")}
-                </Button>
-              ) : (
-                <Button type="button" size="sm" disabled={busy} onClick={() => void decide(item.id, "approve")} data-action="approve">
-                  {t("request.approve")}
-                </Button>
-              )}
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void decide(item.id, "reject")}>
-                {t("request.reject")}
-              </Button>
-            </RequestCard>
-          ))}
-        </ul>
-      )}
-      <div className={cn("glass-card flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3", part === "requests" && "hidden")}>
+      <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-[22px] px-4 py-3">
         <span className="grid" data-free={freeCount}>
           <span className="text-sm text-muted-foreground">{t("coupons.free")}</span>
           <b className="text-[19px] tabular-nums">{t("expense.liters", { value: formatLiters(freeLitersMilli) })}</b>

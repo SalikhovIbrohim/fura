@@ -10,6 +10,7 @@ import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentEx
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { requireOpeningCashFree } from "./opening.js";
 import { cancelPayment } from "./payments.js";
+import { NOTE, noteOf } from "./notes.js";
 import type { Proofs } from "./proofs.js";
 import { ID, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireLiveLoad, requireWritableTrip } from "./trips.js";
@@ -74,6 +75,8 @@ const SCOPES = ["trip", "truck", "company"] as const;
 type Scope = (typeof SCOPES)[number];
 
 const MONEY_PROPERTIES = { id: UUID, docDate: DAY, currency: CURRENCY, amountMinor: AMOUNT } as const;
+// A dividend and a contribution carry a comment of the owner (migration 0031).
+const NOTED_BODY = { type: "object", required: ["id", "docDate", "currency", "amountMinor"], additionalProperties: false, properties: { ...MONEY_PROPERTIES, note: NOTE } } as const;
 const MONEY_BODY = { type: "object", required: ["id", "docDate", "currency", "amountMinor"], additionalProperties: false, properties: MONEY_PROPERTIES } as const;
 const EXPENSE_PROPERTIES = {
   ...MONEY_PROPERTIES,
@@ -82,6 +85,7 @@ const EXPENSE_PROPERTIES = {
   truckId: { anyOf: [ID, { type: "null" }] },
   tripId: { anyOf: [ID, { type: "null" }] },
   loadId: { anyOf: [UUID, { type: "null" }] },
+  note: NOTE,
 } as const;
 const EXPENSE_REQUIRED = ["id", "docDate", "categoryId", "scope", "currency", "amountMinor"];
 const EXPENSE_CREATE_BODY = {
@@ -110,6 +114,8 @@ const OPERATIONS_QUERY = {
     // Where the page before ended: "<day>:<seq>", as `nextBefore` of that page gave it.
     before: { type: "string", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]{1,18}$" },
     hidden: { type: "string", enum: ["0", "1"] },
+    // Of one desk: "main" is the owner's, a number a desk of the office.
+    desk: { type: "string", pattern: "^(main|[1-9][0-9]{0,17})$" },
   },
 } as const;
 
@@ -122,10 +128,10 @@ const DIESEL_BODY = {
 type DieselBody = { id: string; saleId: string; docDate: string; truckId: number; tripId?: number | null; litersMilli: string; currency: string; amountMinor: string };
 
 type MoneyBody = { id: string; docDate: string; currency: string; amountMinor: string };
-type ExpenseBody = MoneyBody & { categoryId: number; scope: Scope; truckId?: number | null; tripId?: number | null; loadId?: string | null };
+type ExpenseBody = MoneyBody & { note?: string } & { categoryId: number; scope: Scope; truckId?: number | null; tripId?: number | null; loadId?: string | null };
 type ExpenseCreateBody = ExpenseBody & { expenseId: string };
 type ExpenseEditBody = ExpenseBody & { litersMilli?: string; odometerKm?: number };
-type OperationsQuery = { from?: string; to?: string; limit?: string; before?: string; hidden?: "0" | "1" };
+type OperationsQuery = { from?: string; to?: string; limit?: string; before?: string; hidden?: "0" | "1"; desk?: string };
 
 type Named = { id: number; nameRu: string; nameUz: string };
 
@@ -160,6 +166,8 @@ export type CashOperation = {
   client: { id: number; name: string } | null;
   advanceId: string | null;
   driver: { id: number; name: string } | null;
+  /** The comment: of an expense, a dividend or a contribution. */
+  note: string | null;
   createdBy: string | null;
   createdAt: string;
   hiddenAt: string | null;
@@ -194,6 +202,7 @@ type OperationRow = {
   advance_id: string | null;
   driver_id: string | null;
   driver_name: string | null;
+  note: string | null;
   created_at: Date;
   created_by_name: string | null;
   hidden_at: Date | null;
@@ -220,6 +229,8 @@ const OPERATIONS_SQL = `
          spent.truck_id, t.plate, spent.trip_id, trip.number AS trip_number, spent.load_id,
          pay.id AS payment_id, paid.client_id, payer.name AS client_name,
          adv.id AS advance_id, held.driver_id, holder.name AS driver_name,
+         -- Read through the row: a database that is being updated may not have the columns yet.
+         COALESCE(to_jsonb(e) ->> 'note', to_jsonb(d) ->> 'note') AS note,
          d.created_at, author.name AS created_by_name, d.hidden_at, hider.name AS hidden_by_name,
          d.replaced_by_document_id, d.reverses_document_id, target.kind AS reverses_kind
     FROM documents d
@@ -282,6 +293,7 @@ function toOperation(row: OperationRow): CashOperation {
     client: row.client_id === null ? null : { id: idOf(row.client_id), name: row.client_name! },
     advanceId: row.advance_id,
     driver: row.driver_id === null ? null : { id: idOf(row.driver_id), name: row.driver_name! },
+    note: row.note,
     createdBy: row.created_by_name,
     createdAt: row.created_at.toISOString(),
     hiddenAt: row.hidden_at?.toISOString() ?? null,
@@ -488,16 +500,27 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     if (from !== undefined) where += ` AND d.doc_date >= ${bind(from)}::date`;
     if (to !== undefined) where += ` AND d.doc_date <= ${bind(to)}::date`;
     if (before !== undefined) where += ` AND (d.doc_date, d.seq) < (${bind(beforeDay)}::date, ${bind(before.slice(11))}::bigint)`;
+    const { desk } = request.query;
+    const mark = "FROM desk_documents m WHERE m.document_id = d.id";
+    if (desk === "main") where += ` AND NOT EXISTS (SELECT 1 ${mark})`;
+    else if (desk !== undefined) where += ` AND EXISTS (SELECT 1 ${mark} AND m.cash_desk_id = ${bind(desk)}::bigint)`;
     // One more than the page: whether there is a page after it.
     const result = await pool.query<OperationRow>(`${OPERATIONS_SQL}${where} ORDER BY d.doc_date DESC, d.seq DESC LIMIT ${bind(limit + 1)}`, params);
-    const page = result.rows.slice(0, limit).map(toOperation);
+    const rows = result.rows.slice(0, limit);
+    const desks = await pool.query<{ document_id: string; id: string; name: string }>(
+      "SELECT m.document_id, k.id, k.name FROM desk_documents m JOIN cash_desks k ON k.company_id = m.company_id AND k.id = m.cash_desk_id WHERE m.company_id = $1 AND m.document_id = ANY($2::uuid[])",
+      [request.auth!.company.id, rows.map((row) => row.id)],
+    );
+    const through = new Map(desks.rows.map((row) => [row.document_id, { id: idOf(row.id), name: row.name }]));
+    // Whose desk each went through: null is the owner's.
+    const page = rows.map((row) => ({ ...toOperation(row), desk: through.get(row.id) ?? null }));
     const last = page.at(-1);
     return { operations: page, nextBefore: result.rows.length > limit && last ? `${last.docDate}:${last.seq}` : null };
   });
 
   /** The opening balance and a contribution bring money in from the owner's capital; a withdrawal takes it back. */
   const money = (path: string, kind: Exclude<CashKind, "cash_expense">, direction: "in" | "out") =>
-    app.post<{ Body: MoneyBody }>(path, { ...cashiers, schema: { body: MONEY_BODY } }, async (request, reply) => {
+    app.post<{ Body: MoneyBody & { note?: string } }>(path, { ...cashiers, schema: { body: kind === "opening_balance" ? MONEY_BODY : NOTED_BODY } }, async (request, reply) => {
       const { id, docDate, currency } = request.body;
       const companyId = request.auth!.company.id;
       const amount = BigInt(request.body.amountMinor);
@@ -507,7 +530,7 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         // A request that is here a second time is answered with what the first one wrote, whatever has changed since.
         if (!(await documentExists(client, id))) await requireCurrency(client, companyId, currency);
         // The debit first.
-        const posted = await postDocument(client, { ...acting(request), id, kind, docDate, lines: direction === "in" ? [cash, equity] : [equity, cash] });
+        const posted = await postDocument(client, { ...acting(request), id, kind, docDate, note: noteOf(request.body.note, false), lines: direction === "in" ? [cash, equity] : [equity, cash] });
         return { created: posted.created, operation: await operationOf(client, companyId, id) };
       });
       if (reply.sent || !result) return reply;
@@ -603,6 +626,8 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         );
         // The id of the expense is taken, by another expense: the document just written is not kept either.
         if (inserted.rowCount !== 1) throw conflict("id_conflict");
+        const note = noteOf(body.note, false);
+        if (note !== null) await client.query("UPDATE expenses SET note = $3 WHERE company_id = $1 AND id = $2", [companyId, body.expenseId, note]);
       } else {
         // The document was there: the request is the same one again only if it is a version of this very expense.
         const expense = await client.query<{ document_id: string }>("SELECT document_id FROM expenses WHERE company_id = $1 AND id = $2", [companyId, body.expenseId]);
@@ -718,6 +743,7 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
               WHERE company_id = $1 AND id = $2`,
             [companyId, request.params.expenseId, body.id, body.categoryId, body.scope, place.tripId, truckId, place.loadId, body.amountMinor, body.currency, proofStatus],
           );
+          if (body.note !== undefined) await client.query("UPDATE expenses SET note = $3 WHERE company_id = $1 AND id = $2", [companyId, request.params.expenseId, noteOf(body.note, false)]);
           if (fuel !== null) await saveFuel(client, acting(request), request.params.expenseId, fuel);
         }
         return operationOf(client, companyId, body.id);

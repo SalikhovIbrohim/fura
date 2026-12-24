@@ -268,6 +268,7 @@ describe("the cash desk", () => {
         client: null,
         advanceId: null,
         driver: null,
+        note: null,
         createdBy: "Владелец",
         createdAt: NOON.toISOString(),
         hiddenAt: null,
@@ -971,7 +972,8 @@ describe("the cash desk", () => {
         { ...money, docDate: "2026-02-30" },
         { ...money, docDate: "26.11.2026" },
         { ...money, docDate: "" },
-        { ...money, note: "free text" },
+        { ...money, note: 7 },
+        { ...money, comment: "free text" },
         { ...money, usdMinor: "1" },
       ];
       for (const path of ["opening", "contributions", "withdrawals"]) {

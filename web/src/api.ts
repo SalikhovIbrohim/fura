@@ -181,6 +181,9 @@ export type CashOperation = {
   client: { id: number; name: string } | null;
   advanceId: string | null;
   driver: { id: number; name: string } | null;
+  note: string | null;
+  /** Whose desk it went through: null is the owner's. In the list of the operations only. */
+  desk?: DeskRef | null;
   createdBy: string | null;
   createdAt: string;
   hiddenAt: string | null;
@@ -193,7 +196,8 @@ export type CashOperation = {
 export type CashOperations = { operations: CashOperation[]; nextBefore: string | null };
 
 /** What the money forms send. `id` is the UUID the form made when it opened: sent twice, recorded once. */
-export type CashMoneyInput = { id: string; docDate: string; currency: string; amountMinor: string };
+/** `note`: the comment of a dividend, a contribution or an expense; an opening balance has none. */
+export type CashMoneyInput = { id: string; docDate: string; currency: string; amountMinor: string; note?: string };
 /**
  * An expense of the desk. Tied to a trip it names the trip alone (the truck is the trip's own), and a load of that
  * trip when its category asks for one; tied to a truck, the truck; tied to the company, nothing.
@@ -1010,9 +1014,10 @@ const CASH_PATHS = { opening_balance: "opening", owner_contribution: "contributi
 
 export const fetchCash = () => request<Cash>("GET", "/api/cash");
 /** A page of the operations: with `hidden`, the cancelled and corrected ones and their reversals too; `before` is `nextBefore` of the page before. */
-export const fetchCashOperations = (options: { hidden?: boolean; before?: string | null; limit?: number } = {}) => {
+export const fetchCashOperations = (options: { hidden?: boolean; before?: string | null; limit?: number; desk?: "main" | number } = {}) => {
   const query = new URLSearchParams();
   if (options.hidden) query.set("hidden", "1");
+  if (options.desk !== undefined) query.set("desk", String(options.desk));
   if (options.before) query.set("before", options.before);
   if (options.limit !== undefined) query.set("limit", String(options.limit));
   const text = query.toString();
@@ -1604,7 +1609,8 @@ export type DeskMoney = { currency: string; amountMinor: string };
 export type DeskRef = { id: number; name: string };
 /** A transfer between the owner's desk (null) and a desk of the office; it counts once the receiver confirms it. */
 export type DeskTransfer = { id: string; from: DeskRef | null; to: DeskRef | null; currency: string; amountMinor: string; status: "pending" | "confirmed" | "cancelled"; createdAt: string; createdBy: string | null; decidedAt: string | null };
-export type DesksOverview = { main: DeskMoney[]; desks: Array<DeskRef & { userId: number; member: string; isActive: boolean; balances: DeskMoney[] }>; transfers: DeskTransfer[] };
+/** Every desk with its part of the total in dollars, as the journal carries it: the parts add up to the total. */
+export type DesksOverview = { totalUsdMinor: string; main: DeskMoney[]; mainUsdMinor: string; desks: Array<DeskRef & { userId: number; member: string; isActive: boolean; balances: DeskMoney[]; usdMinor: string }>; transfers: DeskTransfer[] };
 /** The desk of the office member who asks; `desk` null while the admin has given him none. */
 export type OfficeDesk = { desk: DeskRef | null; today: string; balances: DeskMoney[]; transfers: DeskTransfer[]; operations: CashOperation[] };
 export type OfficeOptions = {
@@ -1618,6 +1624,8 @@ export type OfficeOptions = {
   categories: Array<{ id: number; nameRu: string; nameUz: string; scopeTrip: boolean; scopeTruck: boolean; scopeCompany: boolean }>;
 };
 export const fetchDesks = () => request<DesksOverview>("GET", "/api/desks");
+/** The last transfers a desk received or sent, once they were received. */
+export const fetchDeskTransfers = (desk: "main" | number) => request<{ transfers: DeskTransfer[] }>("GET", `/api/desk-transfers?desk=${desk}`).then((answer) => answer.transfers);
 export const addDesk = (input: { name: string; userId: number }) => request<{ desk: DeskRef }>("POST", "/api/desks", input).then((answer) => answer.desk);
 export const changeDesk = (id: number, input: { name?: string; isActive?: boolean }) => request<{ desk: DeskRef }>("PATCH", `/api/desks/${id}`, input).then((answer) => answer.desk);
 export const fetchOfficeDesk = () => request<OfficeDesk>("GET", "/api/office/desk");

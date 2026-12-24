@@ -153,6 +153,7 @@ export function operationOfExpense(expense: Expense): CashOperation {
     client: null,
     advanceId: null,
     driver: expense.driver,
+    note: null,
     createdBy: expense.createdBy,
     createdAt: expense.createdAt,
     hiddenAt: expense.hiddenAt,

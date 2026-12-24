@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { CashSection } from "./screens/CashSection";
+import { CashSection } from "./screens/owner/Cash";
 import { FuelSection } from "./screens/owner/Fuel";
 import { Home } from "./screens/Home";
 import { Launch } from "./screens/Launch";

@@ -245,4 +245,57 @@ describe("cash desks of the office", () => {
     // The database says the same to whoever writes past the server.
     expect(await refuse("INSERT INTO desk_transfers (id, company_id, from_desk_id, currency_code, amount_minor) VALUES ($1, $2, $3, 'USD', 99999999)", [uuid(), fresh.id, desk])).toBe("cash_desks_not_enough");
   });
+
+  it("the owner sees each desk with its dollars, what went through it, and the comment he wrote (docs/spec.md, section 29)", async () => {
+    const fresh = await kit.newCompany("Desks of the owner");
+    const elsewhere = await kit.newCompany("Desks of another owner");
+    const desk = (await kit.ok<{ desk: { id: number } }>(await postJson(app, "/api/desks", { name: "Офис", userId: await userOf(fresh, "office") }, fresh.admin), 201)).desk.id;
+    const category = await kit.newCategory(fresh, { allowOwner: true, scopeCompany: true });
+    type Board = { totalUsdMinor: string; mainUsdMinor: string; desks: Array<{ usdMinor: string }> };
+    type Listed = { operations: Array<{ id: string; note: string | null; desk: { id: number; name: string } | null }> };
+    const board = async (cookie: string) => kit.ok<Board>(await get(app, "/api/desks", cookie));
+    const listed = async (query: string, cookie = fresh.owner) => (await kit.ok<Listed>(await get(app, `/api/cash/operations${query}`, cookie))).operations;
+    const put = (path: string, body: object) => postJson(app, `/api/cash/${path}`, { id: uuid(), docDate: TODAY, currency: "USD", ...body }, fresh.owner);
+
+    await kit.ok(await put("contributions", { amountMinor: "100000", note: "  с карты\n Ташкент " }), 201);
+    const dividend = await kit.ok<{ operation: { id: string; note: string } }>(await put("withdrawals", { amountMinor: "10000", note: "за ноябрь" }), 201);
+    expect(dividend.operation.note).toBe("за ноябрь");
+    // An amount in sums, half of which goes to the office: the desks add up to the total to the cent.
+    await kit.ok(await put("contributions", { currency: "UZS", amountMinor: "126505001" }), 201);
+    for (const [currency, amountMinor] of [["USD", "30000"], ["UZS", "63252500"]]) {
+      const id = uuid();
+      await kit.ok(await send(fresh.owner, { id, toDeskId: desk, currency, amountMinor }), 201);
+      await kit.ok(await decide(fresh.office, id, "confirm"));
+    }
+    const spent = { id: uuid(), expenseId: uuid(), docDate: TODAY, categoryId: category, scope: "company", currency: "USD", amountMinor: "500", note: "бумага" };
+    await kit.ok(await postJson(app, "/api/cash/expenses", spent, fresh.office), 201);
+    const now = await board(fresh.owner);
+    expect(BigInt(now.mainUsdMinor) + BigInt(now.desks[0]!.usdMinor)).toBe(BigInt(now.totalUsdMinor));
+    expect(now.totalUsdMinor).toBe((await kit.ok<{ totalUsdMinor: string }>(await get(app, "/api/cash", fresh.owner))).totalUsdMinor);
+    expect(BigInt(now.desks[0]!.usdMinor)).toBeGreaterThan(29_500n);
+
+    // What went through one desk, and through the owner's.
+    expect((await listed(`?desk=${desk}`)).map(({ id, note, desk: through }) => ({ id, note, through }))).toEqual([{ id: spent.id, note: "бумага", through: { id: desk, name: "Офис" } }]);
+    expect((await listed("?desk=main")).map((item) => [item.note, item.desk])).toEqual([[null, null], ["за ноябрь", null], ["с карты Ташкент", null]]);
+    expect(await listed("")).toHaveLength(4);
+    const moved = async (query: string, cookie: string) => (await kit.ok<{ transfers: unknown[] }>(await get(app, `/api/desk-transfers?desk=${query}`, cookie))).transfers.length;
+    expect([await moved("main", fresh.owner), await moved(String(desk), fresh.admin)]).toEqual([2, 2]);
+
+    // Nothing of it is another company's, and none of it the office's.
+    expect([await listed(`?desk=${desk}`, elsewhere.owner), await moved(String(desk), elsewhere.owner), await moved("main", elsewhere.owner)]).toEqual([[], 0, 0]);
+    expect((await get(app, "/api/desk-transfers?desk=main", fresh.office)).status).toBe(403);
+    expect((await get(app, "/api/cash/operations?desk=x", fresh.owner)).status).toBe(400);
+
+    // The comment of an expense is corrected with it, and stays when a correction says nothing of it.
+    const correct = async (body: object) => (await kit.ok<{ operation: { note: string | null } }>(await putJson(app, `/api/cash/expenses/${spent.expenseId}`, { id: uuid(), docDate: TODAY, categoryId: category, scope: "company", currency: "USD", amountMinor: "400", ...body }, fresh.owner))).operation.note;
+    expect([await correct({}), await correct({ note: "картон" }), await correct({ note: "" })]).toEqual(["бумага", "картон", null]);
+
+    // An opening balance has no comment, and the database keeps the comment as it was written.
+    expect((await put("opening", { amountMinor: "1", note: "x" })).status).toBe(400);
+    expect((await put("withdrawals", { amountMinor: "1", note: "x".repeat(201) })).status).toBe(400);
+    expect(await refuse("UPDATE documents SET note = 'иначе' WHERE id = $1", [dividend.operation.id])).toBe("documents_immutable");
+    const write = (kind: string, note: string) => refuse("INSERT INTO documents (id, company_id, kind, doc_date, note) VALUES ($1, $2, $3, $4, $5)", [uuid(), fresh.id, kind, TODAY, note]);
+    expect([await write("cash_expense", "x"), await write("owner_withdrawal", " ")]).toEqual(["documents_note_kind_check", "documents_note_check"]);
+    await kit.checkInvariant(fresh.id);
+  });
 });

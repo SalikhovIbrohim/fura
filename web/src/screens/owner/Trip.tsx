@@ -24,8 +24,9 @@ import { HistoryView } from "../History";
 import { LoadState, useLoaded } from "../reference/parts";
 import { ExchangeList, ExpenseList } from "../Spending";
 import { CloseForm, SalaryForm, StartForm, TripForm } from "../TripForms";
-import { column, FewRows, PageHead, Row, Rows, SectionTitle } from "./parts";
+import { column, FewRows, PageHead, Row, Rows, SectionTitle, CallRow, telOf } from "./parts";
 import { ConfirmForm, GiveForm, LoadForm, BuildForm } from "./trip-forms";
+import { ExpenseForm } from "./cash-forms";
 import { TripMap } from "./TripMap";
 import { StatePill } from "./Trips";
 
@@ -49,8 +50,6 @@ const AddLink = ({ label, action, disabled, onClick }: { label: string; action: 
     {label}
   </button>
 );
-
-const telOf = (phone: string) => `tel:${phone.replace(/[^+\d]/g, "")}`;
 
 /** One press that writes something, its button off meanwhile; what went wrong is said on the page. */
 function useStep(onStale: () => void) {
@@ -205,7 +204,7 @@ type Open =
   | { kind: "loadSheet" | "loadDelete" | "loadHistory"; load: Load }
   | { kind: "spent"; categoryId: number };
 /** The windows that are a page of their own: a form of several fields. */
-const PAGES: ReadonlyArray<NonNullable<Open>["kind"]> = ["load", "give", "confirm", "build"];
+const PAGES: ReadonlyArray<NonNullable<Open>["kind"]> = ["load", "give", "confirm", "build", "expense"];
 
 export function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
   const t = useT();
@@ -303,11 +302,7 @@ export function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
       </div>
 
       {trip.status === "in_transit" && detail.phone !== null && (
-        <a className="glass-card flex min-h-[50px] items-center gap-2.5 rounded-[22px] px-4 text-[15.5px]" href={telOf(detail.phone)} data-action="call">
-          <Icon name="phone" size={18} />
-          <b className="flex-1 font-medium">{t("call.go")}</b>
-          <span className="text-muted-foreground tabular-nums">{phoneText(detail.phone)}</span>
-        </a>
+        <CallRow phone={detail.phone} />
       )}
       {empty && (
         <Button type="button" size="lg" onClick={() => setOpen({ kind: "build" })} data-action="build">
@@ -441,8 +436,8 @@ export function TripPage({ id, onBack }: { id: number; onBack: () => void }) {
         {open?.kind === "close" && <CloseForm detail={detail} onDone={() => done(t("trips.closed"))} />}
         {open?.kind === "salary" && <SalaryForm trip={trip} onDone={() => done(t("trips.salary.changed"))} />}
         {open?.kind === "history" && <HistoryView entity="salary" id={trip.id} />}
-        {open?.kind === "forgotten" && <OperationForm kind="cash_expense" forgotten cash={detail} currencies={known} presetTrip={trip} onDone={() => done(t("trips.forgotten.saved"))} />}
-        {open?.kind === "expense" && <OperationForm kind="cash_expense" cash={detail} currencies={known} presetTrip={trip} onDone={() => done(t("trips.expense.saved"))} />}
+        {open?.kind === "forgotten" && <OperationForm forgotten cash={detail} currencies={known} presetTrip={trip} onDone={() => done(t("trips.forgotten.saved"))} />}
+        {open?.kind === "expense" && <ExpenseForm settings={detail} currencies={known} trip={trip} onClose={close} onDone={() => done(t("trips.expense.saved"))} />}
         {open?.kind === "give" && <GiveForm detail={detail} currencies={known} onClose={close} onDone={() => done(t("trip.advance.written"))} />}
         {open?.kind === "confirm" && <ConfirmForm detail={detail} onClose={close} onDone={() => done(t("trips.confirmed"))} />}
         {open?.kind === "build" && <BuildForm truckId={trip.truck.id} today={detail.today} nextNumber={trip.number} currencies={known} onClose={close} onDone={(built) => done(t("trip.built", { number: built.number }))} />}

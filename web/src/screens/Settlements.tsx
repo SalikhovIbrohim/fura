@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { cancelSettlement, decideDifference, errorTextKey, fetchCurrencies, fetchSettlements, takeSettlement, topUpDriver, type Money, type SettlementBoard, type SettlementDifference, type SettlementTask, type TakenSettlement } from "@/api";
+import { cancelSettlement, errorTextKey, fetchCurrencies, fetchSettlements, takeSettlement, topUpDriver, type Money, type SettlementBoard, type SettlementTask, type TakenSettlement } from "@/api";
 import { formatAmount, newId, parseAmount } from "@/cash";
 import { alertVariants } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -19,13 +19,12 @@ import { FormFrame, listClass, useLoaded } from "./reference/parts";
 type Open =
   | null
   | { kind: "all" | "other" | "topup"; task: SettlementTask }
-  | { kind: "decide"; difference: SettlementDifference; decision: "trip" | "salary" }
   | { kind: "cancel"; taken: TakenSettlement };
 
 /**
  * The settlement with a driver who is back (docs/spec.md, section 25): his money is taken, all of it or what he
- * brought; he is paid what he spent of his own; the owner says where a difference goes. `decides`: the owner and the
- * admin. The office takes and pays from its desk and sees that a difference waits.
+ * brought; he is paid what he spent of his own. `decides`: the owner and the admin, who say where a difference goes on
+ * the tab "To confirm" (owner/Confirm.tsx). The office takes and pays from its desk and sees that a difference waits.
  */
 export function Settlements({ decides, onChanged }: { decides: boolean; onChanged?: () => void }) {
   const t = useT();
@@ -44,28 +43,16 @@ export function Settlements({ decides, onChanged }: { decides: boolean; onChange
     board.refresh();
     onChanged?.();
   };
+  const differences = decides ? [] : value.differences;
   const taken = value.taken.filter((item) => decides || item.mine);
   return (
     <>
-      {(value.differences.length > 0 || value.tasks.length > 0) && (
+      {(differences.length > 0 || value.tasks.length > 0) && (
         <>
           <h3 className="text-[17px]">{t("settle.title")}</h3>
           <ul className={listClass} aria-label={t("settle.title")}>
-            {value.differences.map((item) => (
-              <RequestCard key={item.settlementId} data-difference={String(item.driver.id)} what={t(item.less ? "settle.less" : "settle.more")} who={whoOf(item)} amount={sums(item.money)} badge={!decides && <Badge variant="secondary">{t("settle.ownerDecides")}</Badge>}>
-                {decides && (
-                  <>
-                    <Button type="button" size="sm" onClick={() => setOpen({ kind: "decide", difference: item, decision: "salary" })} data-action="salary">
-                      {t(item.less ? "settle.less.salary" : "settle.more.salary")}
-                    </Button>
-                    {item.trip && (
-                      <Button type="button" size="sm" variant="outline" onClick={() => setOpen({ kind: "decide", difference: item, decision: "trip" })} data-action="trip">
-                        {t(item.less ? "settle.less.trip" : "settle.more.trip")}
-                      </Button>
-                    )}
-                  </>
-                )}
-              </RequestCard>
+            {differences.map((item) => (
+              <RequestCard key={item.settlementId} data-difference={String(item.driver.id)} what={t(item.less ? "settle.less" : "settle.more")} who={whoOf(item)} amount={sums(item.money)} badge={<Badge variant="secondary">{t("settle.ownerDecides")}</Badge>} />
             ))}
             {value.tasks.map((task) => (
               <RequestCard key={task.driver.id} data-settle={task.kind} what={t(task.kind === "take" ? "settle.take" : "settle.topup")} who={whoOf(task)} amount={sums(task.money)}>
@@ -105,16 +92,6 @@ export function Settlements({ decides, onChanged }: { decides: boolean; onChange
       <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
         <DialogContent>
           {open?.kind === "all" && <Ask title={t("settle.takeAll.ask")} text={`${open.task.driver.name}: ${sums(open.task.money)}`} yes={t("settle.takeAll.yes")} run={(id) => takeSettlement({ id, driverId: open.task.driver.id, wallet: open.task.wallet })} onDone={() => done("settle.done")} onStale={board.refresh} />}
-          {open?.kind === "decide" && (
-            <Ask
-              title={t(open.difference.less ? (open.decision === "salary" ? "settle.less.salary.ask" : "settle.less.trip.ask") : open.decision === "salary" ? "settle.more.salary.ask" : "settle.more.trip.ask")}
-              text={`${open.difference.driver.name}: ${sums(open.difference.money)}`}
-              yes={t("settle.decide.yes")}
-              run={() => decideDifference(open.difference.settlementId, { decision: open.decision, wallet: open.difference.wallet })}
-              onDone={() => done("settle.done")}
-              onStale={board.refresh}
-            />
-          )}
           {open?.kind === "cancel" && <Ask title={t("settle.cancel.ask")} text={t("settle.cancel.text", { driver: open.taken.driver.name, amount: sums(open.taken.received) })} yes={t("settle.cancel.yes")} run={() => cancelSettlement(open.taken.id)} onDone={() => done("settle.cancelled")} onStale={board.refresh} />}
           {open?.kind === "other" && <TakeForm task={open.task} rates={value.rates} exponent={(code) => exponentIn(known, code)} codes={known.filter((item) => item.isActive).map((item) => item.code)} sums={sums} onDone={() => done("settle.done")} onStale={board.refresh} />}
           {open?.kind === "topup" && <TopUpForm task={open.task} sums={sums} onDone={() => done("settle.paid")} onStale={board.refresh} />}

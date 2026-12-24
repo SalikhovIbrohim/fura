@@ -8,7 +8,7 @@ import { useT } from "@/i18n-context";
 import { monthName } from "@/overview";
 import { presetPeriod } from "@/reports";
 import { isLoaded, useFresh } from "../Cash";
-import { CouponRequests } from "../Coupons";
+import { CouponStock } from "../Coupons";
 import { DieselForm } from "../Diesel";
 import { Window } from "../driver/parts";
 import { LoadState, useLoaded } from "../reference/parts";
@@ -33,7 +33,7 @@ export function FuelSection() {
         </TabsList>
         <SwipeTabs tabs={TABS} active={tab} onChange={setTab}>
           <TabsContent value={tab} className="grid grid-cols-[minmax(0,1fr)] gap-3">
-            {tab === "coupons" ? <CouponRequests part="stock" /> : <Sales />}
+            {tab === "coupons" ? <CouponStock /> : <Sales />}
           </TabsContent>
         </SwipeTabs>
       </Tabs>

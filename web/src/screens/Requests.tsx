@@ -1,17 +1,11 @@
 import { useState, type ReactNode } from "react";
 import {
-  confirmOdometer,
-  decideMoneyRequest,
-  decidePaymentRequest,
   errorTextKey,
   fetchCash,
   fetchCurrencies,
   fetchMoneyRequests,
-  fetchOdometers,
-  fetchPaymentRequests,
   issueMoneyRequest,
   paySupplier,
-  rejectOdometer,
   type Currency,
   type MoneyRequest,
   type SupplierDebt,
@@ -21,18 +15,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
-import { exponentIn, grouped, shortMoney } from "@/driver";
-import { formatLiters } from "@/expenses";
+import { exponentIn, shortMoney } from "@/driver";
 import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
-import { dayText } from "@/rates";
 import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { useFresh } from "./Cash";
-import { ClaimsToDecide } from "./Claims";
-import { CouponRequests } from "./Coupons";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
-import { Settlements } from "./Settlements";
 
 /**
  * What the drivers ask for and who answers (docs/spec.md, sections 17, 20, 21 and 23). The owner fills in nothing: he
@@ -85,10 +74,10 @@ export function RequestCard({ who, what, amount, note, badge, children, ...data 
 const WAITS = { issued: "drv.state.issued", denied: "drv.state.denied" } as const;
 
 /**
- * The money the drivers ask for. `decides`: the owner and the admin see what waits for their word; the office sees only
- * what is agreed and has to be handed out. Who presses "handed out" gives it from his own desk.
+ * What the owner has agreed to give the drivers, for the office: it is handed out from the desk of whoever presses the
+ * button. The owner decides on his own screen (owner/Confirm.tsx).
  */
-export function MoneyRequests({ decides, onChanged }: { decides: boolean; onChanged?: () => void }) {
+export function MoneyRequests({ onChanged }: { onChanged?: () => void }) {
   const t = useT();
   const lang = useLang();
   const list = useFresh(fetchMoneyRequests);
@@ -108,8 +97,8 @@ export function MoneyRequests({ decides, onChanged }: { decides: boolean; onChan
   if (!Array.isArray(list.value) || list.value.length === 0) return typeof list.value === "string" ? <LoadState value={list.value} onRetry={list.reload} /> : null;
   return (
     <>
-      <h3 className="text-[17px]">{t(decides ? "drv.money" : "money.toGive")}</h3>
-      <ul className={listClass} aria-label={t(decides ? "drv.money" : "money.toGive")}>
+      <h3 className="text-[17px]">{t("money.toGive")}</h3>
+      <ul className={listClass} aria-label={t("money.toGive")}>
         {list.value.map((item) => (
           <RequestCard
             key={item.id}
@@ -119,50 +108,11 @@ export function MoneyRequests({ decides, onChanged }: { decides: boolean; onChan
             amount={shortMoney(item.amountMinor, exponentIn(known, item.currency), item.currency, lang)}
             badge={(item.state === "issued" || item.state === "denied") && <Badge variant={item.state === "denied" ? "destructive" : "secondary"}>{t(WAITS[item.state])}</Badge>}
           >
-            {(item.state === "pending" || item.state === "approved") && (
-              <>
-                <Button type="button" size="sm" disabled={busy !== null} onClick={() => (item.state === "pending" ? void run(item.id, () => decideMoneyRequest(item.id, "approve"), "request.approvedDone") : issue(item))} data-action={item.state === "pending" ? "approve" : "issue"}>
-                  {t(item.state === "pending" ? "request.approve" : "money.issue")}
-                </Button>
-                {decides && (
-                  <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void run(item.id, () => decideMoneyRequest(item.id, "reject"), "request.rejectedDone")}>
-                    {t("request.reject")}
-                  </Button>
-                )}
-              </>
+            {item.state === "approved" && (
+              <Button type="button" size="sm" disabled={busy !== null} onClick={() => issue(item)} data-action="issue">
+                {t("money.issue")}
+              </Button>
             )}
-          </RequestCard>
-        ))}
-      </ul>
-    </>
-  );
-}
-
-/** The odometers the drivers left with: one look of the owner beside the last known reading. */
-function Odometers() {
-  const t = useT();
-  const list = useFresh(fetchOdometers);
-  const { busy, run } = useDecision(list.refresh);
-  if (!Array.isArray(list.value) || list.value.length === 0) return null;
-  return (
-    <>
-      <h3 className="text-[17px]">{t("odometer.waiting")}</h3>
-      <ul className={listClass} aria-label={t("odometer.waiting")}>
-        {list.value.map((item) => (
-          <RequestCard
-            key={item.tripId}
-            data-odometer={String(item.tripId)}
-            what={`${t("cash.tripOf", { number: item.number })}, ${item.truckPlate}`}
-            who={`${item.driver}, ${dayText(item.departedAt.slice(0, 10))}`}
-            amount={t("trips.km", { value: grouped(item.odometerKm) })}
-            note={item.previousKm !== null && <span className="text-sm text-muted-foreground">{t("drv.previous", { value: grouped(item.previousKm) })}</span>}
-          >
-            <Button type="button" size="sm" disabled={busy !== null} onClick={() => void run(String(item.tripId), () => confirmOdometer(item.tripId), "request.approvedDone")}>
-              {t("request.approve")}
-            </Button>
-            <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void run(String(item.tripId), () => rejectOdometer(item.tripId, "start"), "odometer.sentBack")}>
-              {t("odometer.wrong")}
-            </Button>
           </RequestCard>
         ))}
       </ul>
@@ -215,59 +165,6 @@ export function SupplierSheet({ debt, currencies, onDone }: { debt: SupplierDebt
       <Button type="button" size="lg" disabled={busy} onClick={() => (asking ? void pay() : setAsking(true))}>
         {t(asking ? "supplier.payConfirm" : "supplier.payAll")}
       </Button>
-    </div>
-  );
-}
-
-// Outside the component: a fetcher that is new on every render would be read again on every render.
-const waitingRequests = () => fetchPaymentRequests();
-
-/** The owner's tab: everything the drivers wait for his word on. */
-export function OwnerRequests() {
-  const t = useT();
-  const lang = useLang();
-  const list = useFresh(waitingRequests);
-  const [currencies] = useLoaded(fetchCurrencies);
-  // An approved diesel or crossing may ask for the money that is missing: the list of the money is read anew with it.
-  const [version, setVersion] = useState(0);
-  const { busy, run } = useDecision(() => {
-    list.refresh();
-    setVersion((now) => now + 1);
-  });
-  const known = Array.isArray(currencies) ? currencies : [];
-  return (
-    <div className="grid gap-3">
-      <ClaimsToDecide />
-      <Settlements decides />
-      <MoneyRequests key={version} decides />
-      <CouponRequests part="requests" />
-      <h3 className="text-[17px]">{t("request.waiting")}</h3>
-      <LoadState value={list.value} onRetry={list.reload} />
-      {Array.isArray(list.value) && list.value.length === 0 && <p className="text-muted-foreground">{t("request.none")}</p>}
-      {Array.isArray(list.value) && list.value.length > 0 && (
-        <ul className={listClass} aria-label={t("request.waiting")}>
-          {list.value.map((item) => (
-            <RequestCard
-              key={item.id}
-              data-request={item.id}
-              who={`${item.driver.name}, ${item.trip.truckPlate}`}
-              what={`${localName(item.category, lang)}${item.litersMilli === null ? "" : `, ${t("expense.liters", { value: formatLiters(item.litersMilli) })}`}`}
-              amount={shortMoney(item.amountMinor, exponentIn(known, item.currency), item.currency, lang)}
-              badge={item.status === "approved" && <Badge variant="secondary">{t("request.driverPays")}</Badge>}
-            >
-              {item.status === "pending" && (
-                <Button type="button" size="sm" disabled={busy !== null} onClick={() => void run(item.id, () => decidePaymentRequest(item.id, "approve"), "request.approvedDone")} data-action="approve">
-                  {t("request.approve")}
-                </Button>
-              )}
-              <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void run(item.id, () => decidePaymentRequest(item.id, "reject"), "request.rejectedDone")}>
-                {t("request.reject")}
-              </Button>
-            </RequestCard>
-          ))}
-        </ul>
-      )}
-      <Odometers />
     </div>
   );
 }

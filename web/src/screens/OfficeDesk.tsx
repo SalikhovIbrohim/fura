@@ -167,7 +167,7 @@ export function OfficeDesk() {
             ))}
           </div>
           <Settlements decides={false} onChanged={desk.refresh} />
-          <MoneyRequests decides={false} onChanged={desk.refresh} />
+          <MoneyRequests onChanged={desk.refresh} />
           <ClaimsToDecide onChanged={desk.refresh} />
           <Transfers transfers={value.transfers} side={value.desk.id} currencies={known} onChanged={desk.refresh} />
           <h3 className="text-[17px]">{t("desk.recorded")}</h3>

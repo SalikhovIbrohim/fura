@@ -257,6 +257,8 @@ export type DocumentContent = {
   tripId?: Id | null;
   truckId?: Id | null;
   lines: readonly LineInput[];
+  /** The comment of the owner: a dividend and a contribution alone carry one (migration 0031). */
+  note?: string | null;
   /** False: no mirror rows for this document (and so none when it is hidden). True unless said. */
   mirror?: boolean;
   /** False: a wallet this document leaves below zero is no news (a settlement tells the owners itself). True unless said. */
@@ -377,6 +379,8 @@ type Asked = {
   valueDate: string;
   tripId: string | null;
   truckId: string | null;
+  /** The comment of the owner, on the kinds that carry one. */
+  note: string | null;
   lines: AskedLine[];
 };
 
@@ -478,7 +482,7 @@ function ask(content: Omit<DocumentContent, "kind">, kind: DocumentKind): Asked 
     }
     return { account: line.account, currency: line.currency, dimensions, amount, rate, usd: cents, balancing };
   });
-  return { id: content.id, kind, docDate: content.docDate, valueDate, tripId, truckId, lines };
+  return { id: content.id, kind, docDate: content.docDate, valueDate, tripId, truckId, note: content.note ?? null, lines };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -789,6 +793,8 @@ export type PostResult = {
 
 const DOCUMENT_SQL = `INSERT INTO documents (id, company_id, kind, doc_date, value_date, trip_id, truck_id, created_at, created_by)
    VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9)`;
+const DOCUMENT_NOTE_SQL = `INSERT INTO documents (id, company_id, kind, doc_date, value_date, trip_id, truck_id, created_at, created_by, note)
+   VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9, $10)`;
 
 /** The unique sets of `documents` the id of a document stands in. */
 const ID_CONSTRAINTS: readonly string[] = ["documents_pkey", "documents_company_id_key", "documents_kind_key"];
@@ -801,7 +807,10 @@ async function write(client: pg.PoolClient, acting: Acting, asked: Asked, mirror
     // No index is named after ON CONFLICT: the id stands in three unique sets of the table (alone, with the company,
     // with the company and the kind), and two inserts of one id at the same moment may meet on any of them. Named,
     // only the first would be a quiet "nothing to do"; the others would be an error.
-    const inserted = await client.query(`${DOCUMENT_SQL} ON CONFLICT DO NOTHING`, document);
+    // The column is named only when there is something to write into it.
+    const sql = asked.note === null ? DOCUMENT_SQL : DOCUMENT_NOTE_SQL;
+    if (asked.note !== null) document.push(asked.note);
+    const inserted = await client.query(`${sql} ON CONFLICT DO NOTHING`, document);
     if (inserted.rowCount !== 1) {
       // The same id was posted by a request that ran beside this one and has now committed.
       const other = await findAnywhere(client, asked.id);
@@ -811,7 +820,7 @@ async function write(client: pg.PoolClient, acting: Acting, asked: Asked, mirror
       // caller's transaction alive to be answered.
       await client.query("SAVEPOINT journal_document");
       try {
-        await client.query(DOCUMENT_SQL, document);
+        await client.query(sql, document);
         // What stood in the way is gone (hidden by a request that ran beside this one): the document is written.
         await client.query("RELEASE SAVEPOINT journal_document");
       } catch (error) {

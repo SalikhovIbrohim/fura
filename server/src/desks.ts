@@ -17,7 +17,8 @@ import { ID, NAME, Refusal, badRequest, change, cleanName, notFound } from "./re
  *
  * THE ADMIN AND THE OWNER
  *   GET   /api/desks                 the owner's desk and every desk of the office with their balances, and the
- *                                         transfers that wait
+ *                                         transfers that wait; every desk with its part of the total in dollars
+ *   GET   /api/desk-transfers?desk=       the last transfers a desk received or sent ("main" is the owner's)
  *   POST  /api/desks                 { name, userId }   the admin: a desk for a member of the office (409
  *                                         `not_office` for anybody else, 409 `desk_exists` for a second desk)
  *   PATCH /api/desks/:id             { name?, isActive? }   the admin
@@ -118,6 +119,7 @@ const CONSTRAINTS: Record<string, Refusal> = {
 const DESK_CREATE_BODY = { type: "object", required: ["name", "userId"], additionalProperties: false, properties: { name: NAME, userId: ID } } as const;
 const DESK_PATCH_BODY = { type: "object", minProperties: 1, additionalProperties: false, properties: { name: NAME, isActive: { type: "boolean" } } } as const;
 const TRANSFER_BODY = { type: "object", required: ["id", "currency", "amountMinor"], additionalProperties: false, properties: { id: UUID, toDeskId: ID, currency: CURRENCY, amountMinor: AMOUNT } } as const;
+const TRANSFERS_QUERY = { type: "object", required: ["desk"], additionalProperties: false, properties: { desk: { type: "string", pattern: "^(main|[1-9][0-9]{0,17})$" } } } as const;
 const ID_PARAMS = { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[1-9][0-9]{0,17}$" } } } as const;
 const UUID_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
 
@@ -159,11 +161,32 @@ export async function registerDesks(app: FastifyInstance, options: DeskRoutesOpt
     // The owner's desk: the cash of the company minus what the desks of the office hold.
     const main = new Map(cash.map((total) => [total.currency, total.amountMinor]));
     for (const held of totals.values()) for (const [currency, amount] of held) main.set(currency, (main.get(currency) ?? 0n) - amount);
+    // The journal knows the dollars of the whole cash, not of one desk: each desk has its part of them by currency,
+    // and the owner's desk has the rest, so the desks add up to the total to the cent.
+    const whole = new Map(cash.map((total) => [total.currency, total]));
+    const totalUsd = cash.reduce((sum, total) => sum + total.usdMinor, 0n);
+    const usdOf = (held: Map<string, bigint> | undefined): bigint =>
+      [...(held ?? [])].reduce((sum, [currency, amount]) => {
+        const total = whole.get(currency);
+        return sum + (currency === "USD" ? amount : !total || total.amountMinor === 0n ? 0n : (amount * total.usdMinor) / total.amountMinor);
+      }, 0n);
+    const shown = desks.map((desk) => ({ desk, usd: usdOf(totals.get(desk.id)) }));
     return {
+      totalUsdMinor: totalUsd.toString(),
       main: moneyList(main),
-      desks: desks.map((desk) => ({ id: Number(desk.id), name: desk.name, userId: Number(desk.user_id), member: desk.member, isActive: desk.is_active, balances: moneyList(totals.get(desk.id)) })),
+      mainUsdMinor: (totalUsd - shown.reduce((sum, item) => sum + item.usd, 0n)).toString(),
+      desks: shown.map(({ desk, usd }) => ({ id: Number(desk.id), name: desk.name, userId: Number(desk.user_id), member: desk.member, isActive: desk.is_active, balances: moneyList(totals.get(desk.id)), usdMinor: usd.toString() })),
       transfers: transfers.rows.map(toTransfer),
     };
+  });
+
+  app.get<{ Querystring: { desk: string } }>("/api/desk-transfers", { ...keepers, schema: { querystring: TRANSFERS_QUERY } }, async (request) => {
+    const { desk } = request.query;
+    const rows = await pool.query<TransferRow>(
+      `${TRANSFERS_SQL} AND t.status = 'confirmed' AND ${desk === "main" ? "(t.from_desk_id IS NULL OR t.to_desk_id IS NULL)" : "$2::bigint IN (t.from_desk_id, t.to_desk_id)"} ORDER BY t.decided_at DESC, t.id LIMIT 50`,
+      desk === "main" ? [request.auth!.company.id] : [request.auth!.company.id, desk],
+    );
+    return { transfers: rows.rows.map(toTransfer) };
   });
 
   app.post<{ Body: { name: string; userId: number } }>("/api/desks", { ...admins, schema: { body: DESK_CREATE_BODY } }, async (request, reply) => {

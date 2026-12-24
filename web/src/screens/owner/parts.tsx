@@ -3,6 +3,7 @@ import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
+import { phoneText } from "@/trips";
 import { listClass } from "../reference/parts";
 
 /**
@@ -124,6 +125,53 @@ export function FoldedRows({ folded, title, rows }: { folded: string; title: str
     </>
   );
 }
+
+export type Answer = { label: string; onClick: () => void } & Record<`data-${string}`, string | undefined>;
+
+/** A matter that waits for a word: what, how much, whose, and two buttons of the same width: the one that agrees is the dark one. */
+export function AskCard({ title, amount, lines = [], warning, busy = false, no, yes, ...data }: { title: string; amount?: string; lines?: ReadonlyArray<string | null>; warning?: string | null; busy?: boolean; no?: Answer; yes?: Answer } & Record<`data-${string}`, string | number | undefined>) {
+  const button = (answer: Answer, main: boolean) => {
+    const { label, onClick, ...rest } = answer;
+    return (
+      <Button type="button" variant={main ? "default" : "outline"} className="min-h-[44px] px-2 leading-tight whitespace-normal" disabled={busy} onClick={onClick} {...rest}>
+        {label}
+      </Button>
+    );
+  };
+  return (
+    <li className="glass-card grid grid-cols-[minmax(0,1fr)] gap-0.5 rounded-[22px] px-4 py-3" {...data}>
+      {/* Sums in several currencies take a line of their own. */}
+      <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <b className="min-w-0 text-[16px] font-semibold [overflow-wrap:anywhere]">{title}</b>
+        {amount !== undefined && <b className="ml-auto text-right text-[17px] tabular-nums [overflow-wrap:anywhere]">{amount}</b>}
+      </span>
+      {lines.map((line, index) => line !== null && line !== "" && <span key={index} className="text-[14px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">{line}</span>)}
+      {warning && <span className="text-[14px] leading-snug text-destructive">{warning}</span>}
+      {(no || yes) && (
+        <span className={cn("mt-2.5 grid gap-2", no && yes && "grid-cols-2")}>
+          {no && button(no, false)}
+          {yes && button(yes, true)}
+        </span>
+      )}
+    </li>
+  );
+}
+
+export const telOf = (phone: string) => `tel:${phone.replace(/[^+\d]/g, "")}`;
+
+/** The way to call a driver, with his number in sight. */
+export function CallRow({ phone }: { phone: string }) {
+  const t = useT();
+  return (
+    <a className="glass-card flex min-h-[50px] items-center gap-2.5 rounded-[22px] px-4 text-[15.5px]" href={telOf(phone)} data-action="call">
+      <Icon name="phone" size={18} />
+      <b className="flex-1 font-medium">{t("call.go")}</b>
+      <span className="text-muted-foreground tabular-nums">{phoneText(phone)}</span>
+    </a>
+  );
+}
+
+export const cardsClass = "grid grid-cols-[minmax(0,1fr)] gap-2.5";
 
 /** The top of a page that was opened from a list: the way back (Telegram has its own) and what the page is about. */
 export function PageHead({ title, end, onBack }: { title: ReactNode; end?: ReactNode; onBack: () => void }) {

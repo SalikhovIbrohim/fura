@@ -257,7 +257,7 @@ describe("the mirror in the Telegram group", () => {
       // The issue and the confirmation of an advance of a trip, and the two expenses, in the topic of the truck.
       expect(sent.filter((item) => item.threadId === firstThread).map((item) => item.text!.split("\n")[0])).toEqual(["Аванс выдан", "Аванс подтверждён водителем", "Расход водителя", "Расход водителя"]);
       expect(sent.filter((item) => item.threadId === secondThread)).toHaveLength(2);
-      expect(sent.filter((item) => item.threadId === cashThread).map((item) => item.text!.split("\n")[0])).toEqual(["Взнос владельца", "Изъятие владельца"]);
+      expect(sent.filter((item) => item.threadId === cashThread).map((item) => item.text!.split("\n")[0])).toEqual(["Взнос владельца", "Дивиденд"]);
       // Every row is sent, and keeps the chat and the id of its message.
       const rows = await kit.outbox(company.id, "telegram");
       expect(rows.filter((row) => row.status === "pending")).toEqual([]);
@@ -395,7 +395,7 @@ describe("the mirror in the Telegram group", () => {
         const who = ru ? "Внёс: Владелец" : "Kiritdi: Владелец";
 
         expect(await said(contribution.id)).toEqual([ru ? "Взнос владельца" : "Egasining kiritmasi", `${ru ? "Сумма" : "Summa"}: 5 000.00 USD`, who]);
-        expect((await said(withdrawal.id))[0]).toBe(ru ? "Изъятие владельца" : "Egasi kassadan oldi");
+        expect((await said(withdrawal.id))[0]).toBe(ru ? "Дивиденд" : "Dividend");
 
         // The advance: in its currency and in dollars, with the driver, the trip and its truck, and the day it is dated (not today).
         expect(await said(advance.documentId)).toEqual([

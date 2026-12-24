@@ -17,9 +17,10 @@ import { localName } from "@/reference";
 import { isDay, signOf } from "@/reports";
 import { useSession } from "@/session";
 import { useTelegramBackButton } from "@/telegram";
-import { isLoaded, OperationForm, useFresh } from "../Cash";
+import { isLoaded, useFresh } from "../Cash";
 import { Fact, Facts, Pill, Window } from "../driver/parts";
 import { FormFrame, LoadState, useLoaded, useSubmit } from "../reference/parts";
+import { ExpenseForm } from "./cash-forms";
 import { column, Dock, FewRows, Hero, PageHead, Row, Rows, SectionTitle } from "./parts";
 
 const nothing = (text: string) => <p className="px-1 text-[15px] text-muted-foreground">{text}</p>;
@@ -221,14 +222,14 @@ export function TruckPage({ id, onBack }: { id: number; onBack: () => void }) {
           )}
           {free && <Dock label={t("truck.build")} data-action="build" onClick={() => openTarget(card.next === null ? { kind: "build", id: truck.id } : { kind: "trip", id: card.next.id })} />}
 
-          <Window open={open !== null} onClose={() => setOpen(null)}>
+          <Window open={open !== null} page={open?.kind === "expense"} onClose={() => setOpen(null)}>
             {open?.kind === "paper" && <PaperForm truck={truck} paper={open.paper} until={open.paper === "insurance" ? truck.insuranceUntil : truck.inspectionUntil} onDone={done} />}
             {open?.kind === "expense" && isLoaded(desk.value) && (
-              <OperationForm
-                kind="cash_expense"
-                cash={desk.value}
+              <ExpenseForm
+                settings={desk.value}
                 currencies={known}
-                presetTruckId={truck.id}
+                truck={truck}
+                onClose={() => setOpen(null)}
                 onDone={() => {
                   toast(t("cash.saved"));
                   done();
