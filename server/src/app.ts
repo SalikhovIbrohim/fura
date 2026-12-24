@@ -29,6 +29,7 @@ import { createProofs, registerProofs } from "./proofs.js";
 import { registerRequests } from "./requests.js";
 import { registerMoneyRequests } from "./money-requests.js";
 import { registerRoad } from "./road.js";
+import { registerSettlements } from "./settlement-routes.js";
 import { registerDesks } from "./desks.js";
 import { registerClaims } from "./claims.js";
 import { registerReports, type Queue } from "./reports.js";
@@ -377,6 +378,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerDriver(app, { pool: database.pool, now, timeZone, proofs });
   await registerRequests(app, { pool: database.pool, now, timeZone });
   await registerDesks(app, { pool: database.pool, now, timeZone });
+  await registerSettlements(app, { pool: database.pool, now, timeZone });
   await registerClaims(app, { pool: database.pool, now, timeZone });
   await registerMoneyRequests(app, { pool: database.pool, now, timeZone });
   await registerCoupons(app, { pool: database.pool, now, timeZone });

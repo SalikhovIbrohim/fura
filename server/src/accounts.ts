@@ -163,6 +163,7 @@ export async function updateMember(
 ): Promise<Member> {
   const current = await findMember(client, input.companyId, input.userId);
   if (!current) throw new AccountError("member_not_found");
+  const switches = await maySwitchRole(client, input.companyId, input.userId);
 
   const role = input.role ?? current.role;
   const isActive = input.isActive ?? current.is_active;
@@ -176,7 +177,8 @@ export async function updateMember(
     if (others.rowCount === 0) throw new AccountError("last_admin");
   }
 
-  if (current.role === "driver" && role !== "driver") {
+  // One who switches roles keeps his card while he is something else (`switchRole`).
+  if (role !== "driver" && (current.role === "driver" || (switches && role !== current.role))) {
     const card = await client.query("SELECT 1 FROM drivers WHERE company_id = $1 AND user_id = $2", [input.companyId, input.userId]);
     if (card.rowCount !== 0) throw new AccountError("driver_card_linked");
   }
@@ -191,6 +193,10 @@ export async function updateMember(
       isActive,
     ]);
   }
+  // Somebody else decided what this person is: he does not go back by himself.
+  if (switches && (role !== current.role || isActive !== current.is_active)) {
+    await client.query("UPDATE memberships SET may_switch_role = false WHERE company_id = $1 AND user_id = $2", [input.companyId, input.userId]);
+  }
   if (wasAdmin && !staysAdmin) {
     await client.query(
       `UPDATE invites SET revoked_at = $3, revoked_by = $4
@@ -202,4 +208,35 @@ export async function updateMember(
     await client.query("DELETE FROM sessions WHERE company_id = $1 AND user_id = $2", [input.companyId, input.userId]);
   }
   return toMember((await findMember(client, input.companyId, input.userId))!);
+}
+
+/** Whether a member may move himself to another role. Read through the row as JSON: a database that is still being updated has no such column. */
+async function maySwitchRole(client: pg.PoolClient, companyId: string | number, userId: string | number): Promise<boolean> {
+  const found = await client.query<{ may: boolean | null }>("SELECT (to_jsonb(m) ->> 'may_switch_role')::boolean AS may FROM memberships m WHERE company_id = $1 AND user_id = $2", [companyId, userId]);
+  return found.rows[0]?.may ?? false;
+}
+
+/**
+ * An admin moves himself to another role, and back: the way one person tries the whole program from one phone. Only
+ * an admin starts it; `may_switch_role` is what lets him return, and `updateMember` takes it away. The role is a real
+ * one: nothing of an admin is left to him until he comes back, so the last admin may do it too.
+ *
+ * The first time as a driver or in the office he gets what the role cannot work without: a driver's card and a desk
+ * under his own name. They stay his when he is something else, and the admin switches them off like any other.
+ *
+ * Call it inside `withTransaction`. False: he may not.
+ */
+export async function switchRole(client: pg.PoolClient, input: { companyId: string; userId: string; role: Role }): Promise<boolean> {
+  await lockCompanyMembers(client, input.companyId);
+  const current = await findMember(client, input.companyId, input.userId);
+  if (!current?.is_active || (current.role !== "admin" && !(await maySwitchRole(client, input.companyId, input.userId)))) return false;
+  if (current.role === input.role) return true;
+  await client.query("UPDATE memberships SET role = $3, may_switch_role = true WHERE company_id = $1 AND user_id = $2", [input.companyId, input.userId, input.role]);
+  if (input.role === "driver") {
+    await client.query("INSERT INTO drivers (company_id, name, user_id, created_by) VALUES ($1, $2, $3, $3) ON CONFLICT (company_id, user_id) DO NOTHING", [input.companyId, current.name, input.userId]);
+  }
+  if (input.role === "office") {
+    await client.query("INSERT INTO cash_desks (company_id, name, user_id, created_by) VALUES ($1, $2, $3, $3) ON CONFLICT (company_id, user_id) DO NOTHING", [input.companyId, current.name, input.userId]);
+  }
+  return true;
 }

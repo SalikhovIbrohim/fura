@@ -10,6 +10,8 @@ export type Me = {
   user: { id: number; name: string; lang: Lang };
   company: { id: number; name: string; appName: string };
   role: Role;
+  /** An admin (and an admin who is trying another role) moves between the roles in the settings. */
+  canSwitchRole: boolean;
 };
 
 export type Config = { botUsername: string | null; devLogin: boolean };
@@ -92,7 +94,7 @@ export type Category = CategorySettings & {
   parentId: number | null;
   nameRu: string;
   nameUz: string;
-  systemCode: "salary" | "other" | "expired_coupons" | null;
+  systemCode: "salary" | "other" | "expired_coupons" | "shortage" | null;
   isActive: boolean;
 };
 export type CategoryNode = Category & { subcategories: Category[] };
@@ -357,7 +359,7 @@ export type TripInput = { truckId: number; driverId: number; number?: number; sa
  */
 export type Salary = { accruedUsdMinor: string; paidUsdMinor: string; payableUsdMinor: string };
 
-export type SalaryKind = "salary_accrual" | "salary_payout" | "salary_offset";
+export type SalaryKind = "salary_accrual" | "salary_payout" | "salary_offset" | "wallet_difference";
 
 /**
  * An entry of a salary: an accrual for a trip, a payout from the cash desk, an offset with the wallet. `usdMinor` is
@@ -591,7 +593,9 @@ export type MyTrip = { id: number; number: number; truckPlate: string; startedOn
 
 /** Who the signed-in driver is, and the trip he is on the road with, when there is one. */
 /** `nextTrip`: the trip opened for him when he closed the last one, waiting for him to leave Tashkent (null while he is on the road). */
-export type MyDriver = { today: string; driver: { id: number; name: string }; trip: MyTrip | null; nextTrip?: { id: number; number: number; truckPlate: string; previousOdometerKm: number } | null };
+/** What a driver who is back does next with the money (docs/spec.md, section 25). `money`: amounts above zero. */
+export type DriverStep = { step: "give" | "paid" | "receive" | "decision" | "done"; money: Money[]; less: boolean; person: string | null };
+export type MyDriver = { settlement?: DriverStep | null; today: string; driver: { id: number; name: string }; trip: MyTrip | null; nextTrip?: { id: number; number: number; truckPlate: string; previousOdometerKm: number } | null };
 
 /**
  * A trip in the driver's own list: where it stands, the odometer, the salary accrued for it once it is confirmed
@@ -755,6 +759,11 @@ const ERROR_TEXT = {
   inactive: "error.inactive",
   wrong_status: "error.wrong_status",
   wallet_not_settled: "error.wallet_not_settled",
+  difference_waits: "error.difference_waits",
+  wallet_changed: "error.wallet_changed",
+  nothing_to_settle: "error.nothing_to_settle",
+  advance_pending: "error.advance_pending",
+  settled: "error.settled",
   trip_in_use: "error.trip_in_use",
   truck_busy: "error.truck_busy",
   driver_busy: "error.driver_busy",
@@ -869,6 +878,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 
 export const fetchConfig = () => request<Config>("GET", "/api/config");
 export const fetchMe = () => request<Me>("GET", "/api/me");
+export const switchRole = (role: Role) => request<Me>("POST", "/api/me/role", { role });
 export const saveLang = (lang: Lang) => request<Me>("PATCH", "/api/me", { lang });
 
 /** The body of a sign-in, with the code of the invite link the person came by, when there is one. */
@@ -1731,3 +1741,21 @@ export const checkCouponCodes = (codes: string[]) => request<{ fresh: number; kn
 export const fetchCouponPurchases = () => request<{ purchases: CouponPurchase[] }>("GET", "/api/coupon-purchases?limit=20").then((answer) => answer.purchases);
 export const buyCoupons = (input: CouponPurchaseInput) => request<{ purchase: CouponPurchase }>("POST", "/api/coupon-purchases", input).then((answer) => answer.purchase);
 export const changeCouponPurchase = (id: string, validUntil: string) => request<{ purchase: CouponPurchase }>("PATCH", `/api/coupon-purchases/${id}`, { validUntil }).then((answer) => answer.purchase);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The settlement with a driver (docs/spec.md, section 25)
+
+export type Money = { currency: string; amountMinor: string };
+type SettlementParty = { driver: { id: number; name: string }; trip: { id: number; number: number } | null };
+/** A driver who is back: his money is taken, or he is paid what he spent of his own (`topUps`: all of it in one currency). */
+export type SettlementTask = SettlementParty & { kind: "take" | "topup"; wallet: Money[]; money: Money[]; topUps: Money[] };
+export type SettlementDifference = SettlementParty & { settlementId: string; wallet: Money[]; money: Money[]; less: boolean };
+export type TakenSettlement = SettlementParty & { id: string; received: Money[]; takenAt: string; takenBy: string | null; mine: boolean };
+export type SettlementBoard = { rates: { currency: string; unitsPerUsd: string }[]; tasks: SettlementTask[]; differences: SettlementDifference[]; taken: TakenSettlement[] };
+
+export const fetchSettlements = () => request<SettlementBoard>("GET", "/api/settlements");
+/** Without `received` he brought exactly what was due. `wallet` is what the screen showed. */
+export const takeSettlement = (input: { id: string; driverId: number; wallet: Money[]; received?: Money[] }) => request<SettlementBoard>("POST", "/api/settlements", input);
+export const topUpDriver = (input: { id: string; documentId: string; driverId: number; wallet: Money[] } & Money) => request<SettlementBoard>("POST", "/api/settlements/top-ups", input);
+export const decideDifference = (id: string, input: { decision: "trip" | "salary"; wallet: Money[] }) => request<SettlementBoard>("POST", `/api/settlements/${id}/decide`, input);
+export const cancelSettlement = (id: string) => request<SettlementBoard>("POST", `/api/settlements/${id}/cancel`);

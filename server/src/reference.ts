@@ -157,9 +157,10 @@ export async function updateRow(client: pg.PoolClient, table: string, companyId:
 
 /**
  * What the database refuses to any request that moves money, whatever its route: a desk of the office does not go
- * below zero (migration 0021). The check runs when the transaction ends, so it reaches the caller from the commit.
+ * below zero (migration 0021), and a document of a settlement is cancelled only with it (migration 0027). The checks
+ * run when the transaction ends, so they reach the caller from the commit.
  */
-const EVERYWHERE: Record<string, Refusal> = { cash_desks_not_enough: new Refusal(409, "not_enough") };
+const EVERYWHERE: Record<string, Refusal> = { cash_desks_not_enough: new Refusal(409, "not_enough"), settlements_whole: new Refusal(409, "settled") };
 
 /**
  * Runs a change to a reference list as the signed-in admin, in one transaction whose history names them. A

@@ -82,6 +82,8 @@ describe("what a driver is let into", () => {
     "POST /api/me/payment-requests/:id/cancel",
     "POST /api/me/payment-requests/:id/pay",
     "POST /api/me/place",
+    // An admin's way into another role and back: a driver who is not one gets 403 (switch-role.test.ts).
+    "POST /api/me/role",
     "POST /api/me/trip/close",
     "POST /api/me/trip/start",
     "POST /api/me/trips/:id/odometer",
@@ -367,7 +369,7 @@ describe("what a driver is let into", () => {
       expect(mine.wallet.balances).toEqual([]);
       expect(mine.advances.map((advance) => advance.id)).toEqual([own.id]);
       expect(mine.movements).toEqual([]);
-      expect(await kit.myDriver(driver.cookie)).toEqual({ today: TODAY, driver: { id: driver.id, name: "Свой" }, trip: null, nextTrip: null });
+      expect(await kit.myDriver(driver.cookie)).toEqual({ today: TODAY, settlement: null, driver: { id: driver.id, name: "Свой" }, trip: null, nextTrip: null });
       // The colleague, meanwhile, holds 777.00.
       expect((await kit.myWallet(colleague.cookie)).wallet.netUsdMinor).toBe("77700");
 

@@ -948,6 +948,7 @@ export async function registerReports(app: FastifyInstance, options: ReportsOpti
       user: { id: session.user_id, name: session.user_name, lang: session.lang },
       company: { id: session.company_id, name: session.company_name, appName: session.app_name },
       role: session.role,
+      canSwitchRole: false,
     };
     // Telegram for the web fetches the file from its own page; it carries no cookie, the ticket is all it has.
     reply.header("Access-Control-Allow-Origin", "https://web.telegram.org");

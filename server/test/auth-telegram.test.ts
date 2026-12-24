@@ -36,6 +36,7 @@ describe("signing in through Telegram", () => {
         user: { id: expect.any(Number), name: "Ibrohim", lang: "ru" },
         company: { id: companyId, name: "Fleet", appName: "Safar Fleet" },
         role: "admin",
+        canSwitchRole: true,
       });
 
       const setCookie = sessionSetCookie(response)!;

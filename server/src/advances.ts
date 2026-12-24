@@ -6,6 +6,7 @@ import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { correctionDays, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { note } from "./notify.js";
+import { closeAfterTopUp, reopenAfterTopUp } from "./settlements.js";
 import { ID, ID_PARAMS, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireOpenTrip, requireWritableTrip } from "./trips.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, emptyWallet, movementOf, walletMovements, walletsOf, type Wallet } from "./wallet.js";
@@ -213,6 +214,8 @@ type StoredAdvance = {
   currency_code: string;
   issue_document_id: string;
   confirm_document_id: string | null;
+  /** It pays back what the driver spent of his own. */
+  settles: boolean;
   /** The day of the issue the advance points at, and whether that issue is reversed (the advance is cancelled). */
   doc_date: string;
   hidden_at: Date | null;
@@ -227,7 +230,8 @@ type StoredAdvance = {
  */
 export async function lockAdvance(client: pg.PoolClient, companyId: string, id: string, driverId?: string): Promise<StoredAdvance | null> {
   const found = await client.query<Omit<StoredAdvance, "doc_date" | "hidden_at">>(
-    `SELECT id, driver_id, trip_id, amount_minor::text AS amount_minor, currency_code, issue_document_id, confirm_document_id
+    // Read through the row as JSON: a database that is still being migrated has no such column (closing.ts, roundTrips).
+    `SELECT id, driver_id, trip_id, amount_minor::text AS amount_minor, currency_code, issue_document_id, confirm_document_id, COALESCE((to_jsonb(advances) ->> 'settles')::boolean, false) AS settles
        FROM advances
       WHERE company_id = $1 AND id = $2 AND ($3::bigint IS NULL OR driver_id = $3)
         FOR UPDATE`,
@@ -298,6 +302,7 @@ export async function confirmAdvance(client: pg.PoolClient, acting: Acting, driv
     ],
   });
   await client.query("UPDATE advances SET confirm_document_id = $3, confirmed_at = $4, confirmed_by = $5 WHERE company_id = $1 AND id = $2", [companyId, advanceId, documentId, acting.at, acting.actor]);
+  if (stored.settles) await closeAfterTopUp(client, acting, driverId, advanceId);
   return true;
 }
 
@@ -325,9 +330,10 @@ const tripInTransit = async (client: pg.PoolClient, companyId: string, driverId:
 /**
  * Hands money out: the issue of a new advance, out of the desk of who records it. The route of the owner and the office
  * calls it, and the answer to a request of a driver (money-requests.ts). True when this call wrote it, false when the
- * same request had been written before.
+ * same request had been written before. `settles`: it pays back what the driver spent of his own, and his "received"
+ * closes the wallet (settlements.ts).
  */
-export async function issueAdvance(client: pg.PoolClient, who: Acting, body: AdvanceCreateBody): Promise<boolean> {
+export async function issueAdvance(client: pg.PoolClient, who: Acting, body: AdvanceCreateBody, settles = false): Promise<boolean> {
   const companyId = String(who.companyId);
   if (!isDay(body.docDate)) throw badRequest();
   // A request that is here a second time is answered with what the first one wrote, whatever has changed since.
@@ -351,8 +357,8 @@ export async function issueAdvance(client: pg.PoolClient, who: Acting, body: Adv
   if (posted.created) {
     // The form: its own id, and the pointer at its current document of issue.
     const inserted = await client.query(
-      `INSERT INTO advances (id, company_id, driver_id, trip_id, amount_minor, currency_code, issue_document_id, created_at, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO advances (id, company_id, driver_id, trip_id, amount_minor, currency_code, issue_document_id, created_at, created_by${settles ? ", settles" : ""})
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9${settles ? ", true" : ""})
        ON CONFLICT DO NOTHING`,
       [body.id, companyId, body.driverId, trip?.id ?? null, body.amountMinor, body.currency, body.documentId, who.at, who.actor],
     );
@@ -573,6 +579,7 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
       // The advance lets go of the confirmation first; the database then lets the confirmation be reversed, and
       // checks at commit that it was.
       await client.query("UPDATE advances SET confirm_document_id = NULL, confirmed_at = NULL, confirmed_by = NULL WHERE company_id = $1 AND id = $2", [companyId, id]);
+      if (stored.settles) await reopenAfterTopUp(client, acting(request), id);
       await reverseDocument(client, { ...acting(request), documentId: stored.confirm_document_id });
       return shown(client, companyId, id);
     });

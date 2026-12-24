@@ -93,6 +93,11 @@ type Words = {
     confirmReceipt: string;
     giveOut: (driver: string, amount: string) => string;
     denied: (driver: string, amount: string) => string;
+    restToTake: (driver: string, number: number, amounts: string) => string;
+    broughtLess: (driver: string, amounts: string) => string;
+    broughtMore: (driver: string, amounts: string) => string;
+    moneyTaken: (amounts: string, by: string | null) => string;
+    takingCancelled: (amounts: string) => string;
     tripReady: (number: number, plate: string) => string;
     tripConfirmed: (number: number) => string;
     salary: (amount: string) => string;
@@ -128,6 +133,8 @@ const WORDS: Record<Lang, Words> = {
       coupon_purchase: "Куплены талоны на солярку",
       coupon_use: "Заправка талонами",
       coupon_expired: "Просроченные талоны",
+      wallet_setoff: "Зачёт валют при расчёте",
+      wallet_difference: "Разница при расчёте с водителем",
       reversal: "Отмена",
     },
     cancelled: (what) => `Отменено: ${what}`,
@@ -205,6 +212,11 @@ const WORDS: Record<Lang, Words> = {
       confirmReceipt: "Подтвердите получение.",
       giveOut: (driver, amount) => `Выдайте ${amount}. Водитель: ${driver}.`,
       denied: (driver, amount) => `${driver} не получал ${amount}.`,
+      restToTake: (driver, number, amounts) => `Рейс №${number} завершён. ${driver} сдаёт остаток: ${amounts}.`,
+      broughtLess: (driver, amounts) => `${driver} сдал не всё, не хватает ${amounts}. Решите, что делать с разницей.`,
+      broughtMore: (driver, amounts) => `${driver} сдал больше на ${amounts}. Решите, что делать с разницей.`,
+      moneyTaken: (amounts, by) => `Деньги приняты: ${amounts}.${by === null ? "" : ` Принял: ${by}.`}`,
+      takingCancelled: (amounts) => `Сдача остатка отменена: ${amounts} снова в вашем кошельке.`,
       tripReady: (number, plate) => `Новый рейс №${number}, фура ${plate}.`,
       tripConfirmed: (number) => `Рейс №${number} подтверждён.`,
       salary: (amount) => `Зарплата: ${amount}`,
@@ -238,6 +250,8 @@ const WORDS: Record<Lang, Words> = {
       coupon_purchase: "Solyarka talonlari sotib olindi",
       coupon_use: "Talon bilan yoqilgʻi quyildi",
       coupon_expired: "Muddati oʻtgan talonlar",
+      wallet_setoff: "Hisob-kitobda valyutalar oʻzaro hisobga olindi",
+      wallet_difference: "Haydovchi bilan hisob-kitobdagi farq",
       reversal: "Bekor qilish",
     },
     cancelled: (what) => `Bekor qilindi: ${what}`,
@@ -315,6 +329,11 @@ const WORDS: Record<Lang, Words> = {
       confirmReceipt: "Olganingizni tasdiqlang.",
       giveOut: (driver, amount) => `${amount} bering. Haydovchi: ${driver}.`,
       denied: (driver, amount) => `${driver} ${amount} olmagan.`,
+      restToTake: (driver, number, amounts) => `№${number} reys tugadi. ${driver} qoldiqni topshiradi: ${amounts}.`,
+      broughtLess: (driver, amounts) => `${driver} kam topshirdi: ${amounts}. Qaror qiling.`,
+      broughtMore: (driver, amounts) => `${driver} ortiq topshirdi: ${amounts}. Qaror qiling.`,
+      moneyTaken: (amounts, by) => `Pul qabul qilindi: ${amounts}.${by === null ? "" : ` Qabul qildi: ${by}.`}`,
+      takingCancelled: (amounts) => `Topshirish bekor qilindi: ${amounts} yana hamyoningizda.`,
       tripReady: (number, plate) => `Yangi reys №${number}, fura ${plate}.`,
       tripConfirmed: (number) => `№${number} reys tasdiqlandi.`,
       salary: (amount) => `Oylik: ${amount}`,

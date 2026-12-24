@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { Me } from "./api";
+import type { Me, Role } from "./api";
 import type { Lang } from "./i18n";
 import type { SectionKey } from "./sections";
 import type { StartTarget } from "./start-param";
@@ -13,6 +13,8 @@ export type Session = {
   open: (key: SectionKey) => void;
   /** Switches the language at once and saves the choice on the server. */
   changeLang: (lang: Lang) => void;
+  /** Only for whom `me.canSwitchRole`. */
+  changeRole: (role: Role) => void;
   /** Reads the person again from the server: after a change to their own name, role or access. */
   reloadMe: () => Promise<void>;
   /**

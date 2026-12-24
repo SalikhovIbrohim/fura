@@ -27,3 +27,11 @@ export async function usdOf(db: Queryable, companyId: string, currency: string, 
     throw error;
   }
 }
+
+/** Whether a record of money the driver says he received waits for its decision (claims.ts). */
+export async function pendingClaimOf(db: Queryable, companyId: string | number, driverId: string | number): Promise<boolean> {
+  // A database that has no such records yet (it is being updated): nobody has one.
+  if ((await db.query<{ there: boolean }>("SELECT to_regclass('advance_claims') IS NOT NULL AS there")).rows[0]!.there !== true) return false;
+  const found = await db.query("SELECT 1 FROM advance_claims WHERE company_id = $1 AND driver_id = $2 AND status = 'pending' LIMIT 1", [companyId, driverId]);
+  return found.rowCount === 1;
+}

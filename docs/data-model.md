@@ -86,6 +86,13 @@ erDiagram
     money_requests |o--o{ notifications : "1:N запрос, выдать"
     coupon_requests |o--o{ notifications : "1:N талоны"
     advances |o--o{ notifications : "1:N выдано, не получал"
+
+    drivers ||--o{ settlements : "1:N"
+    trips |o--o{ settlements : "1:N"
+    advances |o--o{ settlements : "1:1 действующий"
+    settlements ||--o{ settlement_documents : "1:N"
+    documents ||--o| settlement_documents : "1:1"
+    settlements |o--o{ notifications : "1:N расчёт"
 ```
 
 Разрезы журнала и ссылки на валюту компании:
@@ -241,7 +248,10 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `name` | text | обязательное, непустое; имя человека в этой компании, другая компания его не видит и не меняет |
 | `role` | text | `admin`, `owner`, `driver`, `office` |
 | `is_active` | boolean | |
+| `may_switch_role` | boolean | с миграции `0028_switch_role.sql`, по умолчанию `false`: может сам перейти в другую роль и вернуться |
 | | | первичный ключ `(company_id, user_id)` |
+
+**Смена своей роли** (`POST /api/me/role`, `switchRole` в `server/src/accounts.ts`; docs/spec.md, раздел 26). Начать может только действующий админ, продолжить тот, у кого `may_switch_role`; остальным `403`. Роль меняется по-настоящему, под блокировкой строки компании, и записывается в `audit_log`. Правило последнего админа здесь не действует: человек может вернуться. При первом переходе создаются карточка водителя и касса с `user_id` этого человека; при уходе из роли они остаются за ним. Любая смена роли или доступа через `updateMember` снимает `may_switch_role`, а привязанная карточка водителя не даёт назначить ему другую роль (`driver_card_linked`).
 
 **`drivers`**
 
@@ -532,7 +542,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 - **`value_date`.** У документа два дня. `doc_date` это день операции: по нему идут учёт и периоды. `value_date` это день, курсы которого дали долларовую оценку строк; обычно это тот же день. Они расходятся, когда правят документ из закрытого месяца: новый документ датируется текущим днём, а оценивается по дню исправляемого (см. «Закрытый месяц»). Колонка, как и остальные, после записи не меняется, а отменяющий документ несёт `value_date` отменяемого.
 - **Рейсы и грузы пришли позже журнала.** В миграции `0006_journal.sql` колонки `trip_id` и `load_id` в `documents`, `entry_lines`, `expenses` и `outbox_messages` существовали без внешних ключей, а `CHECK` с именем `<таблица>_no_trips_yet` держал их пустыми. Миграция `0007_trips.sql` (задача 6) сняла эти четыре проверки и добавила ключи: у каждой необязательной ссылки свой ключ парой с `company_id` (`<таблица>_trip_fkey`, `<таблица>_load_fkey`) и составные ключи пар (`<таблица>_trip_truck_fkey`, `<таблица>_load_trip_fkey`, `entry_lines_load_client_fkey`, `expenses_trip_driver_fkey`). Строки, записанные раньше, имели эти колонки пустыми, поэтому ключи действуют с первого дня. Так же до задачи 12 была пуста `outbox_messages.attachment_id` (`outbox_messages_no_attachments_yet`); миграция `0012_attachments.sql` сняла эту проверку и добавила ключ на `attachments` (раздел 5.6).
 
-Виды документов: `load_accrual`, `client_payment`, `advance_issue`, `advance_confirm`, `exchange`, `driver_expense`, `wallet_return`, `cash_expense`, `salary_accrual`, `salary_payout`, `salary_offset`, `revaluation`, `owner_contribution`, `owner_withdrawal`, `opening_balance`, `diesel_sale` (продажа солярки, с миграции `0018_diesel_sales.sql`), `coupon_purchase`, `coupon_use`, `coupon_expired` (покупка талонов, заправка талоном, списание просроченных, с миграции `0025_coupons.sql`), `reversal`.
+Виды документов: `load_accrual`, `client_payment`, `advance_issue`, `advance_confirm`, `exchange`, `driver_expense`, `wallet_return`, `cash_expense`, `salary_accrual`, `salary_payout`, `salary_offset`, `revaluation`, `owner_contribution`, `owner_withdrawal`, `opening_balance`, `diesel_sale` (продажа солярки, с миграции `0018_diesel_sales.sql`), `coupon_purchase`, `coupon_use`, `coupon_expired` (покупка талонов, заправка талоном, списание просроченных, с миграции `0025_coupons.sql`), `wallet_setoff`, `wallet_difference` (зачёт валют и разница при расчёте с водителем, с миграции `0027_settlements.sql`), `reversal`.
 
 **`entry_lines`**
 
@@ -948,6 +958,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `confirm_document_id`, `confirm_kind` | uuid, text | 1:1 на `documents`, пустой до подтверждения; вид `advance_confirm`. Колонка вида заполнена всегда, поэтому тройка проверяется, как только заполнен указатель |
 | `confirmed_at` | timestamptz | заполнен ровно тогда, когда заполнен `confirm_document_id` (`CHECK`) |
 | `confirmed_by` | bigint | через `memberships`; заполняется только вместе с моментом (`CHECK`) |
+| `settles` | boolean | с миграции `0027_settlements.sql`: доплата водителю при расчёте; после записи не меняется (`advances_settles_fixed`) |
 
 Оба указателя на документы составные, `DEFERRABLE INITIALLY DEFERRED`, каждый уникален (два аванса не указывают на один документ), и они не равны друг другу (`CHECK`). Изменения пишет в `audit_log` общий триггер.
 
@@ -975,6 +986,24 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 В кассе выдача аванса и возврат видны как операции видов `advance_issue` и `wallet_return` с именем водителя: выдача уменьшает кассу в день выдачи, подтверждён аванс или нет.
 
 **Аванс и закрытый рейс** (задача 11). Аванс, привязанный к рейсу, это одна из записей рейса: после «закрыт водителем» неподтверждённый аванс правит и отменяет только админ, владелец получает `409 wrong_status` (как для груза и расхода рейса; то же при отмене выдачи из списка кассы). Новый аванс называет только открытый рейс, кто бы его ни выдавал, и перенести аванс на закрытый рейс нельзя: деньги на рейс, который кончился, это деньги без рейса. Подтверждение водителя от статуса рейса не зависит: что получил, то и подтверждает; снятие подтверждения по-прежнему только за админом.
+
+**`settlements`** (миграция `0027_settlements.sql`; docs/spec.md, раздел 25; `server/src/settlements.ts`): расчёт с водителем. N:1 к водителю и к его рейсу.
+
+| Колонка | Тип | Правило |
+|---|---|---|
+| `id` | uuid | первичный ключ, делает клиент |
+| `driver_id`, `trip_id` | bigint | водитель обязателен; рейс пуст у водителя без рейса; тройка ссылается на рейс этого водителя (`settlements_trip_driver_fkey`) |
+| `through_seq` | bigint | номер последнего документа журнала перед расчётом: выдачи после него относятся к следующему рейсу |
+| `needs_decision` | boolean | разница от 1 $: ждёт владельца |
+| `decision`, `decided_at`, `decided_by` | text, timestamptz, bigint | `trip` или `salary`, один раз и только при `needs_decision` (`settlements_decided_check`) |
+| `advance_id` | uuid | доплата, которую подтвердил водитель (`advances.settles`); разницы у такого расчёта нет (`settlements_advance_check`) |
+| `cancelled_at`, `cancelled_by` | timestamptz, bigint | отмена, один раз; больше в строке ничего не меняется (`settlements_immutable`) |
+
+**`settlement_documents`** (та же миграция): документ расчёта, `document_id` (первичный ключ), `settlement_id`, `doc_kind` (`wallet_return`, `wallet_setoff`, `wallet_difference`; тройка с документом держит вид). Отложенная проверка `settlements_whole`: документы действуют ровно пока действует расчёт. Отменить один из них отдельно нельзя: `409 settled`.
+
+Маршруты: `GET /api/settlements`, `POST /api/settlements`, `POST /api/settlements/top-ups` (офис, владелец, админ), `POST /api/settlements/:id/decide` (владелец, админ), `POST /api/settlements/:id/cancel` (кто принял, владелец, админ; до подтверждения рейса). Сервер сверяет кошелёк с тем, что был на экране (`409 wallet_changed`). Рейс не подтверждается, пока расчёта нет или разница ждёт решения.
+
+Строки журнала: `wallet_setoff` двигает `driver_wallet` между валютами одного водителя, остаток меньше 1 $ и центы округления идут на `fx_difference`; `wallet_difference` закрывает остаток кошелька против `expense` категории «Недостача» или `income` рейса без груза (решение `trip`), либо против `driver_payable` (решение `salary`).
 
 **Выплата зарплаты и зачёт** (задача 11, `server/src/closing.ts`). Своих таблиц нет: это документы журнала, как возврат в кассу.
 
@@ -1122,6 +1151,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `kind` | text | `trip_closed`, `wallet_overdrawn`, `payment_overdue` и виды миграции 0026 из таблицы ниже (`notifications_kind_check`) |
 | `trip_id`, `document_id`, `load_id` | bigint, uuid, uuid | предмет своего вида, парой с `company_id` на `trips`, `documents`, `loads` (`notifications_trip_fkey`, `notifications_document_fkey`, `notifications_load_fkey`) |
 | `payment_request_id`, `money_request_id`, `coupon_request_id`, `advance_id` | uuid | предмет видов миграции 0026, парой с `company_id` на `payment_requests`, `money_requests`, `coupon_requests`, `advances` (`notifications_payment_request_fkey`, `notifications_money_request_fkey`, `notifications_coupon_request_fkey`, `notifications_advance_fkey`) |
+| `settlement_id` | uuid | предмет видов миграции 0027, парой с `company_id` на `settlements` (`notifications_settlement_fkey`) |
 | `status` | text | `pending` (по умолчанию), `sent`, `failed` (`notifications_status_check`) |
 | `error` | text | код причины неудачи; у `failed` обязателен (`notifications_error_check`). `forbidden`: человек не запускал бота или заблокировал его; `obsolete`: сказать уже нечего |
 | `attempts`, `next_try_at` | integer, timestamptz | как у очереди зеркал |
@@ -1139,6 +1169,8 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `money_to_give` офису | `money_request_id` | тот же, что у запроса денег |
 | `advance_issued` водителю; `advance_denied` владельцам и тому, кто выдал | `advance_id` | `(company_id, user_id, kind, advance_id)` (`notifications_advance_key`) |
 | `trip_ready`, `trip_confirmed` водителю | `trip_id` | `(company_id, user_id, kind, trip_id)` для этих видов (`notifications_trip_once_key`) |
+| `rest_to_take` офису | `trip_id` | нет |
+| `settlement_difference` владельцу; `settlement_taken`, `settlement_cancelled` водителю | `settlement_id` | `(company_id, user_id, kind, settlement_id)` (`notifications_settlement_key`) |
 | `odometer_check` владельцу, `odometer_wrong` водителю | `trip_id` | нет: исправленный одометр может снова быть неверным |
 
 Виды миграции 0026 пишет функция `note` (`server/src/notify.ts`), там же (`NOTE_AUDIENCE`), кому какой. Тексты и экраны в `docs/spec.md`, раздел 24. Выключателей у них нет. Сообщение, которое опоздало (на запрос ответили, деньги уже получены), не уходит: `obsolete`.
@@ -1358,6 +1390,10 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `payments (company_id, client_id)` | оплаты клиента: его страница долга и распределение остатков |
 | `advances (company_id, driver_id)` | авансы водителя: его страница и то, что ждёт его подтверждения |
 | `advances (company_id, trip_id)` для заполненных | авансы рейса и проверка ключей при смене водителя рейса |
+| `settlements (company_id, driver_id, through_seq)` | последний расчёт водителя (`settlements_driver_idx`) |
+| `settlements (company_id, driver_id)` для ждущих решения, уникальный | у водителя ждёт одна разница (`settlements_waiting_key`) |
+| `settlements (company_id, advance_id)` для действующих, уникальный | доплата закрывает один расчёт (`settlements_advance_key`) |
+| `settlement_documents (company_id, settlement_id)` | документы расчёта |
 | `expenses (company_id, driver_id)` для заполненных | расходы водителя: его список и «расходы по водителю» (`expenses_driver_idx`) |
 | `exchanges (company_id, driver_id)` | обмены водителя: его список и его страница у владельца |
 | `exchanges (company_id, trip_id)` для заполненных | обмены рейса и проверка ключей при смене водителя рейса |
@@ -1403,6 +1439,8 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | Роль водителя: точки, отметки, одометр (24.12.2026) | `points`, `trip_marks`, колонки `trips` и `trucks.tank_liters` (миграция `0023_points_and_marks.sql`) |
 | Роль водителя: талоны на солярку (24.12.2026) | `coupon_purchases`, `coupons`, `coupon_codes`, `coupon_requests`, `coupon_fills`, счёт `coupon_stock`, виды документов `coupon_purchase`, `coupon_use`, `coupon_expired`, `system_code` = `expired_coupons` (миграция `0025_coupons.sql`) |
 | Роль водителя: уведомления (24.12.2026) | новые виды и предметы `notifications` (миграция `0026_more_notifications.sql`) |
+| Расчёт с водителем (24.12.2026) | `settlements`, `settlement_documents`, `advances.settles`, `notifications.settlement_id`, виды документов `wallet_setoff`, `wallet_difference`, `system_code` = `shortage` (миграция `0027_settlements.sql`) |
+| Один человек пробует все роли (24.12.2026) | `memberships.may_switch_role` (миграция `0028_switch_role.sql`) |
 | Роль водителя: категории по странам (24.12.2026) | `expense_categories.countries`, `note_required`; `expenses.country` (одна из пяти стран) и `expenses.note` (непустой, до 200 знаков) (миграция `0024_category_countries.sql`) |
 
 Задачи 11, 13, 16, 17, 19 и 20 новых таблиц не создают. Задача 16 (отчёты и Excel) не добавила и миграции: отчёты читают журнал теми индексами, что уже есть (раздел 5.4, «Отчёты»). Задачи 17 и 19 (закрытие месяца и начальные остатки) сделаны вместе и добавили миграцию `0014_opening_balances.sql` без таблиц: одно правило триггера строк журнала о счетах документа `opening_balance` и одна колонка настроек, `company_settings.auto_close_since` (раздел 6). Таблицы `notification_settings` (какие уведомления нужны владельцу) в первоначальном описании модели не было, она пришла с задачей 18; задачи 14 и 15 таблиц не добавили, только колонки. Задача 13 (правки, отмены и история) сделана вместе с задачей 12 и схему не меняет: история читается из журнала и из `audit_log` (раздел 5.4). Задача 11 (закрытие рейса и зарплата) добавила миграцию `0011_trip_closing.sql` без таблиц: три проверки указателя рейса на начисление зарплаты (раздел 5.3) и индекс рейсов водителя. Очередь зеркал появляется в задаче 5 вместе с журналом: запись в неё идёт в одной транзакции с документом, а задачи 14 и 15 добавляют отправку в свои каналы и то, что для неё нужно в очереди (раздел 5.6).

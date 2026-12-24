@@ -7,6 +7,7 @@ import { readableDocuments } from "./history.js";
 import { dollars, formatDay, money, summaryText, wordsOf, shortMoney } from "./mirror-texts.js";
 import { NOTE_AUDIENCE, noteOverdueLoads, walletNetUsd, type NoteKind, type NotificationKind } from "./notify.js";
 import { backoffMs, OUTBOX_LEASE_MS, OUTBOX_MAX_ROW_ATTEMPTS } from "./outbox.js";
+import { driverStep, type Money } from "./settlements.js";
 import { TelegramError, type BotClient } from "./telegram-bot.js";
 import { exponentsOf, pacer } from "./telegram-group.js";
 
@@ -90,7 +91,7 @@ export type Notifier = {
   requeueFailed(companyId: string): Promise<number>;
 };
 
-type Claimed = { id: string; company_id: string; user_id: string; kind: NotificationKind; trip_id: string | null; document_id: string | null; load_id: string | null; payment_request_id: string | null; money_request_id: string | null; coupon_request_id: string | null; advance_id: string | null; attempts: number };
+type Claimed = { id: string; company_id: string; user_id: string; kind: NotificationKind; trip_id: string | null; document_id: string | null; load_id: string | null; payment_request_id: string | null; money_request_id: string | null; coupon_request_id: string | null; advance_id: string | null; settlement_id: string | null; attempts: number };
 
 type Message = { text: string; target: string | null; button: string };
 
@@ -107,7 +108,7 @@ const kmText = (km: number): string => String(km).replace(/\B(?=(\d{3})+$)/g, " 
  * What the steps of the work say (docs/spec.md, section 24), and null when the step has been overtaken: the request is
  * answered, the money is handed out or received, the odometer is corrected. The code of a coupon is never in it.
  */
-async function noteText(db: Queryable, row: Claimed & { kind: NoteKind }, lang: Lang, role: string): Promise<Message | null> {
+async function noteText(db: Queryable, row: Claimed & { kind: NoteKind }, lang: Lang, role: string, today: string): Promise<Message | null> {
   const words = wordsOf(lang).notify;
   const exponents = await exponentsOf(db);
   const amountOf = (item: { amount_minor: string; currency: string }) => shortMoney(item.amount_minor, item.currency, exponents, lang);
@@ -115,10 +116,33 @@ async function noteText(db: Queryable, row: Claimed & { kind: NoteKind }, lang: 
   const toRoad: Pick<Message, "target" | "button"> = { target: "road", button: words.openRoad };
   const toWallet: Pick<Message, "target" | "button"> = { target: "wallet", button: words.openWallet };
 
+  const amountsOf = (list: readonly Money[]) => list.map((item) => shortMoney(item.amountMinor, item.currency, exponents, lang)).join(", ");
+
+  if (row.settlement_id !== null) {
+    const settled = (
+      await db.query<{ driver_id: string; driver: string; author: string | null; cancelled: boolean; decided: boolean; received: Money[] | null }>(
+        `SELECT s.driver_id, dr.name AS driver, m.name AS author, s.cancelled_at IS NOT NULL AS cancelled, s.decision IS NOT NULL AS decided,
+                (SELECT jsonb_agg(jsonb_build_object('currency', l.currency_code, 'amountMinor', l.amount_minor::text) ORDER BY (l.currency_code = 'USD') DESC, l.currency_code)
+                   FROM settlement_documents sd JOIN entry_lines l ON l.document_id = sd.document_id AND l.account = 'cash' WHERE sd.company_id = s.company_id AND sd.settlement_id = s.id) AS received
+           FROM settlements s JOIN drivers dr ON dr.company_id = s.company_id AND dr.id = s.driver_id LEFT JOIN memberships m ON m.company_id = s.company_id AND m.user_id = s.created_by
+          WHERE s.company_id = $1 AND s.id = $2`,
+        [row.company_id, row.settlement_id],
+      )
+    ).rows[0];
+    if (!settled) return null;
+    const received = amountsOf(settled.received ?? []);
+    if (row.kind === "settlement_taken") return settled.cancelled ? null : { text: words.moneyTaken(received, settled.author), ...toWallet };
+    // Nothing had been put on the table: nothing is back in the wallet.
+    if (row.kind === "settlement_cancelled") return settled.cancelled && received !== "" ? { text: words.takingCancelled(received), ...toWallet } : null;
+    if (settled.cancelled || settled.decided) return null;
+    const difference = await driverStep(db, row.company_id, settled.driver_id, today);
+    return difference.step === "decision" ? { text: (difference.less ? words.broughtLess : words.broughtMore)(settled.driver, amountsOf(difference.money)), ...toOwner } : null;
+  }
+
   if (row.trip_id !== null) {
     const trip = (
-      await db.query<{ number: number; status: string; plate: string; driver: string; start_km: number | null; end_km: number | null; rejected: "start" | "end" | null; start_ok: boolean; salary_minor: string }>(
-        `SELECT t.number, t.status, k.plate, d.name AS driver, t.odometer_start_km AS start_km, t.odometer_end_km AS end_km, t.odometer_rejected AS rejected,
+      await db.query<{ number: number; status: string; plate: string; driver_id: string; driver: string; start_km: number | null; end_km: number | null; rejected: "start" | "end" | null; start_ok: boolean; salary_minor: string }>(
+        `SELECT t.number, t.status, k.plate, t.driver_id, d.name AS driver, t.odometer_start_km AS start_km, t.odometer_end_km AS end_km, t.odometer_rejected AS rejected,
                 t.start_odometer_ok_at IS NOT NULL AS start_ok, t.salary_minor::text AS salary_minor
            FROM trips t JOIN trucks k ON k.company_id = t.company_id AND k.id = t.truck_id JOIN drivers d ON d.company_id = t.company_id AND d.id = t.driver_id
           WHERE t.company_id = $1 AND t.id = $2`,
@@ -126,6 +150,10 @@ async function noteText(db: Queryable, row: Claimed & { kind: NoteKind }, lang: 
       )
     ).rows[0];
     if (!trip) return null;
+    if (row.kind === "rest_to_take") {
+      const rest = trip.status === "closed_by_driver" ? await driverStep(db, row.company_id, trip.driver_id, today) : null;
+      return rest?.step === "give" ? { text: words.restToTake(trip.driver, trip.number, amountsOf(rest.money)), target: "desk", button: words.openDesk } : null;
+    }
     if (row.kind === "trip_ready") return trip.status === "created" ? { text: words.tripReady(trip.number, trip.plate), ...toRoad } : null;
     if (row.kind === "trip_confirmed") {
       const salary = trip.salary_minor === "0" ? [] : [words.salary(amountOf({ amount_minor: trip.salary_minor, currency: "USD" }))];
@@ -204,7 +232,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
   const messageOf = async (row: Claimed, lang: Lang, today: string, role: string): Promise<Message | null> => {
     const words = wordsOf(lang).notify;
     const all = wordsOf(lang);
-    if (row.kind in NOTE_AUDIENCE) return noteText(pool, row as Claimed & { kind: NoteKind }, lang, role);
+    if (row.kind in NOTE_AUDIENCE) return noteText(pool, row as Claimed & { kind: NoteKind }, lang, role, today);
     if (row.kind === "trip_closed") {
       const found = await pool.query<{ number: number; plate: string; driver: string }>(
         `SELECT t.number, k.plate, d.name AS driver
@@ -335,7 +363,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
            )
            UPDATE notifications n SET next_try_at = $2, attempts = n.attempts + 1
              FROM due WHERE n.id = due.id
-           RETURNING n.id, n.company_id, n.user_id, n.kind, n.trip_id, n.document_id, n.load_id, n.payment_request_id, n.money_request_id, n.coupon_request_id, n.advance_id, n.attempts`,
+           RETURNING n.id, n.company_id, n.user_id, n.kind, n.trip_id, n.document_id, n.load_id, n.payment_request_id, n.money_request_id, n.coupon_request_id, n.advance_id, n.settlement_id, n.attempts`,
           [at, new Date(at.getTime() + OUTBOX_LEASE_MS), limit],
         );
         if (claimed.rows.length === 0) break;

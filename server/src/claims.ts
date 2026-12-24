@@ -43,11 +43,8 @@ import { requireDriver, sessionDriver, type SessionDriver } from "./wallet.js";
  *     Confirmed already: answered as it stands, nothing is written.
  *   POST /api/advance-claims/:id/reject  pending -> rejected. The owner and the admin may refuse any record.
  *   A decision of a record that is decided otherwise is 409 `wrong_status`.
- *
- * WHAT THE OTHER FILES USE
- *   pendingClaimOf(client, companyId, driverId): whether a record of the driver waits. A trip is not confirmed while
- *   one does (closing.ts): the money it speaks of is either in his wallet or it is not, and the trip is settled
- *   after that is known.
+ *   A trip is not confirmed while a record of its driver waits (`pendingClaimOf` in driver-money.ts): the money it
+ *   speaks of is either in his wallet or it is not, and the trip is settled after that is known.
  */
 
 export const CLAIM_STATUSES = ["pending", "confirmed", "rejected", "cancelled"] as const;
@@ -125,14 +122,6 @@ const toClaim = (row: ClaimRow): AdvanceClaim => ({
 async function claimOf(db: Queryable, companyId: string, id: string): Promise<AdvanceClaim | null> {
   const found = await db.query<ClaimRow>(`${CLAIMS_SQL} AND c.id = $2`, [companyId, id]);
   return found.rows[0] ? toClaim(found.rows[0]) : null;
-}
-
-/** See the top of this file. */
-export async function pendingClaimOf(db: Queryable, companyId: string | number, driverId: string | number): Promise<boolean> {
-  // A database that has no such records yet (it is being updated): nobody has one.
-  if ((await db.query<{ there: boolean }>("SELECT to_regclass('advance_claims') IS NOT NULL AS there")).rows[0]!.there !== true) return false;
-  const found = await db.query("SELECT 1 FROM advance_claims WHERE company_id = $1 AND driver_id = $2 AND status = 'pending' LIMIT 1", [companyId, driverId]);
-  return found.rowCount === 1;
 }
 
 /** What the database refuses about a record on its own, as answers. */

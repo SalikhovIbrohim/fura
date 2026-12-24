@@ -143,6 +143,8 @@ export const DOCUMENT_KINDS = [
   "coupon_purchase",
   "coupon_use",
   "coupon_expired",
+  "wallet_setoff",
+  "wallet_difference",
   "reversal",
 ] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
@@ -257,6 +259,8 @@ export type DocumentContent = {
   lines: readonly LineInput[];
   /** False: no mirror rows for this document (and so none when it is hidden). True unless said. */
   mirror?: boolean;
+  /** False: a wallet this document leaves below zero is no news (a settlement tells the owners itself). True unless said. */
+  tellOverdrawn?: boolean;
 };
 
 export type DocumentInput = Acting & DocumentContent;
@@ -409,7 +413,8 @@ function dimensionsProblem(kind: DocumentKind, account: Account, dimensions: Rec
     return "client_receivable names a load only where the load is accrued";
   }
   // Income of no load is the sale of diesel, and the sale of diesel is income of no load (migration 0018).
-  if (account === "income" && (kind === "diesel_sale") !== (dimensions.loadId === null)) return "income names its load, except in a sale of diesel";
+  // So is what a driver brought above what he held (migration 0027, settlements.ts).
+  if (account === "income" && (kind === "diesel_sale" || kind === "wallet_difference") !== (dimensions.loadId === null)) return "income names its load, except in a sale of diesel and in a settlement";
   // The stock of coupons moves with coupons alone (migration 0025, coupons.ts).
   if (account === "coupon_stock" && kind !== "coupon_purchase" && kind !== "coupon_use" && kind !== "coupon_expired") return `coupon_stock is not moved by ${kind}`;
   if (dimensions.loadId !== null && !isUuid(dimensions.loadId)) return "loadId is not a UUID";
@@ -862,7 +867,7 @@ export async function postDocument(client: pg.PoolClient, input: DocumentInput):
   if (asked.docDate > businessDay(input.at, input.timeZone)) throw new JournalError("future_date", `${asked.docDate} is after today`);
   if (isClosed(asked.docDate, closedThrough)) throw new JournalError("period_closed", `${asked.docDate} is in a period closed through ${closedThrough}`);
   const posted = await write(client, input, asked, input.mirror !== false);
-  if (posted.created && !isQuiet(posted.document.kind)) await noteWalletChange(client, input, posted.document);
+  if (posted.created && input.tellOverdrawn !== false && !isQuiet(posted.document.kind)) await noteWalletChange(client, input, posted.document);
   return posted;
 }
 

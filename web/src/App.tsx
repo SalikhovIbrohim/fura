@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { errorTextKey, fetchMe, isApiError, saveLang, signOut, type Me } from "./api";
+import { errorTextKey, fetchMe, isApiError, saveLang, signOut, switchRole, type Me, type Role } from "./api";
 import { guessLang, type Lang, type TextKey } from "./i18n";
 import { I18nProvider, useT } from "./i18n-context";
 import { mayRestoreSession, pendingInvite } from "./invite-code";
@@ -247,6 +247,16 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
     [me, onMe, lost, t],
   );
 
+  const changeRole = useCallback(
+    (role: Role) => {
+      if (role === me.role) return;
+      switchRole(role).then(onMe, (error: unknown) => {
+        if (!lost(error)) toast(t(errorTextKey(error)), "error");
+      });
+    },
+    [me.role, onMe, lost, t],
+  );
+
   const reloadMe = useCallback(
     () =>
       fetchMe().then(onMe, (error: unknown) => {
@@ -259,8 +269,8 @@ function Workspace({ me, onMe, lost, onSignOut }: WorkspaceProps) {
   const refused = useCallback((error: unknown) => (isApiError(error, "forbidden") ? reloadMe() : false), [reloadMe]);
 
   const session = useMemo<Session>(
-    () => ({ me, sections, tabs, open, changeLang, reloadMe, lost, refused, signOut: onSignOut, target, clearTarget, openTarget }),
-    [me, sections, tabs, open, changeLang, reloadMe, lost, refused, onSignOut, target, clearTarget, openTarget],
+    () => ({ me, sections, tabs, open, changeLang, changeRole, reloadMe, lost, refused, signOut: onSignOut, target, clearTarget, openTarget }),
+    [me, sections, tabs, open, changeLang, changeRole, reloadMe, lost, refused, onSignOut, target, clearTarget, openTarget],
   );
 
   // A section that is not on the bottom bar was opened from the settings: the way back leads there.

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { LANGS, lockCompanyMembers, type Lang, type Role } from "./accounts.js";
+import { LANGS, ROLES, lockCompanyMembers, switchRole, type Lang, type Role } from "./accounts.js";
 import { withTransaction } from "./db.js";
 import { acceptInvite, findInviteByCode, inviteStatus, lockInvite, type InviteRow } from "./invites.js";
 import { checkInitData, checkWidgetData, parseTelegramId, type TelegramCheck } from "./telegram-auth.js";
@@ -19,6 +19,8 @@ export type AuthContext = {
   user: { id: string; name: string; lang: Lang };
   company: { id: string; name: string; appName: string };
   role: Role;
+  /** Whether they may move themselves to another role (`switchRole` in accounts.ts). */
+  canSwitchRole: boolean;
 };
 
 declare module "fastify" {
@@ -55,6 +57,7 @@ export function meBody(auth: AuthContext) {
     user: { id: Number(auth.user.id), name: auth.user.name, lang: auth.user.lang },
     company: { id: Number(auth.company.id), name: auth.company.name, appName: auth.company.appName },
     role: auth.role,
+    canSwitchRole: auth.canSwitchRole,
   };
 }
 
@@ -75,6 +78,7 @@ type SessionRow = {
   company_name: string;
   app_name: string;
   role: Role;
+  may_switch_role: boolean;
 };
 
 /** The code of an invite link, when the person came by one. Whether it is any good is the sign-in's to say. */
@@ -117,6 +121,13 @@ const LANG_BODY = {
   properties: { lang: { type: "string", enum: LANGS } },
 } as const;
 
+const ROLE_BODY = {
+  type: "object",
+  required: ["role"],
+  additionalProperties: false,
+  properties: { role: { type: "string", enum: ROLES } },
+} as const;
+
 export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
   const { pool, now, sessionDays, telegramBotToken } = options;
   const lifetimeMs = sessionDays * DAY_MS;
@@ -140,7 +151,8 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
   const loadSession = async (token: string): Promise<(AuthContext & { lastSeenAt: Date }) | null> => {
     const result = await pool.query<SessionRow>(
       `SELECT s.id AS session_id, s.last_seen_at, u.id AS user_id, m.name AS user_name, u.lang,
-              c.id AS company_id, c.name AS company_name, cs.app_name, m.role
+              c.id AS company_id, c.name AS company_name, cs.app_name, m.role,
+              COALESCE((to_jsonb(m) ->> 'may_switch_role')::boolean, false) AS may_switch_role
          FROM sessions s
          JOIN memberships m ON m.company_id = s.company_id AND m.user_id = s.user_id
          JOIN users u ON u.id = s.user_id
@@ -157,6 +169,7 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
       user: { id: row.user_id, name: row.user_name, lang: row.lang },
       company: { id: row.company_id, name: row.company_name, appName: row.app_name },
       role: row.role,
+      canSwitchRole: row.role === "admin" || row.may_switch_role,
     };
   };
 
@@ -338,4 +351,12 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
       return meBody({ ...auth, user: { ...auth.user, lang: request.body.lang } });
     },
   );
+
+  /** An admin tries another role, and comes back: see `switchRole`. Everybody else gets 403. */
+  app.post<{ Body: { role: Role } }>("/api/me/role", { onRequest: app.authenticate, schema: { body: ROLE_BODY } }, async (request, reply) => {
+    const auth = request.auth!;
+    const done = await withTransaction(pool, auth.user.id, (client) => switchRole(client, { companyId: auth.company.id, userId: auth.user.id, role: request.body.role }));
+    if (!done) return reply.code(403).send({ error: "forbidden" });
+    return meBody({ ...auth, role: request.body.role, canSwitchRole: true });
+  });
 }

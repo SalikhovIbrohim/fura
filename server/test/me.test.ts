@@ -31,6 +31,7 @@ describe("the signed-in person", () => {
       user: { id: expect.any(Number), name: "Sardor", lang: "ru" },
       company: { id: companyId, name: "Fleet", appName: "Safar Fleet" },
       role: "driver",
+      canSwitchRole: false,
     });
     expect(response.headers.get("cache-control")).toBe("no-store");
   });

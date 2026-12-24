@@ -44,7 +44,7 @@ import { NoRateError, rateOn } from "./rates.js";
 
 type SwitchedKind = "trip_closed" | "wallet_overdrawn" | "payment_overdue";
 /** What a note is about: exactly one of these. */
-export type NoteSubject = { tripId: Id } | { advanceId: string } | { paymentRequestId: string } | { moneyRequestId: string } | { couponRequestId: string };
+export type NoteSubject = { tripId: Id } | { advanceId: string } | { paymentRequestId: string } | { moneyRequestId: string } | { couponRequestId: string } | { settlementId: string };
 /** Who a note goes to. `giver`: the owners, and the person who handed the money out. */
 type Audience = "owners" | "driver" | "office" | "giver";
 /** The kinds a step of the work writes (docs/spec.md, section 24): nobody switches them off, each asks for something or answers. */
@@ -59,6 +59,10 @@ export const NOTE_AUDIENCE = {
   odometer_wrong: "driver",
   money_to_give: "office",
   advance_denied: "giver",
+  rest_to_take: "office",
+  settlement_difference: "owners",
+  settlement_taken: "driver",
+  settlement_cancelled: "driver",
 } as const satisfies Record<string, Audience>;
 export type NoteKind = keyof typeof NOTE_AUDIENCE;
 export type NotificationKind = SwitchedKind | NoteKind;
@@ -123,6 +127,7 @@ const SUBJECT = {
   paymentRequestId: { column: "payment_request_id", table: "payment_requests" },
   moneyRequestId: { column: "money_request_id", table: "money_requests" },
   couponRequestId: { column: "coupon_request_id", table: "coupon_requests" },
+  settlementId: { column: "settlement_id", table: "settlements" },
 } as const;
 
 /** See the top of this file. */

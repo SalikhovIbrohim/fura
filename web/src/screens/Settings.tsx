@@ -1,5 +1,6 @@
 import { Icon } from "@/components/icons";
 import { Segmented } from "@/components/ui/segmented";
+import { ROLES } from "@/api";
 import { LANGS } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
@@ -22,7 +23,7 @@ const sectionTitle = "mx-1 mt-2 -mb-1 text-[12px] font-semibold tracking-[.06em]
 export function Settings() {
   const t = useT();
   const lang = useLang();
-  const { me, sections, tabs, open, changeLang, signOut } = useSession();
+  const { me, sections, tabs, open, changeLang, changeRole, signOut } = useSession();
   const [theme, setTheme] = useTheme();
   const offBar = sections.filter((key) => !tabs.includes(key));
 
@@ -39,6 +40,15 @@ export function Settings() {
           </span>
         </span>
       </div>
+
+      {me.canSwitchRole && (
+        <div className={listClass}>
+          <div className={cn(row, "flex-wrap justify-between")}>
+            <span className="font-semibold">{t("settings.role")}</span>
+            <Segmented label={t("settings.role")} size="sm" className="w-full min-[480px]:w-[340px]" value={me.role} onChange={changeRole} options={ROLES.map((role) => ({ value: role, label: t(`role.${role}`) }))} />
+          </div>
+        </div>
+      )}
 
       {/* A phone: the sections that did not fit the bottom bar open from here. A computer has them all in the menu. */}
       {offBar.length > 0 && (

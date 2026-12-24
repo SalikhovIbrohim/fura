@@ -250,6 +250,7 @@ describe("invite links", () => {
         user: { id: expect.any(Number), name: "Bahodir aka", lang: "ru" },
         company: { id: companyId, name: "Fleet", appName: "Safar Fleet" },
         role: "driver",
+        canSwitchRole: false,
       });
       expect(await meOf(app, response)).toEqual(body);
 
@@ -336,6 +337,7 @@ describe("invite links", () => {
         user: { id: there.userId, name: "Name over here", lang: "ru" },
         company: { id: companyId, name: "Fleet", appName: "Safar Fleet" },
         role: "owner",
+        canSwitchRole: false,
       });
       // One person, two memberships; the other company's is as it was.
       const memberships = await app.query("SELECT company_id::int, name, role, is_active FROM memberships WHERE user_id = $1 ORDER BY company_id", [there.userId]);

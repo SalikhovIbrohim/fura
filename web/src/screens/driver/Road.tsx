@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { cancelMyCouponRequest, cancelMyRequest, correctMyOdometer, isApiError, startMyTrip, type CouponRequest, type MyDriver, type MyExpense, type MyRoad, type PaymentRequest, type ReadingToFix } from "@/api";
+import { cancelMyCouponRequest, cancelMyRequest, correctMyOdometer, isApiError, startMyTrip, type CouponRequest, type DriverStep, type MyDriver, type MyExpense, type MyRoad, type PaymentRequest, type ReadingToFix } from "@/api";
 import { Icon } from "@/components/icons";
 import { alertVariants } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -33,6 +33,22 @@ type Open =
   | { kind: "fix"; reading: ReadingToFix }
   | { kind: "drop"; title: string; run: () => Promise<unknown> };
 const PAGES: ReadonlyArray<NonNullable<Open>["kind"]> = ["mark", "fuel", "crossing", "coupons", "fill", "finish", "paid", "fix"];
+
+/** The one thing that comes next for a driver who is back, and with whom. He marks nothing himself. */
+function stepText(next: DriverStep, t: ReturnType<typeof useT>): string {
+  switch (next.step) {
+    case "give":
+      return next.person === null ? t("settle.drv.give") : t("settle.drv.giveTo", { name: next.person });
+    case "paid":
+      return next.person === null ? t("settle.drv.paid") : t("settle.drv.paidBy", { name: next.person });
+    case "receive":
+      return t("settle.drv.receive");
+    case "decision":
+      return t(next.less ? "settle.drv.less" : "settle.drv.more");
+    case "done":
+      return t("close.waiting.text");
+  }
+}
 
 /**
  * The screen a driver opens at (docs/spec.md, sections 18 to 24): his trip. What waits for him stands on top, then the
@@ -97,12 +113,17 @@ export function Road() {
           data-fix={reading.which}
         />
       ))}
-      {news.waiting.map((item) => (
-        <div key={item.id} className={cn(card, "grid gap-1")} role="status" data-trip-waiting={item.id}>
-          <p className="text-[19px] font-bold">{t("drv.ended", { number: item.number })}</p>
-          <p className="text-[15.5px] text-muted-foreground">{t("close.waiting.text")}</p>
-        </div>
-      ))}
+      {news.waiting.map((item, index) => {
+        // Of several trips that wait, the money is said once: on the last one.
+        const next = index === 0 ? (who.settlement ?? null) : null;
+        return (
+          <div key={item.id} className={cn(card, "grid gap-1")} role="status" data-trip-waiting={item.id} data-step={next?.step}>
+            <p className="text-[19px] font-bold">{t("drv.ended", { number: item.number })}</p>
+            <p className="text-[15.5px] text-muted-foreground">{next === null ? t("close.waiting.text") : stepText(next, t)}</p>
+            {next !== null && next.money.length > 0 && <p className="text-[24px] font-bold tabular-nums">{next.money.map(amountOf).join(" · ")}</p>}
+          </div>
+        );
+      })}
       {trip === null && news.confirmed !== null && (
         <div className={cn(card, "grid gap-1")} role="status" data-trip-confirmed={news.confirmed.id}>
           <p className="text-[19px] font-bold">{t("close.confirmed.title", { number: news.confirmed.number })}</p>

@@ -31,6 +31,7 @@ import { exponentOf, useFresh } from "./Cash";
 import { ClaimsToDecide } from "./Claims";
 import { CouponRequests } from "./Coupons";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
+import { Settlements } from "./Settlements";
 
 /**
  * What the drivers ask for and who answers (docs/spec.md, sections 17, 20, 21 and 23). The owner fills in nothing: he
@@ -39,7 +40,7 @@ import { listClass, LoadState, useLoaded } from "./reference/parts";
  */
 
 /** The running of one decision at a time, with a word about how it ended. */
-function useDecision(onDone: () => void) {
+export function useDecision(onDone: () => void) {
   const t = useT();
   const { lost, refused } = useSession();
   const [busy, setBusy] = useState<string | null>(null);
@@ -65,9 +66,10 @@ function useDecision(onDone: () => void) {
 export function RequestCard({ who, what, amount, note, badge, children, ...data }: { who: string; what: string; amount: string; note?: ReactNode; badge?: ReactNode; children?: ReactNode } & Record<`data-${string}`, string | undefined>) {
   return (
     <li className="grid gap-2 px-4 py-3" {...data}>
-      <span className="flex items-baseline justify-between gap-3">
-        <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{what}</span>
-        <b className="flex-none text-[17px] tabular-nums">{amount}</b>
+      <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+        {/* Sums in several currencies take a line of their own. */}
+        <span className="min-w-0 grow basis-[45%] font-semibold [overflow-wrap:anywhere]">{what}</span>
+        <b className="max-w-full text-[17px] tabular-nums">{amount}</b>
       </span>
       <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-muted-foreground">
         {who}
@@ -259,6 +261,7 @@ export function OwnerRequests() {
   return (
     <div className="grid gap-3">
       <ClaimsToDecide />
+      <Settlements decides />
       <MoneyRequests key={version} decides />
       <CouponRequests />
       <h3 className="text-[17px]">{t("request.waiting")}</h3>

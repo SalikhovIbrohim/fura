@@ -234,10 +234,13 @@ function fieldsOfDocument(row: DocumentRow): HistoryFields {
     case "salary_payout":
     case "salary_offset":
     case "wallet_return":
+    case "wallet_setoff":
+    case "wallet_difference":
     case "advance_confirm": {
       const paid = row.kind === "salary_payout" || row.kind === "wallet_return" ? cash : wallet;
       if (paid) fields.amount = moneyOf(paid);
       put("driver", (payable ?? wallet ?? pending)?.driver);
+      if (row.kind === "wallet_difference") put("category", spent?.category);
       break;
     }
     case "owner_contribution":
@@ -337,6 +340,8 @@ function amountLine(row: DocumentRow): LineJson | undefined {
     case "salary_accrual":
       return line("driver_payable");
     case "salary_offset":
+    case "wallet_setoff":
+    case "wallet_difference":
     case "advance_confirm":
       return line("driver_wallet");
     case "client_payment":

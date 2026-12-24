@@ -34,6 +34,7 @@ import type { Proofs } from "./proofs.js";
 import { REQUEST_CONSTRAINTS, payOwnRequest, type DriverPayBody } from "./requests.js";
 import { PLACE, markDeparture, previousEnd, type Place } from "./road.js";
 import { ID, ID_PARAMS, Refusal, badRequest, change, notFound } from "./reference.js";
+import { driverStep } from "./settlements.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDriver, walletMovements, walletOf, type SessionDriver } from "./wallet.js";
 
 /**
@@ -191,8 +192,12 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
     const driver = await driverOf(request, reply);
     if (!driver) return reply;
     const trip = await tripInTransit(pool, companyId, driver.id);
+    const today = businessDay(now(), timeZone);
+    const back = await pool.query("SELECT 1 FROM trips WHERE company_id = $1 AND driver_id = $2 AND status = 'closed_by_driver' LIMIT 1", [companyId, driver.id]);
     return {
-      today: businessDay(now(), timeZone),
+      today,
+      // He is back from a trip that waits for its confirmation: what he does next with the money (settlements.ts).
+      settlement: back.rowCount === 0 ? null : await driverStep(pool, companyId, driver.id, today),
       driver: { id: Number(driver.id), name: driver.name },
       // With the odometer at its start: the wallet asks for it while it is not there.
       trip: trip ? myTrip(trip) : null,

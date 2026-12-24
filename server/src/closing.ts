@@ -9,7 +9,8 @@ import { endMoneyRequests } from "./money-requests.js";
 import { note, noteTripClosed } from "./notify.js";
 import { endPaymentRequests } from "./requests.js";
 import { requireArrival } from "./road.js";
-import { pendingClaimOf } from "./claims.js";
+import { pendingClaimOf } from "./driver-money.js";
+import { driverStep, requireSettled } from "./settlements.js";
 import { NoRateError, rateOn } from "./rates.js";
 import { ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { ODOMETER, SALARY, TRIP_NUMBER_MAX, tripOf, type TripStatus } from "./trips.js";
@@ -156,6 +157,10 @@ async function close(client: pg.PoolClient, acting: Acting, trip: OnTheRoad, odo
   await endPaymentRequests(client, acting, trip.id);
   await endCoupons(client, acting, trip.id);
   await openNextTrip(client, acting, trip.id);
+  // The office is told when he is back with money to hand over.
+  const driver = await client.query<{ driver_id: string }>("SELECT driver_id FROM trips WHERE company_id = $1 AND id = $2", [acting.companyId, trip.id]);
+  const { step } = await driverStep(client, String(acting.companyId), driver.rows[0]!.driver_id, businessDay(acting.at, acting.timeZone));
+  if (step === "give") await note(client, acting, "rest_to_take", { tripId: trip.id });
 }
 
 /** Whether the company works in rounds from Tashkent to Tashkent (company_settings.round_trips). */
@@ -182,22 +187,6 @@ async function openNextTrip(client: pg.PoolClient, acting: Acting, tripId: strin
         AND NOT EXISTS (SELECT 1 FROM trips o WHERE o.company_id = $1 AND o.status = 'created' AND (o.truck_id = t.truck_id OR o.driver_id = t.driver_id))`,
     [acting.companyId, tripId, acting.actor, TRIP_NUMBER_MAX],
   );
-}
-
-/**
- * Whether the driver has handed everything back (docs/spec.md, section 17): nothing in his wallet in any currency and
- * no advance he has not confirmed. 409 `wallet_not_settled` otherwise. The caller holds the row of the driver.
- */
-async function requireSettledWallet(client: pg.PoolClient, companyId: string, driverId: string): Promise<void> {
-  if (!(await roundTrips(client, companyId))) return;
-  const open = await client.query<{ n: string }>(
-    `SELECT count(*)::text AS n FROM (
-       SELECT l.account, l.currency_code FROM entry_lines l
-        WHERE l.company_id = $1 AND l.driver_id = $2 AND l.account IN ('driver_wallet', 'advance_pending')
-        GROUP BY l.account, l.currency_code HAVING sum(l.amount_minor) <> 0) open`,
-    [companyId, driverId],
-  );
-  if (open.rows[0]!.n !== "0") throw conflict("wallet_not_settled");
 }
 
 /**
@@ -345,8 +334,9 @@ export async function confirmTrip(client: pg.PoolClient, acting: Acting, tripId:
 
   // A record of money the driver says he received still waits: whether it is in his wallet is not known yet.
   if (await pendingClaimOf(client, companyId, trip.driver_id)) throw conflict("claim_pending");
-  await requireSettledWallet(client, companyId, trip.driver_id);
   const today = businessDay(acting.at, acting.timeZone);
+  // In rounds the driver has handed everything back first; a difference the owner has not decided about stops any trip.
+  await requireSettled(client, companyId, trip.driver_id, today, await roundTrips(client, companyId));
   const salaryMinor = asked ?? trip.salary_minor;
   if (await documentExists(client, body.revaluationDocumentId)) throw conflict("id_conflict");
   let salaryDocumentId: string | null = null;
@@ -452,8 +442,9 @@ export async function salaryOf(db: Queryable, companyId: string, driverId: strin
   return (await salariesOf(db, companyId, driverId)).get(String(driverId)) ?? noSalary();
 }
 
-export type SalaryKind = "salary_accrual" | "salary_payout" | "salary_offset";
-const SALARY_KINDS: readonly SalaryKind[] = ["salary_accrual", "salary_payout", "salary_offset"];
+/** `wallet_difference`: what a driver did not bring back, or brought above it, that the owner put on his salary (settlements.ts). */
+export type SalaryKind = "salary_accrual" | "salary_payout" | "salary_offset" | "wallet_difference";
+const SALARY_KINDS: readonly SalaryKind[] = ["salary_accrual", "salary_payout", "salary_offset", "wallet_difference"];
 
 /**
  * An entry of the salary of a driver: a document that stands. `usdMinor` is what it did to the salary to pay, signed
