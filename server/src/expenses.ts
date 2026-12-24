@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { lockClients } from "./allocations.js";
-import type { DriverMode, Proof } from "./categories.js";
+import type { DriverMode, Proof, SystemCode } from "./categories.js";
 import { DAY_PATTERN, businessDay, daysBefore, isDay } from "./days.js";
 import { DRIVER_EDIT_DAYS, categoryOf, driverMayChange, expenseRowOf, expensesWhere, fuelOf, toExpense, type Expense, type ExpenseRow, type ExpenseScope, type Fuel, type ProofStatus } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
@@ -109,7 +109,7 @@ export type CategoryRule = {
   hasLoadField: boolean;
   /** How a driver enters it (docs/spec.md, section 17): from his wallet, by a request, as a debt to an intermediary. */
   driverMode: DriverMode;
-  systemCode: "salary" | "other" | null;
+  systemCode: SystemCode | null;
   /** Where it is offered to a driver (empty: everywhere), and whether he must say what for (docs/spec.md, section 22). */
   countries: Country[];
   noteRequired: boolean;
@@ -132,7 +132,7 @@ export async function categoryRule(db: Queryable, companyId: string, categoryId:
     has_fuel_fields: boolean;
     has_load_field: boolean;
     driver_mode: DriverMode;
-    system_code: "salary" | "other" | null;
+    system_code: SystemCode | null;
     countries: Country[];
     note_required: boolean;
     has_subcategories: boolean;
@@ -173,7 +173,7 @@ export async function categoryRule(db: Queryable, companyId: string, categoryId:
  * intermediary): in use (with the category above it), a leaf, his to pick, entered that way, and not the salary.
  */
 export const driverMayPick = (rule: CategoryRule, mode: DriverMode = "wallet"): boolean =>
-  rule.isActive && rule.parentActive !== false && rule.allowDriver && !rule.hasSubcategories && rule.systemCode !== "salary" && rule.driverMode === mode;
+  rule.isActive && rule.parentActive !== false && rule.allowDriver && !rule.hasSubcategories && rule.systemCode !== "salary" && rule.systemCode !== "expired_coupons" && rule.driverMode === mode;
 
 /**
  * A category a driver records an expense in, with its row held until the transaction ends. 404 for a category of

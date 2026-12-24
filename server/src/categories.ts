@@ -26,7 +26,8 @@ import { COUNTRIES, type Country } from "./notes.js";
 
 export const PROOFS = ["none", "photo", "photo_or_video"] as const;
 export type Proof = (typeof PROOFS)[number];
-export type SystemCode = "salary" | "other";
+/** The categories the system finds without reading their names. Of these nobody picks the salary and what the coupons that expired cost. */
+export type SystemCode = "salary" | "other" | "expired_coupons";
 /** How a driver enters a category (docs/spec.md, section 17): from his own money, by a request to the owner, as a debt to an intermediary. */
 export const DRIVER_MODES = ["wallet", "request", "supplier"] as const;
 export type DriverMode = (typeof DRIVER_MODES)[number];
@@ -48,7 +49,7 @@ export type CategorySettings = {
   noteRequired: boolean;
 };
 
-/** A category or a subcategory (`parentId` says of which category). `systemCode` marks the two the system itself uses. */
+/** A category or a subcategory (`parentId` says of which category). `systemCode` marks those the system itself uses. */
 export type Category = CategorySettings & {
   id: number;
   parentId: number | null;
@@ -161,7 +162,7 @@ function withSettings(base: CategorySettings, body: Partial<CategorySettings>): 
  */
 function checkSettings(settings: CategorySettings, systemCode: SystemCode | null): void {
   if (!settings.scopeTrip && !settings.scopeTruck && !settings.scopeCompany) throw badRequest();
-  if (!settings.allowDriver && !settings.allowOwner && systemCode !== "salary") throw badRequest();
+  if (!settings.allowDriver && !settings.allowOwner && systemCode !== "salary" && systemCode !== "expired_coupons") throw badRequest();
 }
 
 /**

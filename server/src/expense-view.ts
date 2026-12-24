@@ -1,4 +1,5 @@
 import type pg from "pg";
+import type { SystemCode } from "./categories.js";
 import { daysBefore } from "./days.js";
 import { idOf } from "./reference.js";
 import type { Country } from "./notes.js";
@@ -36,7 +37,7 @@ export type Expense = {
   id: string;
   documentId: string;
   docDate: string;
-  category: Named & { parent: Named | null; systemCode: "salary" | "other" | null };
+  category: Named & { parent: Named | null; systemCode: SystemCode | null };
   paidFrom: "cash" | "wallet";
   driver: { id: number; name: string } | null;
   scope: ExpenseScope;
@@ -69,7 +70,7 @@ export type ExpenseRow = {
   category_id: string;
   name_ru: string;
   name_uz: string;
-  system_code: "salary" | "other" | null;
+  system_code: SystemCode | null;
   has_fuel_fields: boolean;
   has_load_field: boolean;
   parent_id: string | null;

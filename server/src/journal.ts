@@ -119,6 +119,7 @@ export const ACCOUNTS = [
   "expense",
   "fx_difference",
   "owner_equity",
+  "coupon_stock",
 ] as const;
 export type Account = (typeof ACCOUNTS)[number];
 
@@ -139,6 +140,9 @@ export const DOCUMENT_KINDS = [
   "owner_withdrawal",
   "opening_balance",
   "diesel_sale",
+  "coupon_purchase",
+  "coupon_use",
+  "coupon_expired",
   "reversal",
 ] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
@@ -341,7 +345,7 @@ export function usdMinorOf(amountMinor: bigint, unitsPerUsd: string, minorExpone
 }
 
 /** Whether the cents are the amount at the rate within one cent: what the database asks of every line (entry_lines_usd_check). */
-function agrees(amountMinor: bigint, unitsPerUsd: string, usdMinor: bigint, minorExponent: number): boolean {
+export function agrees(amountMinor: bigint, unitsPerUsd: string, usdMinor: bigint, minorExponent: number): boolean {
   const slack = rateScaled(unitsPerUsd) * 10n ** BigInt(minorExponent);
   return abs(usdMinor * slack - amountMinor * 100n * 10n ** 8n) <= slack;
 }
@@ -378,6 +382,7 @@ const idText = (value: Id | string | null | undefined): string | null => (value 
 const ACCOUNT_DIMENSIONS: Record<Account, { required: readonly Dimension[]; optional: readonly Dimension[] }> = {
   cash: { required: [], optional: [] },
   owner_equity: { required: [], optional: [] },
+  coupon_stock: { required: [], optional: [] },
   advance_pending: { required: ["driverId"], optional: [] },
   driver_wallet: { required: ["driverId"], optional: [] },
   client_receivable: { required: ["clientId"], optional: ["loadId"] },
@@ -405,6 +410,8 @@ function dimensionsProblem(kind: DocumentKind, account: Account, dimensions: Rec
   }
   // Income of no load is the sale of diesel, and the sale of diesel is income of no load (migration 0018).
   if (account === "income" && (kind === "diesel_sale") !== (dimensions.loadId === null)) return "income names its load, except in a sale of diesel";
+  // The stock of coupons moves with coupons alone (migration 0025, coupons.ts).
+  if (account === "coupon_stock" && kind !== "coupon_purchase" && kind !== "coupon_use" && kind !== "coupon_expired") return `coupon_stock is not moved by ${kind}`;
   if (dimensions.loadId !== null && !isUuid(dimensions.loadId)) return "loadId is not a UUID";
   for (const name of DIMENSIONS) {
     if (name !== "loadId" && dimensions[name] !== null && !/^[1-9]\d{0,18}$/.test(dimensions[name])) return `${name} is not an id`;

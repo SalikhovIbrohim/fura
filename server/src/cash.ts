@@ -56,9 +56,10 @@ export type CashKind = (typeof CASH_KINDS)[number];
 /**
  * The kinds of documents the cash desk lists: its own, the payments of clients, which bring money into it, and what
  * moves between the desk and the drivers: the issue of an advance, the return of money from a wallet, and a salary
- * paid from the desk; and the sale of diesel drained from a truck, which brings money in as income of its trip.
+ * paid from the desk; the sale of diesel drained from a truck, which brings money in as income of its trip; and a sheet
+ * of coupons bought for diesel (coupons.ts), which takes money out and is a stock, not an expense.
  */
-export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return", "salary_payout", "diesel_sale"] as const;
+export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return", "salary_payout", "diesel_sale", "coupon_purchase"] as const;
 export type CashListedKind = (typeof CASH_LISTED_KINDS)[number];
 /**
  * The kinds of documents the routes of one document take (its correction, its cancellation, its history): those the
@@ -381,7 +382,7 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
     if (!category) throw notFound();
     if (!category.is_active || category.parent_active === false) throw conflict("inactive");
     const tied = scope === "trip" ? category.scope_trip : scope === "truck" ? category.scope_truck : category.scope_company;
-    if (category.system_code === "salary" || (!wallet && !category.allow_owner) || category.has_subcategories || !tied) throw conflict("category_not_allowed");
+    if (category.system_code === "salary" || category.system_code === "expired_coupons" || (!wallet && !category.allow_owner) || category.has_subcategories || !tied) throw conflict("category_not_allowed");
   };
 
   /** What an expense is tied to, as its body says it. */
@@ -737,6 +738,8 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
       // Only a document of the cash desk, or an expense paid from a wallet, is cancelled here; a reversal is none.
       const [found] = await operationsById(client, companyId, [id]);
       if (!found || found.kind === "reversal") throw notFound();
+      // Coupons that were bought stay bought: drivers may have used them.
+      if (found.kind === "coupon_purchase") throw conflict("not_reversible");
       if (found.kind === "driver_expense") {
         // An expense a driver paid is cancelled by the admin alone, whatever has become of its trip; the owner reads it.
         requireWalletEditor(request.auth!.role);

@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
+import type { SystemCode } from "./categories.js";
 import { LANGS, type Lang } from "./accounts.js";
 import type { AuthContext } from "./auth.js";
 import { businessDay, daysBefore, isDay } from "./days.js";
@@ -180,7 +181,7 @@ export type ExpensesReport = Period & {
   truck: { id: number; plate: string } | null;
   driver: { id: number; name: string } | null;
   categories: Array<
-    { category: { id: number; systemCode: "salary" | "other" | null } & Names } & ExpenseSums & {
+    { category: { id: number; systemCode: SystemCode | null } & Names } & ExpenseSums & {
         /** Empty for a category without subcategories. `category` null: what was spent on the category itself, before it got subcategories. */
         subcategories: Array<{ category: ({ id: number } & Names) | null } & ExpenseSums>;
       }
@@ -669,7 +670,7 @@ export async function expensesReport(db: Queryable, companyId: string, period: P
        HAVING sum(l.amount_minor) <> 0 OR sum(l.usd_minor) <> 0`,
       [companyId, period.from, period.to, filter.truck?.id ?? null, filter.driver?.id ?? null],
     ),
-    () => db.query<{ id: string; parent_id: string | null; name_ru: string; name_uz: string; system_code: "salary" | "other" | null }>("SELECT id, parent_id, name_ru, name_uz, system_code FROM expense_categories WHERE company_id = $1", [companyId]),
+    () => db.query<{ id: string; parent_id: string | null; name_ru: string; name_uz: string; system_code: SystemCode | null }>("SELECT id, parent_id, name_ru, name_uz, system_code FROM expense_categories WHERE company_id = $1", [companyId]),
   );
   const known = new Map(categories.rows.map((row) => [row.id, row]));
   const parents = new Set(categories.rows.map((row) => row.parent_id).filter((id): id is string => id !== null));

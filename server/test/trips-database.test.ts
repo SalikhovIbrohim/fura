@@ -863,6 +863,10 @@ describe("the database of trips and loads", () => {
         // An advance names its trip, and names it together with its driver (ticket 8).
         "advances_trip_driver_fkey",
         "advances_trip_fkey",
+        // Diesel filled up by coupons, and a request for them, name the trip of that driver (migration 0025).
+        "coupon_fills_trip_driver_fkey",
+        "coupon_fills_trip_truck_fkey",
+        "coupon_requests_trip_driver_fkey",
         // A sale of diesel names its trip together with the truck of that trip (ticket 25).
         "diesel_sales_trip_truck_fkey",
         "documents_trip_fkey",

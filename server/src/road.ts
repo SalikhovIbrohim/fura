@@ -17,8 +17,8 @@ import { kmBetween, wayOf, type Way } from "./way.js";
  * mark. The country he is in is the country of the last point he was at: a mark away from any point does not change it.
  *
  * THE LAST ODOMETER of a trip (`lastOdometer`) is the largest reading said on it: at the departure, on the marks, on
- * the requests for diesel that stand and on the fuel he paid for. Nothing may be entered below it (409
- * `odometer_below`), and a jump of more than ODOMETER_JUMP_KM is asked about (409 `check`).
+ * the requests for diesel that stand, on the fuel he paid for and on what he filled up by coupons. Nothing may be
+ * entered below it (409 `odometer_below`), and a jump of more than ODOMETER_JUMP_KM is asked about (409 `check`).
  *
  * THE END OF A TRIP (`requireArrival`, called by closing.ts). While the company has a base in use, a driver ends his
  * trip where he has just made a mark at a base (not the mark of the departure, and after driving at all); the odometer
@@ -55,7 +55,14 @@ export async function lastOdometer(db: Queryable, companyId: string, tripId: str
           JOIN documents d ON d.company_id = e.company_id AND d.id = e.document_id AND d.hidden_at IS NULL WHERE e.company_id = $1 AND e.trip_id = $2)) AS km`,
     [companyId, tripId],
   );
-  return found.rows[0]?.km ?? 0;
+  return Math.max(found.rows[0]?.km ?? 0, (await couponReadings(db, companyId, tripId)).high ?? 0);
+}
+
+/** What was read on a trip while filling up by coupons (coupons.ts): the smallest and the largest, null when there was none. */
+async function couponReadings(db: Queryable, companyId: string, tripId: string): Promise<{ low: number | null; high: number | null }> {
+  // A database that is being updated may not have the table yet.
+  if ((await db.query<{ there: boolean }>("SELECT to_regclass('coupon_fills') IS NOT NULL AS there")).rows[0]!.there === false) return { low: null, high: null };
+  return (await db.query<{ low: number | null; high: number | null }>("SELECT min(odometer_km) AS low, max(odometer_km) AS high FROM coupon_fills WHERE company_id = $1 AND trip_id = $2 AND cancelled_at IS NULL", [companyId, tripId])).rows[0]!;
 }
 
 /** The marks of a trip in the order of the road. */
@@ -218,8 +225,9 @@ async function boundsOf(db: Queryable, companyId: string, tripId: string, which:
     [companyId, tripId],
   );
   const row = middle.rows[0]!;
-  if (which === "start") return { low: await previousEnd(db, companyId, tripId), high: Math.min(row.low ?? Infinity, row.end_km ?? Infinity) };
-  return { low: Math.max(row.high ?? 0, row.start_km), high: Infinity };
+  const filled = await couponReadings(db, companyId, tripId);
+  if (which === "start") return { low: await previousEnd(db, companyId, tripId), high: Math.min(row.low ?? Infinity, filled.low ?? Infinity, row.end_km ?? Infinity) };
+  return { low: Math.max(row.high ?? 0, filled.high ?? 0, row.start_km), high: Infinity };
 }
 
 type PointRow = { id: string; name: string; country: Country; lat: string; lng: string; radius_km: number; is_base: boolean; is_active: boolean };

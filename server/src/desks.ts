@@ -216,7 +216,7 @@ export async function registerDesks(app: FastifyInstance, options: DeskRoutesOpt
     const transfers = await pool.query<TransferRow>(`${TRANSFERS_SQL} AND $2 IN (t.from_desk_id, t.to_desk_id) ORDER BY (t.status = 'pending') DESC, t.created_at DESC, t.id LIMIT 30`, [companyId, desk.id]);
     const recorded = await pool.query<{ id: string }>(
       `SELECT d.id FROM desk_documents m JOIN documents d ON d.id = m.document_id
-        WHERE m.company_id = $1 AND m.cash_desk_id = $2 AND d.kind IN ('client_payment', 'advance_issue', 'wallet_return', 'cash_expense') AND d.hidden_at IS NULL
+        WHERE m.company_id = $1 AND m.cash_desk_id = $2 AND d.kind IN ('client_payment', 'advance_issue', 'wallet_return', 'cash_expense', 'coupon_purchase') AND d.hidden_at IS NULL
         ORDER BY d.doc_date DESC, d.seq DESC LIMIT 50`,
       [companyId, desk.id],
     );

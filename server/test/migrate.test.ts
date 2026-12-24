@@ -8,7 +8,7 @@ import { deliver, update, videoNote } from "./helpers/bot.js";
 import { get, patchJson, postJson, putJson, signInAs } from "./helpers/http.js";
 import { createBlankDatabase, startTestApp } from "./helpers/test-app.js";
 
-const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql", "0011_trip_closing.sql", "0012_attachments.sql", "0013_mirrors.sql", "0014_opening_balances.sql", "0015_round_trips.sql", "0016_payment_requests.sql", "0017_suppliers.sql", "0018_diesel_sales.sql", "0019_cash_desks.sql", "0020_advance_claims.sql", "0021_desk_not_below_zero.sql", "0022_money_requests.sql", "0023_points_and_marks.sql", "0024_category_countries.sql"];
+const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sql", "0004_categories.sql", "0005_rates.sql", "0006_journal.sql", "0007_trips.sql", "0008_payments.sql", "0009_advances.sql", "0010_driver_expenses.sql", "0011_trip_closing.sql", "0012_attachments.sql", "0013_mirrors.sql", "0014_opening_balances.sql", "0015_round_trips.sql", "0016_payment_requests.sql", "0017_suppliers.sql", "0018_diesel_sales.sql", "0019_cash_desks.sql", "0020_advance_claims.sql", "0021_desk_not_below_zero.sql", "0022_money_requests.sql", "0023_points_and_marks.sql", "0024_category_countries.sql", "0025_coupons.sql"];
 
 /**
  * What migration 0013 (the mirrors and the notifications) brought, for the tests of the migrations before it: each of
@@ -23,7 +23,7 @@ const ALL = ["0001_foundation.sql", "0002_invites.sql", "0003_fleet_reference.sq
  * desks: docs/spec.md, section 17). The tests of the older migrations migrate to today and leave them out, as they do
  * with what 0013 brought; each of those migrations is looked at by its own test.
  */
-const LATER = /^(advance_claims|money_requests|points|trip_marks|payment_requests|suppliers|diesel_sales|cash_desks|desk_documents|desk_transfers)(_|\.|$)|^documents_desk_(mark|replaced)$|^entry_lines_desk_check$|^cash_desk_(holds|not_below_zero)$|^entry_lines_income_load$|^expense_categories_driver_mode_check$|^expense_categories\.(driver_mode|countries|note_required)$|^expense_categories_countries_check$|^expenses_(country|note)_check$|^expenses\.(country|note)$|^advances\.denied_at$|^trips_(odometer_rejected|start_odometer_ok)(_|$)|^trips\.(odometer_rejected|start_odometer_ok_at|start_odometer_ok_by)$|^trucks_tank_check$|^trucks\.tank_liters$/;
+const LATER = /^(advance_claims|money_requests|points|trip_marks|payment_requests|suppliers|diesel_sales|cash_desks|desk_documents|desk_transfers|coupons|coupon_purchases|coupon_requests|coupon_fills|coupon_codes|coupon_documents|coupon_forms)(_|\.|$)|^coupon_document_matches$|^entry_lines_coupon_stock$|^documents_desk_(mark|replaced)$|^entry_lines_desk_check$|^cash_desk_(holds|not_below_zero)$|^entry_lines_income_load$|^expense_categories_driver_mode_check$|^expense_categories\.(driver_mode|countries|note_required)$|^expense_categories_countries_check$|^expenses_(country|note)_check$|^expenses\.(country|note)$|^advances\.denied_at$|^trips_(odometer_rejected|start_odometer_ok)(_|$)|^trips\.(odometer_rejected|start_odometer_ok_at|start_odometer_ok_by)$|^trucks_tank_check$|^trucks\.tank_liters$/;
 const OF_0013 = new RegExp(`^(notifications|notification_settings)(_|$)|^company_settings_telegram_group_key$|^outbox_messages_(lane|open|sent)_idx$|^outbox_messages_(reason|sent)_check$|${LATER.source}`);
 const COLUMNS_OF_0013: Record<string, string[]> = { company_settings: ["lang", "telegram_group_is_forum", "telegram_cash_thread_id", "auto_close_since", "round_trips"], outbox_messages: ["last_error", "sent_at"], expense_categories: ["driver_mode", "countries", "note_required"], expenses: ["country", "note"], advances: ["denied_at"], trips: ["odometer_rejected", "start_odometer_ok_at", "start_odometer_ok_by"], trucks: ["tank_liters"] };
 
@@ -117,6 +117,12 @@ describe("migrations", () => {
       "companies",
       "company_currencies",
       "company_settings",
+      // The coupons for diesel: the codes in a table of their own.
+      "coupon_codes",
+      "coupon_fills",
+      "coupon_purchases",
+      "coupon_requests",
+      "coupons",
       "currencies",
       "desk_documents",
       "desk_transfers",
@@ -1865,7 +1871,7 @@ describe("migrations", () => {
     const schemaBefore = await Promise.all(SCHEMA.map(names));
 
     const startedAt = Date.now();
-    expect(await migrate(db)).toEqual(["0014_opening_balances.sql", "0015_round_trips.sql", "0016_payment_requests.sql", "0017_suppliers.sql", "0018_diesel_sales.sql", "0019_cash_desks.sql", "0020_advance_claims.sql", "0021_desk_not_below_zero.sql", "0022_money_requests.sql", "0023_points_and_marks.sql", "0024_category_countries.sql"]);
+    expect(await migrate(db)).toEqual(["0014_opening_balances.sql", "0015_round_trips.sql", "0016_payment_requests.sql", "0017_suppliers.sql", "0018_diesel_sales.sql", "0019_cash_desks.sql", "0020_advance_claims.sql", "0021_desk_not_below_zero.sql", "0022_money_requests.sql", "0023_points_and_marks.sql", "0024_category_countries.sql", "0025_coupons.sql"]);
 
     // Not a row has changed but for the two new columns of the settings (the moment of this update, for the company
     // that was there; and 0015: the company that was there works in rounds, with nothing written to the audit), and

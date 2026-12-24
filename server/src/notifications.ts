@@ -43,7 +43,8 @@ import { exponentsOf, pacer } from "./telegram-group.js";
  *
  * THE DAILY CHECK of overdue loads runs from a timer at a fixed hour of the business time zone (NOTIFY_HOUR, 9 unless
  * set): from that hour on, once per business day. It writes a notification per overdue load and owner, once: run
- * again (after a restart, by the button, the next day) it writes only what is new. POST /api/notifications/overdue-check
+ * again (after a restart, by the button, the next day) it writes only what is new. The same timer writes off the diesel
+ * coupons whose last day has passed (coupons.ts), before the loads are looked at. POST /api/notifications/overdue-check
  * runs it on demand for the company of the session.
  *
  * WHAT AN OWNER WANTS is his own: GET and PUT /api/notifications/settings (the owner alone) keep three switches in
@@ -312,7 +313,7 @@ export function dailyCheckDue(at: Date, timeZone: string, hour: number, lastDay:
   return hourIn(at, timeZone) >= hour && businessDay(at, timeZone) !== lastDay;
 }
 
-export type DailyCheckOptions = { notifier: Notifier; now: () => Date; timeZone: string; hour?: number; everyMs?: number; log: FastifyBaseLogger };
+export type DailyCheckOptions = { notifier: Notifier; /** Writes off the coupons whose last day has passed; answers how many. */ expireCoupons?: () => Promise<number>; now: () => Date; timeZone: string; hour?: number; everyMs?: number; log: FastifyBaseLogger };
 
 /** Starts the timer of the daily check: unref'd, one run at a time. `stop` ends it and waits for a run under way. */
 export function startDailyCheck(options: DailyCheckOptions): { stop(): Promise<void> } {
@@ -327,19 +328,26 @@ export function startDailyCheck(options: DailyCheckOptions): { stop(): Promise<v
     const at = now();
     if (!dailyCheckDue(at, timeZone, hour, lastDay)) return;
     const day = businessDay(at, timeZone);
-    running = notifier
-      .checkOverdue()
-      .then(
+    /** One of the tasks of the day; neither stops the other. */
+    const task = (work: Promise<number>, done: string, failed: string): Promise<boolean> =>
+      work.then(
         (written) => {
-          lastDay = day;
-          if (written > 0) log.info({ written, day }, "Overdue loads: the owners are told");
+          if (written > 0) log.info({ written, day }, done);
+          return true;
         },
-        // Not marked as done: the next look at the clock tries again.
-        (error: unknown) => log.warn({ reason: error instanceof Error ? error.message : "unknown" }, "The daily check of overdue loads failed"),
-      )
-      .finally(() => {
-        running = null;
-      });
+        (error: unknown) => {
+          log.warn({ reason: error instanceof Error ? error.message : "unknown" }, failed);
+          return false;
+        },
+      );
+    running = (async () => {
+      const coupons = options.expireCoupons === undefined || (await task(options.expireCoupons(), "Coupons that expired are written off", "The writing off of expired coupons failed"));
+      const loads = await task(notifier.checkOverdue(), "Overdue loads: the owners are told", "The daily check of overdue loads failed");
+      // Marked as done only when both are: otherwise the next look at the clock tries again.
+      if (coupons && loads) lastDay = day;
+    })().finally(() => {
+      running = null;
+    });
   };
 
   const every = setInterval(run, options.everyMs ?? DAILY_CHECK_EVERY_MS);

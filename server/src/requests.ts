@@ -171,7 +171,7 @@ const TANKS_UNKNOWN_LITERS = 1_500;
 const PAID_APART_PERCENT = 20n;
 
 /** Whether the litres are more than the tanks of the truck hold. */
-async function aboveTanks(client: pg.PoolClient, companyId: string, truckId: string, litersMilli: string): Promise<boolean> {
+export async function aboveTanks(client: Queryable, companyId: string, truckId: string, litersMilli: string): Promise<boolean> {
   const truck = await client.query<{ tank_liters: number | null }>("SELECT tank_liters FROM trucks WHERE company_id = $1 AND id = $2", [companyId, truckId]);
   return BigInt(litersMilli) > BigInt(truck.rows[0]?.tank_liters ?? TANKS_UNKNOWN_LITERS) * 1000n;
 }

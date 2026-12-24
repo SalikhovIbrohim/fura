@@ -4,6 +4,7 @@ import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
 import { JournalError, MIRROR_CHANNELS, accountTotalsBy, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, usdMinorOf, type Acting, type LineInput, type PostedDocument } from "./journal.js";
+import { endCoupons } from "./coupons.js";
 import { endMoneyRequests } from "./money-requests.js";
 import { noteTripClosed } from "./notify.js";
 import { endPaymentRequests } from "./requests.js";
@@ -153,6 +154,7 @@ async function close(client: pg.PoolClient, acting: Acting, trip: OnTheRoad, odo
   await noteTripClosed(client, acting, trip.id);
   await endMoneyRequests(client, acting, trip.id);
   await endPaymentRequests(client, acting, trip.id);
+  await endCoupons(client, acting, trip.id);
   await openNextTrip(client, acting, trip.id);
 }
 

@@ -249,6 +249,19 @@ function fieldsOfDocument(row: DocumentRow): HistoryFields {
       put("trip", row.trip_number);
       put("truck", row.plate);
       break;
+    case "coupon_purchase":
+    case "coupon_use":
+    case "coupon_expired": {
+      // Coupons of several sheets, a pair of lines for each: their sum, in dollars when the sheets were paid in different currencies.
+      const stock = lines.filter((item) => item.account === "coupon_stock");
+      const sum = (values: string[]) => abs(values.reduce((total, value) => total + BigInt(value), 0n).toString());
+      const currency = stock[0]?.currency;
+      if (currency !== undefined) fields.amount = stock.every((item) => item.currency === currency) ? { currency, amountMinor: sum(stock.map((item) => item.amount)) } : { currency: "USD", amountMinor: sum(stock.map((item) => item.usd)) };
+      put("category", spent?.category);
+      put("trip", row.trip_number);
+      put("truck", row.plate);
+      break;
+    }
     default:
       break;
   }
@@ -332,7 +345,12 @@ function amountLine(row: DocumentRow): LineJson | undefined {
     case "owner_contribution":
     case "owner_withdrawal":
     case "diesel_sale":
+    case "coupon_purchase":
       return line("cash");
+    // Of one sheet the line says the rate it was bought at; of several no one line speaks for all.
+    case "coupon_use":
+    case "coupon_expired":
+      return lines.filter((item) => item.account === "coupon_stock").length === 1 ? line("coupon_stock") : undefined;
     default:
       return undefined;
   }
