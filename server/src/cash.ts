@@ -5,7 +5,7 @@ import type { Role } from "./accounts.js";
 import { ADVANCE_CONSTRAINTS, cancelAdvance } from "./advances.js";
 import { lockClients } from "./allocations.js";
 import { businessDay, isDay } from "./days.js";
-import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, PROMPT_AFTER_MOVE, categoryRule, fuelOfBody, proofAfterMove, requireWalletEditor, requireWalletTrip, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
+import { EXPENSE_CONSTRAINTS, LITERS, ODOMETER, PROMPT_AFTER_MOVE, categoryRule, fuelOfBody, proofAfterMove, releasePaidRequest, requireWalletEditor, requireWalletTrip, saveFuel, storedFuel, walletExpenseLines } from "./expenses.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { cashBalances, documentVersions, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
 import { requireOpeningCashFree } from "./opening.js";
@@ -745,6 +745,7 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
         if (found.expenseId !== null) await client.query("SELECT 1 FROM expenses WHERE company_id = $1 AND id = $2 FOR UPDATE", [companyId, found.expenseId]);
         if (found.trip !== null && found.hiddenAt === null) await requireWalletTrip(client, companyId, found.trip.id);
         await reverseDocument(client, { ...acting(request), documentId: id });
+        if (found.expenseId !== null && found.hiddenAt === null) await releasePaidRequest(client, companyId, found.expenseId);
         return operationOf(client, companyId, id);
       }
       // An expense of a trip changes the figures of the trip: the owner cancels it while the trip is open, the admin always.

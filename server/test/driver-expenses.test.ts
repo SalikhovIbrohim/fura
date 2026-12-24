@@ -75,6 +75,9 @@ describe("driver expenses", () => {
         fuel: null,
         hasFuelFields: false,
         hasLoadField: false,
+        country: null,
+        note: null,
+        noteRequired: false,
         editable: true,
         cancelled: false,
       });
@@ -145,6 +148,8 @@ describe("driver expenses", () => {
         proofStatus: "not_required",
         proofCount: 0,
         fuel: null,
+        country: null,
+        note: null,
         createdAt: NOON.toISOString(),
         createdBy: "Тратит",
         hiddenAt: null,
@@ -302,7 +307,8 @@ describe("driver expenses", () => {
       await refused({ truckId: trip.truckId });
       await refused({ paidFrom: "cash" });
       await refused({ proofStatus: "received" });
-      await refused({ note: "за обед" });
+      await refused({ note: "а".repeat(201) });
+      await refused({ country: "de" });
       // A category that is not there, or is another company's.
       await kit.refused(await kit.postExpense(driver.cookie, kit.expenseBody(999_999_999)), 404, "not_found");
       const other = await kit.newCompany("Other");
@@ -1170,7 +1176,7 @@ describe("driver expenses", () => {
         ["Другое", []],
       ]);
       const fuel = options.categories[0]!;
-      expect(fuel.subcategories[0]).toEqual({ id: await kit.categoryId(company, "Дизель"), nameRu: "Дизель", nameUz: expect.any(String), scope: "trip", proof: "photo_or_video", hasFuelFields: true, hasLoadField: false });
+      expect(fuel.subcategories[0]).toEqual({ id: await kit.categoryId(company, "Дизель"), nameRu: "Дизель", nameUz: expect.any(String), scope: "trip", proof: "photo_or_video", hasFuelFields: true, hasLoadField: false, countries: [], noteRequired: false });
       // A category that has subcategories is a heading: it has no settings of its own in the answer.
       expect(Object.keys(fuel).sort()).toEqual(["id", "nameRu", "nameUz", "subcategories"]);
       expect(options.categories.find((category) => category.nameRu === "Комиссия диспетчера")).toMatchObject({ hasLoadField: true, scope: "trip", proof: "none" });

@@ -143,6 +143,7 @@ describe("advances and the driver's wallet", () => {
         amountMinor: "70000",
         usdMinor: "70000",
         status: "pending",
+        deniedAt: null,
         issuedAt: NOON.toISOString(),
         issuedBy: "Владелец",
         confirmedAt: null,
@@ -159,7 +160,7 @@ describe("advances and the driver's wallet", () => {
       ]);
       // The driver sees it waiting, with who handed it out; his wallet does not have it yet.
       const mine = await kit.myWallet(driver.cookie);
-      expect(mine.advances.find((advance) => advance.id === body.id)).toEqual({ id: body.id, issueDocumentId: body.documentId, currency: "USD", amountMinor: "70000", status: "pending", issuedOn: TODAY, issuedAt: NOON.toISOString(), issuedBy: "Владелец", confirmedAt: null, tripNumber: null });
+      expect(mine.advances.find((advance) => advance.id === body.id)).toEqual({ id: body.id, issueDocumentId: body.documentId, currency: "USD", amountMinor: "70000", status: "pending", issuedOn: TODAY, issuedAt: NOON.toISOString(), issuedBy: "Владелец", confirmedAt: null, denied: false, tripNumber: null });
       await kit.ok(await kit.cancelAdvance(company.owner, body.id));
     });
 
@@ -474,7 +475,7 @@ describe("advances and the driver's wallet", () => {
       const answer = await kit.ok<{ advance: MyAdvance }>(await kit.confirm(driver.cookie, body.id, confirmId), 201);
       app.setNow(NOON);
 
-      expect(answer.advance).toEqual({ id: body.id, issueDocumentId: body.documentId, currency: "USD", amountMinor: "45000", status: "confirmed", issuedOn: TODAY, issuedAt: NOON.toISOString(), issuedBy: "Владелец", confirmedAt: later.toISOString(), tripNumber: null });
+      expect(answer.advance).toEqual({ id: body.id, issueDocumentId: body.documentId, currency: "USD", amountMinor: "45000", status: "confirmed", issuedOn: TODAY, issuedAt: NOON.toISOString(), issuedBy: "Владелец", confirmedAt: later.toISOString(), denied: false, tripNumber: null });
       expect(await kit.rowOf(body.id)).toMatchObject({ confirm_document_id: confirmId, confirmed: true, confirmed_by: driver.userId });
       expect(await kit.advanceOf(company, body.id)).toMatchObject({ status: "confirmed", confirmedAt: later.toISOString(), confirmedBy: "Гайрат" });
       expect(await kit.totals(company.id, "driver_wallet", driver.id)).toEqual({ USD: ["45000", "45000"] });

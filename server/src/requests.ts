@@ -2,10 +2,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
-import { LITERS, ODOMETER, driverCategories, requireDriverCategory, saveFuel, tripInTransit, type DriverCategoryOption } from "./expenses.js";
+import { heldBy, usdOf } from "./driver-money.js";
+import { LITERS, ODOMETER, categoryRule, driverCategories, recordDriverExpense, requireDriverCategory, saveFuel, toMyExpense, tripInTransit, type DriverCategoryOption, type MyExpense } from "./expenses.js";
+import { expenseRowOf } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireActive, requireCurrency } from "./forms.js";
 import { postDocument, type Acting } from "./journal.js";
-import { Refusal, badRequest, change, notFound } from "./reference.js";
+import { askForShortfall, dropShortfall } from "./money-requests.js";
+import { Refusal, askToCheck, badRequest, change, notFound } from "./reference.js";
+import { ODOMETER_JUMP_KM, lastOdometer } from "./road.js";
 import { requireDriver, sessionDriver, type SessionDriver } from "./wallet.js";
 
 /**
@@ -23,7 +27,9 @@ import { requireDriver, sessionDriver, type SessionDriver } from "./wallet.js";
  *     On the trip he is on the road with (409 `no_trip`), in a category of mode 'request' tied to trips (409
  *     `category_not_allowed`); the litres and the odometer exactly when the category has the fuel fields (400). The
  *     same id sent again answers the request as it stands.
- *   POST /api/me/payment-requests/:id/cancel   a request of his that is still pending (409 `wrong_status`).
+ *   POST /api/me/payment-requests/:id/cancel   a request of his that is not paid yet (409 `wrong_status`).
+ *   POST /api/me/payment-requests/:id/pay      { documentId, expenseId, amountMinor, litersMilli?, checked? }
+ *     approved -> paid from his own wallet (driver.ts has the route; docs/spec.md, section 20).
  *
  * THE OWNER AND THE ADMIN
  *   GET  /api/payment-requests?status=pending|approved|rejected|cancelled|paid   (default: pending and approved)
@@ -136,7 +142,7 @@ const CREATE_BODY = {
   type: "object",
   required: ["id", "categoryId", "currency", "amountMinor"],
   additionalProperties: false,
-  properties: { id: UUID, categoryId: { type: "integer", minimum: 1 }, supplierId: { type: "integer", minimum: 1 }, currency: CURRENCY, amountMinor: AMOUNT, litersMilli: LITERS, odometerKm: ODOMETER },
+  properties: { id: UUID, categoryId: { type: "integer", minimum: 1 }, supplierId: { type: "integer", minimum: 1 }, currency: CURRENCY, amountMinor: AMOUNT, litersMilli: LITERS, odometerKm: ODOMETER, checked: { type: "boolean" } },
 } as const;
 const PAY_BODY = {
   type: "object",
@@ -147,15 +153,56 @@ const PAY_BODY = {
 const UUID_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
 const LIST_QUERY = { type: "object", additionalProperties: false, properties: { status: { type: "string", enum: REQUEST_STATUSES } } } as const;
 
-type CreateBody = { id: string; categoryId: number; supplierId?: number; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number };
+type CreateBody = { id: string; categoryId: number; supplierId?: number; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number; checked?: boolean };
 type PayBody = { documentId: string; expenseId: string; docDate: string; currency?: string; amountMinor?: string; litersMilli?: string };
 
-const CONSTRAINTS: Record<string, Refusal> = {
-  ...DOCUMENT_CONSTRAINTS,
+export const REQUEST_CONSTRAINTS: Record<string, Refusal> = {
   payment_requests_status_step: conflict("wrong_status"),
   payment_requests_immutable: conflict("wrong_status"),
   payment_requests_pkey: conflict("id_conflict"),
 };
+const CONSTRAINTS: Record<string, Refusal> = { ...DOCUMENT_CONSTRAINTS, ...REQUEST_CONSTRAINTS };
+
+/** A litre dearer than this (three dollars) is asked about, US cents. */
+const LITER_USD_MINOR = 300n;
+/** More than this is asked about when nobody has said what the tanks of the truck hold. */
+const TANKS_UNKNOWN_LITERS = 1_500;
+/** What was paid further than this from what the owner agreed to is asked about, per cent. */
+const PAID_APART_PERCENT = 20n;
+
+/** Whether the litres are more than the tanks of the truck hold. */
+async function aboveTanks(client: pg.PoolClient, companyId: string, truckId: string, litersMilli: string): Promise<boolean> {
+  const truck = await client.query<{ tank_liters: number | null }>("SELECT tank_liters FROM trucks WHERE company_id = $1 AND id = $2", [companyId, truckId]);
+  return BigInt(litersMilli) > BigInt(truck.rows[0]?.tank_liters ?? TANKS_UNKNOWN_LITERS) * 1000n;
+}
+
+/**
+ * What the driver's form asks about before a request is written; only a request that carries `checked` is asked (an
+ * entry kept in the phone without a connection has been made already). An odometer below the last one of the trip is
+ * no reading of it (409 `odometer_below`); the rest is confirmed once more (409 `check`): more litres than the tanks
+ * hold (`liters`), a litre above three dollars (`price`), a jump of the odometer (`odometer`), a second crossing on
+ * the same trip (`again`).
+ */
+async function checkRequest(client: pg.PoolClient, acting: Acting, trip: { id: string; truckId: string }, body: CreateBody): Promise<void> {
+  if (body.checked === undefined) return;
+  const companyId = String(acting.companyId);
+  if (body.litersMilli === undefined || body.odometerKm === undefined) {
+    const before = await client.query("SELECT 1 FROM payment_requests WHERE company_id = $1 AND trip_id = $2 AND category_id = $3 AND status NOT IN ('rejected', 'cancelled') LIMIT 1", [companyId, trip.id, body.categoryId]);
+    askToCheck([before.rowCount !== 0 && "again"], body.checked);
+    return;
+  }
+  const last = await lastOdometer(client, companyId, trip.id);
+  if (body.odometerKm < last) throw conflict("odometer_below");
+  const usd = await usdOf(client, companyId, body.currency, BigInt(body.amountMinor), businessDay(acting.at, acting.timeZone));
+  askToCheck(
+    [
+      (await aboveTanks(client, companyId, trip.truckId, body.litersMilli)) && "liters",
+      usd * 1000n > LITER_USD_MINOR * BigInt(body.litersMilli) && "price",
+      last > 0 && body.odometerKm - last > ODOMETER_JUMP_KM && "odometer",
+    ],
+    body.checked,
+  );
+}
 
 /** The driver asks: see the top of this file. Answers the request and whether this call wrote it. */
 export async function createRequest(client: pg.PoolClient, acting: Acting, driver: SessionDriver, body: CreateBody): Promise<{ created: boolean; request: PaymentRequest }> {
@@ -173,6 +220,7 @@ export async function createRequest(client: pg.PoolClient, acting: Acting, drive
   const fuel = body.litersMilli !== undefined || body.odometerKm !== undefined;
   if (rule.hasFuelFields !== (body.litersMilli !== undefined && body.odometerKm !== undefined) || (!rule.hasFuelFields && fuel)) throw badRequest();
   await requireCurrency(client, companyId, body.currency);
+  await checkRequest(client, acting, trip, body);
   await client.query(
     `INSERT INTO payment_requests (id, company_id, driver_id, trip_id, truck_id, category_id, supplier_id, currency_code, amount_minor, liters_milli, odometer_km, created_at, created_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
@@ -181,11 +229,11 @@ export async function createRequest(client: pg.PoolClient, acting: Acting, drive
   return { created: true, request: (await requestOf(client, companyId, body.id))! };
 }
 
-type Locked = { id: string; status: RequestStatus; driver_id: string; trip_id: string; truck_id: string; category_id: string; currency_code: string; amount_minor: string; liters_milli: string | null; odometer_km: number | null; expense_id: string | null };
+type Locked = { id: string; status: RequestStatus; driver_id: string; trip_id: string; truck_id: string; category_id: string; supplier_id: string | null; currency_code: string; amount_minor: string; liters_milli: string | null; odometer_km: number | null; expense_id: string | null };
 
 async function lockRequest(client: pg.PoolClient, companyId: string, id: string): Promise<Locked> {
   const found = await client.query<Locked>(
-    "SELECT id, status, driver_id, trip_id, truck_id, category_id, currency_code, amount_minor::text AS amount_minor, liters_milli::text AS liters_milli, odometer_km, expense_id FROM payment_requests WHERE company_id = $1 AND id = $2 FOR UPDATE",
+    "SELECT id, status, driver_id, trip_id, truck_id, category_id, supplier_id, currency_code, amount_minor::text AS amount_minor, liters_milli::text AS liters_milli, odometer_km, expense_id FROM payment_requests WHERE company_id = $1 AND id = $2 FOR UPDATE",
     [companyId, id],
   );
   if (!found.rows[0]) throw notFound();
@@ -195,13 +243,80 @@ async function lockRequest(client: pg.PoolClient, companyId: string, id: string)
 /** A step of the decision: pending -> approved, pending | approved -> rejected, pending -> cancelled (the driver). Asked again in the status it leads to, it answers quietly. */
 async function step(client: pg.PoolClient, acting: Acting, id: string, to: "approved" | "rejected" | "cancelled", from: readonly RequestStatus[], driverId?: string): Promise<PaymentRequest> {
   const companyId = String(acting.companyId);
+  // The driver before the request: what his wallet lacks is weighed below, one approval after the other.
+  await client.query("SELECT 1 FROM drivers d JOIN payment_requests r ON r.company_id = d.company_id AND r.driver_id = d.id WHERE r.company_id = $1 AND r.id = $2 FOR NO KEY UPDATE OF d", [companyId, id]);
   const locked = await lockRequest(client, companyId, id);
   if (driverId !== undefined && locked.driver_id !== driverId) throw notFound();
   if (locked.status !== to) {
     if (!from.includes(locked.status)) throw conflict("wrong_status");
     await client.query("UPDATE payment_requests SET status = $3, decided_at = $4, decided_by = $5 WHERE company_id = $1 AND id = $2", [companyId, id, to, acting.at, acting.actor]);
+    // The driver pays himself; what an intermediary paid takes nothing from his wallet.
+    if (to !== "approved") await dropShortfall(client, acting, id);
+    else if (locked.supplier_id === null) await askForShortfall(client, acting, { id, driverId: locked.driver_id, tripId: locked.trip_id, categoryId: locked.category_id, currency: locked.currency_code, amountMinor: locked.amount_minor });
   }
   return (await requestOf(client, companyId, id))!;
+}
+
+export type DriverPayBody = { documentId: string; expenseId: string; amountMinor: string; litersMilli?: string; checked?: boolean };
+
+/**
+ * The driver has paid what the owner agreed to: an expense of the trip from his wallet, today, in the currency asked,
+ * for the amount and the litres he says. 409 `check`: more litres than the tanks hold (`liters`), an amount more than
+ * a fifth away from the one agreed (`amount`), more than he holds (`overdraft`).
+ */
+export async function payOwnRequest(client: pg.PoolClient, acting: Acting, driverId: string, id: string, body: DriverPayBody): Promise<{ created: boolean; request: PaymentRequest; expense: MyExpense }> {
+  const companyId = String(acting.companyId);
+  const locked = await lockRequest(client, companyId, id);
+  if (locked.driver_id !== driverId || locked.supplier_id !== null) throw notFound();
+  const today = businessDay(acting.at, acting.timeZone);
+  if (locked.status === "paid") {
+    // The same "I paid" again (its answer was lost): it names the expense the first one wrote.
+    if (locked.expense_id !== body.expenseId) throw conflict("wrong_status");
+    const row = await expenseRowOf(client, companyId, body.expenseId);
+    if (row?.driver_id !== driverId) throw conflict("wrong_status");
+    return { created: false, request: (await requestOf(client, companyId, id))!, expense: toMyExpense(row, today) };
+  }
+  if (locked.status !== "approved") throw conflict("wrong_status");
+  const trip = await tripInTransit(client, companyId, driverId, true);
+  if (trip?.id !== locked.trip_id) throw conflict("no_trip");
+  const rule = await categoryRule(client, companyId, locked.category_id, true);
+  const liters = body.litersMilli ?? locked.liters_milli;
+  const amount = BigInt(body.amountMinor);
+  const agreed = BigInt(locked.amount_minor);
+  askToCheck(
+    [
+      liters !== null && (await aboveTanks(client, companyId, locked.truck_id, liters)) && "liters",
+      (amount > agreed ? amount - agreed : agreed - amount) * 100n > agreed * PAID_APART_PERCENT && "amount",
+      amount > (await heldBy(client, companyId, driverId, locked.currency_code)) && "overdraft",
+    ],
+    body.checked,
+  );
+  const { created, expense } = await recordDriverExpense(
+    client,
+    acting,
+    driverId,
+    {
+      id: body.expenseId,
+      documentId: body.documentId,
+      categoryId: Number(locked.category_id),
+      docDate: today,
+      currency: locked.currency_code,
+      amountMinor: body.amountMinor,
+      ...(rule!.hasFuelFields && liters !== null && locked.odometer_km !== null ? { litersMilli: liters, odometerKm: locked.odometer_km } : {}),
+    },
+    rule!.driverMode,
+  );
+  if (!created) throw conflict("id_conflict");
+  await client.query("UPDATE payment_requests SET status = 'paid', expense_id = $3 WHERE company_id = $1 AND id = $2", [companyId, id, body.expenseId]);
+  // Paid without what was asked for it: money that nobody has handed out yet is not needed any more.
+  await dropShortfall(client, acting, id);
+  return { created: true, request: (await requestOf(client, companyId, id))!, expense };
+}
+
+/** The trip is over: what was asked for on it and not paid is off (closing.ts). The debts to intermediaries stay. */
+export async function endPaymentRequests(client: pg.PoolClient, acting: Acting, tripId: string): Promise<void> {
+  if ((await client.query<{ there: boolean }>("SELECT to_regclass('money_requests') IS NOT NULL AS there")).rows[0]!.there === false) return;
+  await client.query("UPDATE payment_requests SET status = 'cancelled', decided_at = $3, decided_by = $4 WHERE company_id = $1 AND trip_id = $2 AND supplier_id IS NULL AND status IN ('pending', 'approved')", [acting.companyId, tripId, acting.at, acting.actor]);
 }
 
 /** The owner says the request is paid: the expense of the desk is written. See the top of this file. */
@@ -369,7 +484,7 @@ export async function registerRequests(app: FastifyInstance, options: RequestRou
   app.post<{ Params: { id: string } }>("/api/me/payment-requests/:id/cancel", { ...drivers, schema: { params: UUID_PARAMS } }, async (request, reply) => {
     const result = await act(request, reply, async (client) => {
       const driver = await sessionDriver(client, request.auth, { lock: true });
-      return step(client, acting(request), request.params.id, "cancelled", ["pending"], String(driver.id));
+      return step(client, acting(request), request.params.id, "cancelled", ["pending", "approved"], String(driver.id));
     });
     if (reply.sent || !result) return reply;
     return { request: result };

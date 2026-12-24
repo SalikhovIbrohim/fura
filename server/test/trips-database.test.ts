@@ -881,6 +881,8 @@ describe("the database of trips and loads", () => {
         "expenses_trip_fkey",
         "expenses_trip_truck_fkey",
         "loads_trip_fkey",
+        // The money a driver asks for names the trip of that driver (migration 0022).
+        "money_requests_trip_driver_fkey",
         // A notification of an owner names the trip that was closed, or the load that is not paid (ticket 18).
         "notifications_load_fkey",
         "notifications_trip_fkey",
@@ -890,6 +892,8 @@ describe("the database of trips and loads", () => {
         // A request for payment names the trip of its driver and that trip's truck (ticket 23).
         "payment_requests_trip_driver_fkey",
         "payment_requests_trip_truck_fkey",
+        // A mark of a driver names his trip (migration 0023).
+        "trip_marks_trip_driver_fkey",
       ]);
       // Each starts with the company on both sides, and none follows a change or a deletion of what it references.
       for (const key of keys.rows) {

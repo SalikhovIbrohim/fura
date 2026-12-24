@@ -55,9 +55,21 @@ export class Refusal extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    /** More of the answer, beside the code: machine words and figures, never a text for a person. */
+    readonly details: Record<string, unknown> = {},
   ) {
     super(code);
   }
+}
+
+/**
+ * "Is that right?": what a driver typed is possible and unusual (a litre at ten dollars, an odometer 8 000 km on). The
+ * first press is refused with 409 `check` and the list of what to look at; the form shows it and sends the same request
+ * with `checked: true`. Nothing to look at, or looked at already: the request goes on.
+ */
+export function askToCheck(checks: ReadonlyArray<string | false | null | undefined>, checked: boolean | undefined): void {
+  const open = checks.filter((item): item is string => typeof item === "string");
+  if (open.length > 0 && checked !== true) throw new Refusal(409, "check", { checks: open });
 }
 
 /** The value is not acceptable (a blank name, say): the request is a bad one. */
@@ -168,7 +180,7 @@ export async function change<Result>(
     const constraint = (error as { constraint?: unknown }).constraint;
     const refusal = error instanceof Refusal ? error : typeof constraint === "string" ? (constraints[constraint] ?? EVERYWHERE[constraint]) : undefined;
     if (!refusal) throw error;
-    await reply.code(refusal.status).send({ error: refusal.code });
+    await reply.code(refusal.status).send({ error: refusal.code, ...refusal.details });
     return undefined;
   }
 }

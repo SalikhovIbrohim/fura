@@ -2,12 +2,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
+import { heldBy, usdOf } from "./driver-money.js";
 import { exchangeRowOf, exchangesWhere, rateOfRow, toExchange, type Exchange, type ExchangeRate, type ExchangeRow } from "./exchange-view.js";
 import { driverMayChange } from "./expense-view.js";
 import { BEFORE_PATTERN, earliestDriverDay, pageOf, tripInTransit } from "./expenses.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
 import { correctionDays, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
-import { Refusal, badRequest, change, idOf, notFound } from "./reference.js";
+import { Refusal, askToCheck, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, type TripRef } from "./trips.js";
 
 /**
@@ -46,9 +47,9 @@ export const EXCHANGES_PAGE_MAX = 200;
 
 const EXCHANGE_PROPERTIES = { documentId: UUID, docDate: DAY, fromCurrency: CURRENCY, fromAmountMinor: AMOUNT, toCurrency: CURRENCY, toAmountMinor: AMOUNT } as const;
 const EXCHANGE_REQUIRED = ["documentId", "docDate", "fromCurrency", "fromAmountMinor", "toCurrency", "toAmountMinor"];
-export const EXCHANGE_CREATE_BODY = { type: "object", required: ["id", ...EXCHANGE_REQUIRED], additionalProperties: false, properties: { id: UUID, ...EXCHANGE_PROPERTIES } } as const;
+export const EXCHANGE_CREATE_BODY = { type: "object", required: ["id", ...EXCHANGE_REQUIRED], additionalProperties: false, properties: { id: UUID, ...EXCHANGE_PROPERTIES, checked: { type: "boolean" } } } as const;
 /** The driver's correction names the document his form showed. */
-export const EXCHANGE_EDIT_BODY = { type: "object", required: [...EXCHANGE_REQUIRED, "currentDocumentId"], additionalProperties: false, properties: { ...EXCHANGE_PROPERTIES, currentDocumentId: UUID } } as const;
+export const EXCHANGE_EDIT_BODY = { type: "object", required: [...EXCHANGE_REQUIRED, "currentDocumentId"], additionalProperties: false, properties: { ...EXCHANGE_PROPERTIES, currentDocumentId: UUID, checked: { type: "boolean" } } } as const;
 /** The admin's may: then an exchange corrected since is not corrected unseen. */
 const ADMIN_EDIT_BODY = { type: "object", required: EXCHANGE_REQUIRED, additionalProperties: false, properties: { ...EXCHANGE_PROPERTIES, currentDocumentId: UUID } } as const;
 const EXCHANGE_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
@@ -61,8 +62,9 @@ const EXCHANGES_QUERY = {
 
 /** An exchange as a request says it. `documentId` is the id of the document the request writes: a new one for every correction. */
 export type ExchangeBody = { documentId: string; docDate: string; fromCurrency: string; fromAmountMinor: string; toCurrency: string; toAmountMinor: string };
-export type ExchangeCreateBody = ExchangeBody & { id: string };
-export type ExchangeEditBody = ExchangeBody & { currentDocumentId?: string };
+/** `checked` is sent by the driver's form that asks about unusual figures: see `checkFigures`. */
+export type ExchangeCreateBody = ExchangeBody & { id: string; checked?: boolean };
+export type ExchangeEditBody = ExchangeBody & { currentDocumentId?: string; checked?: boolean };
 type ExchangesQuery = { driverId?: string; tripId?: string; limit?: string; before?: string };
 
 type Queryable = pg.Pool | pg.PoolClient;
@@ -132,6 +134,24 @@ function checkBody(body: ExchangeBody): void {
   if (!isDay(body.docDate) || body.fromCurrency === body.toCurrency) throw badRequest();
 }
 
+/** A rate further than this from the rate of the day is asked about, per cent. */
+const RATE_APART_PERCENT = 10n;
+
+/**
+ * What the driver's form asks about before an exchange is written. Only a request that carries `checked` is asked: an
+ * entry kept in the phone without a connection has been made already. He cannot give more than he holds (409
+ * `not_enough`; `returned` is what a correction gives back to the wallet first), and a rate more than a tenth away
+ * from the rate of the day is confirmed once more (409 `check`, `rate`).
+ */
+async function checkFigures(client: pg.PoolClient, companyId: string, driverId: string, body: ExchangeBody & { checked?: boolean }, returned = 0n): Promise<void> {
+  if (body.checked === undefined) return;
+  if (BigInt(body.fromAmountMinor) > (await heldBy(client, companyId, driverId, body.fromCurrency)) + returned) throw conflict("not_enough");
+  const given = await usdOf(client, companyId, body.fromCurrency, BigInt(body.fromAmountMinor), body.docDate);
+  const got = await usdOf(client, companyId, body.toCurrency, BigInt(body.toAmountMinor), body.docDate);
+  const apart = given > got ? given - got : got - given;
+  askToCheck([apart * 100n > given * RATE_APART_PERCENT && "rate"], body.checked);
+}
+
 const rowOf = async (db: Queryable, companyId: string, id: string): Promise<ExchangeRow> => {
   const row = await exchangeRowOf(db, companyId, id);
   // The id is used by something that is not an exchange of this company.
@@ -188,6 +208,7 @@ export async function recordExchange(client: pg.PoolClient, acting: Acting, driv
   await requireCurrency(client, companyId, body.fromCurrency);
   await requireCurrency(client, companyId, body.toCurrency);
   if (body.docDate < earliestDriverDay(trip, today)) throw conflict("date_too_early");
+  await checkFigures(client, companyId, driverId, body);
   const posted = await postDocument(client, { ...acting, id: body.documentId, kind: "exchange", docDate: body.docDate, tripId: trip?.id ?? null, truckId: trip?.truckId ?? null, lines: exchangeLines(driverId, body, trip) });
   // The same request, sent twice at the same moment: the other one has written it.
   if (!posted.created) return sameAgain();
@@ -293,6 +314,9 @@ export async function correctExchange(client: pg.PoolClient, acting: Acting, edi
     }
     if (body.docDate < floor) throw conflict("date_too_early");
   }
+  // What he gave the first time comes back before he gives again; what he got then leaves the wallet.
+  const returned = body.fromCurrency === stored.from_currency ? BigInt(stored.from_amount_minor) : body.fromCurrency === stored.to_currency ? -BigInt(stored.to_amount_minor) : 0n;
+  await checkFigures(client, companyId, stored.driver_id, body, returned);
   // A replacement is a new document: an id that is taken is taken by something else. Said before anything is written.
   if (await documentExists(client, body.documentId)) throw conflict("id_conflict");
   const replaced = await replaceDocument(client, { ...acting, documentId: stored.document_id, document: { id: body.documentId, docDate: body.docDate, tripId: trip?.id ?? null, truckId: trip?.truckId ?? null, lines } });

@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { daysBefore } from "./days.js";
 import { idOf } from "./reference.js";
+import type { Country } from "./notes.js";
 
 /**
  * An expense as the API shows it, from the cash desk or from a driver's wallet: the one way an expense is read,
@@ -49,6 +50,9 @@ export type Expense = {
   /** How many files were sent as its proof (docs/data-model.md, 5.6: they hang on the expense, whatever was corrected). */
   proofCount: number;
   fuel: Fuel | null;
+  /** Where the driver was, and what he wrote. */
+  country: Country | null;
+  note: string | null;
   createdAt: string;
   createdBy: string | null;
   hiddenAt: string | null;
@@ -90,6 +94,9 @@ export type ExpenseRow = {
   proof_count: number;
   /** The message of the bot that asked the driver for the proof; null while the bot has not reached him. */
   bot_prompt_message_id: string | null;
+  country: Country | null;
+  note: string | null;
+  note_required: boolean;
   liters_milli: string | null;
   odometer_km: number | null;
   created_at: Date;
@@ -108,6 +115,7 @@ const EXPENSES_SQL = `
          e.truck_id, k.plate, e.load_id, e.currency_code, e.amount_minor::text AS amount_minor,
          (SELECT COALESCE(sum(x.usd_minor), 0)::text FROM entry_lines x WHERE x.document_id = e.document_id AND x.account = 'expense') AS usd_minor,
          e.proof_status, c.proof, e.bot_prompt_message_id,
+         to_jsonb(e) ->> 'country' AS country, to_jsonb(e) ->> 'note' AS note, COALESCE((to_jsonb(c) ->> 'note_required')::boolean, false) AS note_required,
          (SELECT count(*)::int FROM attachments a WHERE a.company_id = e.company_id AND a.expense_id = e.id) AS proof_count,
          f.liters_milli::text AS liters_milli, f.odometer_km,
          e.created_at, author.name AS created_by_name
@@ -166,6 +174,8 @@ export const toExpense = (row: ExpenseRow): Expense => ({
   proofStatus: row.proof_status,
   proofCount: row.proof_count,
   fuel: fuelOf(row),
+  country: row.country,
+  note: row.note,
   createdAt: row.created_at.toISOString(),
   createdBy: row.created_by_name,
   hiddenAt: row.hidden_at?.toISOString() ?? null,

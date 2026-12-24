@@ -7,8 +7,10 @@ import { DAY_PATTERN, businessDay, daysBefore, isDay } from "./days.js";
 import { DRIVER_EDIT_DAYS, categoryOf, driverMayChange, expenseRowOf, expensesWhere, fuelOf, toExpense, type Expense, type ExpenseRow, type ExpenseScope, type Fuel, type ProofStatus } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
 import { correctionDays, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, type Acting, type LineInput } from "./journal.js";
+import { noteOf, type Country } from "./notes.js";
+import { heldBy } from "./driver-money.js";
 import type { Proofs } from "./proofs.js";
-import { ID, ID_PARAMS, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
+import { ID, ID_PARAMS, Refusal, askToCheck, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireLiveLoad, type TripRef } from "./trips.js";
 
 /**
@@ -108,6 +110,9 @@ export type CategoryRule = {
   /** How a driver enters it (docs/spec.md, section 17): from his wallet, by a request, as a debt to an intermediary. */
   driverMode: DriverMode;
   systemCode: "salary" | "other" | null;
+  /** Where it is offered to a driver (empty: everywhere), and whether he must say what for (docs/spec.md, section 22). */
+  countries: Country[];
+  noteRequired: boolean;
   /** It has subcategories in use: an expense goes to one of them, not to it. */
   hasSubcategories: boolean;
 };
@@ -128,10 +133,13 @@ export async function categoryRule(db: Queryable, companyId: string, categoryId:
     has_load_field: boolean;
     driver_mode: DriverMode;
     system_code: "salary" | "other" | null;
+    countries: Country[];
+    note_required: boolean;
     has_subcategories: boolean;
   }>(
     `SELECT c.id, c.is_active, p.is_active AS parent_active, c.allow_driver, c.allow_owner, c.scope_trip, c.scope_truck, c.scope_company,
             c.proof, c.has_fuel_fields, c.has_load_field, COALESCE(to_jsonb(c) ->> 'driver_mode', 'wallet') AS driver_mode, c.system_code,
+            ARRAY(SELECT jsonb_array_elements_text(COALESCE(to_jsonb(c) -> 'countries', '[]'::jsonb))) AS countries, COALESCE((to_jsonb(c) ->> 'note_required')::boolean, false) AS note_required,
             EXISTS (SELECT 1 FROM expense_categories s WHERE s.company_id = c.company_id AND s.parent_id = c.id AND s.is_active) AS has_subcategories
        FROM expense_categories c
        LEFT JOIN expense_categories p ON p.company_id = c.company_id AND p.id = c.parent_id
@@ -154,6 +162,8 @@ export async function categoryRule(db: Queryable, companyId: string, categoryId:
     hasLoadField: row.has_load_field,
     driverMode: row.driver_mode,
     systemCode: row.system_code,
+    countries: row.countries,
+    noteRequired: row.note_required,
     hasSubcategories: row.has_subcategories,
   };
 }
@@ -343,6 +353,10 @@ export type MyExpense = {
   /** What the form of its category asks for now: the fuel fields, a load. */
   hasFuelFields: boolean;
   hasLoadField: boolean;
+  /** Where he was, and what he wrote. */
+  country: Country | null;
+  note: string | null;
+  noteRequired: boolean;
   editable: boolean;
   cancelled: boolean;
 };
@@ -366,6 +380,9 @@ export const toMyExpense = (row: ExpenseRow, today: string): MyExpense => ({
   fuel: fuelOf(row),
   hasFuelFields: row.has_fuel_fields,
   hasLoadField: row.has_load_field,
+  country: row.country,
+  note: row.note,
+  noteRequired: row.note_required,
   editable: driverMayChange({ hiddenAt: row.hidden_at, tripId: row.trip_id, tripStatus: row.trip_status, docDate: row.doc_date }, today),
   cancelled: row.hidden_at !== null,
 });
@@ -410,6 +427,14 @@ export type DriverExpenseBody = {
   litersMilli?: string;
   odometerKm?: number;
   loadId?: string | null;
+  /** Where he was, and what he wrote. */
+  country?: Country;
+  note?: string;
+  /**
+   * Sent by the forms that ask about unusual amounts: false at first, true once he has looked. A request without it
+   * (an entry kept in the phone without a connection, an older form) is not asked about.
+   */
+  checked?: boolean;
 };
 
 /** A correction: the same fields without the id of the expense, with the document the form showed as the current one. */
@@ -431,9 +456,10 @@ const shownTo = async (db: Queryable, companyId: string, id: string, today: stri
 
 /**
  * The driver records an expense from his wallet: see the top of this file. `driver` is the driver of the session.
- * Answers the expense and whether this call wrote it: a request sent twice is stored once.
+ * Answers the expense and whether this call wrote it: a request sent twice is stored once. `mode` is how its category
+ * is entered: his own expenses are of mode 'wallet', the payment of what the owner has agreed to of the mode of the request.
  */
-export async function recordDriverExpense(client: pg.PoolClient, acting: Acting, driverId: string, body: DriverExpenseBody): Promise<{ created: boolean; expense: MyExpense }> {
+export async function recordDriverExpense(client: pg.PoolClient, acting: Acting, driverId: string, body: DriverExpenseBody, mode: DriverMode = "wallet"): Promise<{ created: boolean; expense: MyExpense }> {
   const companyId = String(acting.companyId);
   const today = businessDay(acting.at, acting.timeZone);
   if (!isDay(body.docDate)) throw badRequest();
@@ -457,7 +483,7 @@ export async function recordDriverExpense(client: pg.PoolClient, acting: Acting,
   }
 
   const trip = await tripInTransit(client, companyId, driverId, true);
-  const rule = await requireDriverCategory(client, companyId, body.categoryId);
+  const rule = await requireDriverCategory(client, companyId, body.categoryId, mode);
   const place = placeOf(rule, trip);
   if (!place) throw conflict("no_trip");
   await requireCurrency(client, companyId, body.currency);
@@ -466,6 +492,8 @@ export async function recordDriverExpense(client: pg.PoolClient, acting: Acting,
   if ((place.scope === "trip" && rule.hasLoadField) !== (loadId !== null)) throw badRequest();
   if (loadId !== null) await requireLiveLoad(client, companyId, place.tripId!, loadId);
   if (body.docDate < earliestDriverDay(trip, today)) throw conflict("date_too_early");
+  const note = noteOf(body.note, rule.noteRequired && body.checked !== undefined);
+  if (body.checked !== undefined) askToCheck([BigInt(body.amountMinor) > (await heldBy(client, companyId, driverId, body.currency)) && "overdraft"], body.checked);
 
   const posted = await postDocument(client, { ...acting, id: body.documentId, kind: "driver_expense", docDate: body.docDate, tripId: place.tripId, truckId: place.truckId, lines: walletExpenseLines(input, { ...place, loadId }) });
   // The same request, sent twice at the same moment: the other one has written it.
@@ -479,6 +507,7 @@ export async function recordDriverExpense(client: pg.PoolClient, acting: Acting,
   // The id of the expense is taken, by another expense: the document just written is not kept either.
   if (inserted.rowCount !== 1) throw conflict("id_conflict");
   if (fuel !== null) await saveFuel(client, acting, body.id, fuel);
+  if (body.country !== undefined || note !== null) await client.query("UPDATE expenses SET country = $3, note = $4 WHERE company_id = $1 AND id = $2", [companyId, body.id, body.country ?? null, note]);
   return { created: true, expense: await shownTo(client, companyId, body.id, today) };
 }
 
@@ -550,6 +579,8 @@ export async function correctDriverExpense(client: pg.PoolClient, acting: Acting
     if (!kept) throw notFound();
     rule = kept;
   } else {
+    // What paid a request of his stays what he asked for: the wrong one is cancelled, and the request waits again.
+    if (await paidRequestOf(client, companyId, expenseId)) throw conflict("category_not_allowed");
     rule = await requireDriverCategory(client, companyId, body.categoryId);
     const moved = placeOf(rule, road);
     if (!moved) throw conflict("no_trip");
@@ -588,6 +619,11 @@ export async function correctDriverExpense(client: pg.PoolClient, acting: Acting
     );
   }
   if (fuel !== null) await saveFuel(client, acting, expenseId, fuel);
+  // The words are the entry's as well; a form that knows nothing of them leaves them as they are.
+  if (body.note !== undefined || body.country !== undefined) {
+    const note = noteOf(body.note, rule.noteRequired);
+    await client.query("UPDATE expenses SET country = COALESCE($3, country), note = $4 WHERE company_id = $1 AND id = $2 AND (country, note) IS DISTINCT FROM (COALESCE($3, country), $4)", [companyId, expenseId, body.country ?? null, note]);
+  }
   return shownTo(client, companyId, expenseId, today);
 }
 
@@ -606,7 +642,25 @@ export async function cancelDriverExpense(client: pg.PoolClient, acting: Acting,
   requireUnlocked(stored, trip, today);
   if (stored.document_id !== currentDocumentId) throw conflict("changed");
   await reverseDocument(client, { ...acting, documentId: stored.document_id });
+  await releasePaidRequest(client, companyId, expenseId);
   return shownTo(client, companyId, expenseId, today);
+}
+
+/** The request for payment an expense of a wallet paid (requests.ts), or null. */
+async function paidRequestOf(client: pg.PoolClient, companyId: string, expenseId: string): Promise<{ id: string; onRoad: boolean } | null> {
+  // A database that is being updated may have no requests yet.
+  if ((await client.query<{ there: boolean }>("SELECT to_regclass('payment_requests') IS NOT NULL AS there")).rows[0]!.there === false) return null;
+  const found = await client.query<{ id: string; status: string }>(
+    "SELECT r.id, t.status FROM payment_requests r JOIN trips t ON t.company_id = r.company_id AND t.id = r.trip_id WHERE r.company_id = $1 AND r.expense_id = $2 FOR UPDATE OF r",
+    [companyId, expenseId],
+  );
+  return found.rows[0] ? { id: found.rows[0].id, onRoad: found.rows[0].status === "in_transit" } : null;
+}
+
+/** An expense that paid a request is cancelled: the request waits to be paid again, or, its trip over, is closed. */
+export async function releasePaidRequest(client: pg.PoolClient, companyId: string, expenseId: string): Promise<void> {
+  const request = await paidRequestOf(client, companyId, expenseId);
+  if (request) await client.query("UPDATE payment_requests SET status = $3, expense_id = NULL WHERE company_id = $1 AND id = $2", [companyId, request.id, request.onRoad ? "approved" : "cancelled"]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -686,6 +740,9 @@ type OptionCategory = {
   proof: Proof;
   hasFuelFields: boolean;
   hasLoadField: boolean;
+  /** The countries it is offered in (none named: all of them); the form leaves the others out. */
+  countries: Country[];
+  noteRequired: boolean;
 };
 
 /**
@@ -710,9 +767,12 @@ export async function driverCategories(db: Queryable, companyId: string, trip: P
     has_load_field: boolean;
     driver_mode: DriverMode;
     system_code: string | null;
+    countries: Country[];
+    note_required: boolean;
   }>(
     `SELECT id, parent_id, name_ru, name_uz, allow_driver, scope_trip, scope_truck, scope_company, proof, has_fuel_fields, has_load_field,
-            COALESCE(to_jsonb(c) ->> 'driver_mode', 'wallet') AS driver_mode, system_code
+            COALESCE(to_jsonb(c) ->> 'driver_mode', 'wallet') AS driver_mode, system_code,
+            ARRAY(SELECT jsonb_array_elements_text(COALESCE(to_jsonb(c) -> 'countries', '[]'::jsonb))) AS countries, COALESCE((to_jsonb(c) ->> 'note_required')::boolean, false) AS note_required
        FROM expense_categories c
       WHERE company_id = $1 AND is_active
       ORDER BY (system_code IS NOT NULL), id`,
@@ -722,7 +782,7 @@ export async function driverCategories(db: Queryable, companyId: string, trip: P
   const leaf = (row: Row): OptionCategory | null => {
     const place = placeOf({ scopeTrip: row.scope_trip, scopeTruck: row.scope_truck, scopeCompany: row.scope_company }, trip);
     if (!row.allow_driver || row.system_code === "salary" || row.driver_mode !== mode || !place) return null;
-    return { id: idOf(row.id), nameRu: row.name_ru, nameUz: row.name_uz, scope: place.scope, proof: row.proof, hasFuelFields: row.has_fuel_fields, hasLoadField: row.has_load_field };
+    return { id: idOf(row.id), nameRu: row.name_ru, nameUz: row.name_uz, scope: place.scope, proof: row.proof, hasFuelFields: row.has_fuel_fields, hasLoadField: row.has_load_field, countries: row.countries, noteRequired: row.note_required };
   };
   const options: DriverCategoryOption[] = [];
   for (const category of rows.rows.filter((row) => row.parent_id === null)) {

@@ -8,7 +8,10 @@ import { ID, MAX_MINOR, NAME, Refusal, cleanName, createBody, idOf, minorToNumbe
 export const TRAILER_TYPES = ["tent", "ref"] as const;
 export type TrailerType = (typeof TRAILER_TYPES)[number];
 
-export type Truck = { id: number; plate: string; trailerType: TrailerType; isActive: boolean };
+/** The most the tanks of one truck may hold, litres. */
+export const TANK_MAX_LITERS = 5_000;
+
+export type Truck = { id: number; plate: string; trailerType: TrailerType; tankLiters: number | null; isActive: boolean };
 /**
  * A driver's card. `userId` is the member (a Telegram account with the role "driver") who signs in as this driver,
  * with the name the company gives that member; both null while the card has no account.
@@ -33,7 +36,7 @@ const PHONE = { anyOf: [{ type: "string", maxLength: 32, pattern: "^[0-9+() -]*$
 /** A phone as it is stored: without the spaces around it, and none at all when nothing was typed. */
 const cleanPhone = (value: string | null): string | null => (value === null || value.trim() === "" ? null : value.trim());
 
-type TruckBody = { plate?: string; trailerType?: TrailerType; isActive?: boolean };
+type TruckBody = { plate?: string; trailerType?: TrailerType; tankLiters?: number | null; isActive?: boolean };
 type DriverBody = { name?: string; phone?: string | null; defaultSalaryMinor?: number; userId?: number | null; isActive?: boolean };
 type ClientBody = { name?: string; phone?: string | null; isActive?: boolean };
 type SupplierBody = ClientBody;
@@ -59,20 +62,21 @@ async function checkDriverLink(client: pg.PoolClient, companyId: string, columns
 export async function registerFleet(app: FastifyInstance, options: { pool: pg.Pool }) {
   const { pool } = options;
 
-  const truckProperties = { plate: PLATE, trailerType: { type: "string", enum: TRAILER_TYPES } };
-  registerList<{ id: string; plate: string; trailer_type: TrailerType; is_active: boolean }, Truck, TruckBody>(app, pool, {
+  const truckProperties = { plate: PLATE, trailerType: { type: "string", enum: TRAILER_TYPES }, tankLiters: { anyOf: [{ type: "integer", minimum: 1, maximum: TANK_MAX_LITERS }, { type: "null" }] } };
+  registerList<{ id: string; plate: string; trailer_type: TrailerType; tank_liters: number | null; is_active: boolean }, Truck, TruckBody>(app, pool, {
     path: "/api/trucks",
     plural: "trucks",
     singular: "truck",
     table: "trucks",
-    select: "SELECT t.id, t.plate, t.trailer_type, t.is_active FROM trucks t",
+    select: "SELECT t.id, t.plate, t.trailer_type, (to_jsonb(t) ->> 'tank_liters')::int AS tank_liters, t.is_active FROM trucks t",
     orderBy: "t.is_active DESC, upper(t.plate), t.id",
-    toItem: (row) => ({ id: idOf(row.id), plate: row.plate, trailerType: row.trailer_type, isActive: row.is_active }),
+    toItem: (row) => ({ id: idOf(row.id), plate: row.plate, trailerType: row.trailer_type, tankLiters: row.tank_liters, isActive: row.is_active }),
     createBody: createBody(truckProperties, ["plate", "trailerType"]),
     patchBody: patchBody(truckProperties),
     toColumns: (body) => ({
       ...(body.plate !== undefined && { plate: cleanName(body.plate) }),
       ...(body.trailerType !== undefined && { trailer_type: body.trailerType }),
+      ...(body.tankLiters !== undefined && { tank_liters: body.tankLiters }),
       ...(body.isActive !== undefined && { is_active: body.isActive }),
     }),
     // The same plate again, whatever the case of its letters and the spaces in it.

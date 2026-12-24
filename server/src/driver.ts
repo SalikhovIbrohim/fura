@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { ADVANCE_CONSTRAINTS, advanceOf, confirmAdvance, pendingAdvances, type Advance } from "./advances.js";
-import { CLOSE_BODY, CLOSING_CONSTRAINTS, MY_TRIPS_PAGE_MAX, SALARY_PAGE_MAX, SALARY_QUERY, closeOwnTrip, driverTrip, driverTrips, salaryEntries, salaryOf } from "./closing.js";
+import { CLOSING_CONSTRAINTS, DRIVER_CLOSE_BODY, MY_TRIPS_PAGE_MAX, SALARY_PAGE_MAX, SALARY_QUERY, closeOwnTrip, driverTrip, driverTrips, salaryEntries, salaryOf, type DriverCloseBody } from "./closing.js";
 import { businessDay, daysBefore, isDay } from "./days.js";
 import { EXCHANGE_CONSTRAINTS, EXCHANGE_CREATE_BODY, EXCHANGE_EDIT_BODY, EXCHANGES_PAGE_MAX, cancelExchange, correctExchange, driverExchanges, recordExchange, toMyExchange, type ExchangeCreateBody, type ExchangeEditBody } from "./exchanges.js";
 import {
@@ -28,7 +28,10 @@ import { expensesWhere } from "./expense-view.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal, requireActive } from "./forms.js";
 import type { Acting } from "./journal.js";
 import { effectiveRates } from "./rates.js";
+import { COUNTRIES, NOTE } from "./notes.js";
 import type { Proofs } from "./proofs.js";
+import { REQUEST_CONSTRAINTS, payOwnRequest, type DriverPayBody } from "./requests.js";
+import { PLACE, markDeparture, type Place } from "./road.js";
 import { ID, ID_PARAMS, Refusal, badRequest, change, notFound } from "./reference.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDriver, walletMovements, walletOf, type SessionDriver } from "./wallet.js";
 
@@ -62,12 +65,13 @@ import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDri
 const CONFIRM_BODY = { type: "object", required: ["documentId", "issueDocumentId"], additionalProperties: false, properties: { documentId: UUID, issueDocumentId: UUID } } as const;
 const ADVANCE_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
 const FORM_PARAMS = { type: "object", required: ["id"], properties: { id: UUID } } as const;
-const EXPENSE_PROPERTIES = { documentId: UUID, categoryId: ID, docDate: DAY, currency: CURRENCY, amountMinor: AMOUNT, litersMilli: LITERS, odometerKm: ODOMETER, loadId: { anyOf: [UUID, { type: "null" }] } } as const;
+const EXPENSE_PROPERTIES = { documentId: UUID, categoryId: ID, docDate: DAY, currency: CURRENCY, amountMinor: AMOUNT, litersMilli: LITERS, odometerKm: ODOMETER, loadId: { anyOf: [UUID, { type: "null" }] }, country: { type: "string", enum: COUNTRIES }, note: NOTE, checked: { type: "boolean" } } as const;
 const EXPENSE_REQUIRED = ["documentId", "categoryId", "docDate", "currency", "amountMinor"];
 // No driver in either: the driver is the one of the session. `id` is the id of the expense, which stays when it is corrected.
 const EXPENSE_CREATE_BODY = { type: "object", required: ["id", ...EXPENSE_REQUIRED], additionalProperties: false, properties: { id: UUID, ...EXPENSE_PROPERTIES } } as const;
 // `currentDocumentId` is the document the form showed: the driver changes what he saw.
 const EXPENSE_EDIT_BODY = { type: "object", required: [...EXPENSE_REQUIRED, "currentDocumentId"], additionalProperties: false, properties: { ...EXPENSE_PROPERTIES, currentDocumentId: UUID } } as const;
+const PAY_BODY = { type: "object", required: ["documentId", "expenseId", "amountMinor"], additionalProperties: false, properties: { documentId: UUID, expenseId: UUID, amountMinor: AMOUNT, litersMilli: LITERS, checked: { type: "boolean" } } } as const;
 const CANCEL_BODY = { type: "object", required: ["currentDocumentId"], additionalProperties: false, properties: { currentDocumentId: UUID } } as const;
 const FORMS_QUERY = {
   type: "object",
@@ -76,6 +80,7 @@ const FORMS_QUERY = {
 } as const;
 const OPTIONS_QUERY = { type: "object", additionalProperties: false, properties: { day: DAY } } as const;
 const TRIP_BODY = { type: "object", required: ["odometerStartKm"], additionalProperties: false, properties: { odometerStartKm: ODOMETER } } as const;
+const START_BODY = { ...TRIP_BODY, properties: { odometerStartKm: ODOMETER, place: PLACE } } as const;
 const TRIPS_QUERY = { type: "object", additionalProperties: false, properties: { limit: { type: "string", pattern: "^[1-9][0-9]{0,2}$" } } } as const;
 type FormsQuery = { tripId?: string; limit?: string; before?: string };
 
@@ -105,6 +110,8 @@ export type MyAdvance = {
   issuedAt: string;
   issuedBy: string | null;
   confirmedAt: string | null;
+  /** He has said that he did not receive it. */
+  denied: boolean;
   tripNumber: number | null;
 };
 
@@ -118,6 +125,7 @@ const mine = (advance: Advance): MyAdvance => ({
   issuedAt: advance.issuedAt,
   issuedBy: advance.issuedBy,
   confirmedAt: advance.confirmedAt,
+  denied: advance.deniedAt !== null,
   tripNumber: advance.trip?.number ?? null,
 });
 
@@ -331,6 +339,14 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
     return { expense };
   });
 
+  // "I paid" (docs/spec.md, section 20): what the owner has agreed to is paid by the driver from his wallet, with what
+  // he really paid and poured. An ordinary expense of the trip; cancelled, the request waits to be paid again.
+  app.post<{ Params: { id: string }; Body: DriverPayBody }>("/api/me/payment-requests/:id/pay", { ...drivers, schema: { params: FORM_PARAMS, body: PAY_BODY } }, async (request, reply) => {
+    const result = await act(request, reply, (client, driver) => payOwnRequest(client, acting(request), driver.id, request.params.id, request.body), { ...CONSTRAINTS, ...REQUEST_CONSTRAINTS });
+    if (reply.sent || !result) return reply;
+    return reply.code(result.created ? 201 : 200).send({ request: result.request, expense: await afterWrite(request, result.expense) });
+  });
+
   // -------------------------------------------------------------------------------------------------------------
   // Exchanges
 
@@ -387,9 +403,10 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
   });
 
   // "I left Tashkent" (docs/spec.md, section 17): the trip opened for him when he closed the last one goes on the
-  // road today, with the odometer he reads now. 409 `no_trip` when none waits for him; `truck_busy` / `driver_busy`
+  // road today, with the odometer he reads now (not below the one the truck came back with: 409 `odometer_below`),
+  // and the first mark of the trip is made where he stands, when the phone says where. 409 `no_trip` when none waits for him; `truck_busy` / `driver_busy`
   // when the truck or he is on the road already (the unique indexes say it).
-  app.post<{ Body: { odometerStartKm: number } }>("/api/me/trip/start", { ...drivers, schema: { body: TRIP_BODY } }, async (request, reply) => {
+  app.post<{ Body: { odometerStartKm: number; place?: Place } }>("/api/me/trip/start", { ...drivers, schema: { body: START_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;
     const trip = await act(
       request,
@@ -408,6 +425,7 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
           businessDay(now(), timeZone),
           request.body.odometerStartKm,
         ]);
+        await markDeparture(client, acting(request), { id: next.id, truckId: next.truck_id }, driver.id, request.body.odometerStartKm, request.body.place ?? null);
         return myTrip((await tripInTransit(client, companyId, driver.id))!);
       },
       START_CONSTRAINTS,
@@ -420,13 +438,13 @@ export async function registerDriver(app: FastifyInstance, options: DriverRoutes
   // start, which must be there: 409 `odometer_start_missing`, and he enters it first). From here on his forms of the
   // trip are locked and the owner confirms it; he can be sent on a new trip at once. Asked a second time there is no
   // trip on the road to close: 409 `no_trip`, and the app reads his trips again.
-  app.post<{ Body: { odometerEndKm: number } }>("/api/me/trip/close", { ...drivers, schema: { body: CLOSE_BODY } }, async (request, reply) => {
+  app.post<{ Body: DriverCloseBody }>("/api/me/trip/close", { ...drivers, schema: { body: DRIVER_CLOSE_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;
     const trip = await act(
       request,
       reply,
       async (client, driver) => {
-        const tripId = await closeOwnTrip(client, acting(request), driver.id, request.body.odometerEndKm);
+        const tripId = await closeOwnTrip(client, acting(request), driver.id, request.body);
         return (await driverTrip(client, companyId, driver.id, tripId))!;
       },
       CLOSE_CONSTRAINTS,

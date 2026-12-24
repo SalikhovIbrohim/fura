@@ -113,6 +113,8 @@ export type Advance = {
   amountMinor: string;
   usdMinor: string;
   status: AdvanceStatus;
+  /** The driver says he has not received it. */
+  deniedAt: string | null;
   issuedAt: string;
   issuedBy: string | null;
   confirmedAt: string | null;
@@ -144,6 +146,7 @@ type AdvanceRow = {
   amount_minor: string;
   usd_minor: string;
   hidden_at: Date | null;
+  denied_at: Date | null;
   created_at: Date;
   created_by_name: string | null;
   confirmed_at: Date | null;
@@ -155,7 +158,7 @@ const ADVANCES_SQL = `
   SELECT a.id, a.issue_document_id, a.confirm_document_id, a.driver_id, dr.name AS driver_name, a.trip_id, t.number AS trip_number,
          to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date, d.seq, a.currency_code, a.amount_minor::text AS amount_minor,
          (SELECT COALESCE(sum(e.usd_minor), 0)::text FROM entry_lines e WHERE e.document_id = a.issue_document_id AND e.account = 'advance_pending') AS usd_minor,
-         d.hidden_at, a.created_at, author.name AS created_by_name, a.confirmed_at, confirmer.name AS confirmed_by_name
+         d.hidden_at, (to_jsonb(a) ->> 'denied_at')::timestamptz AS denied_at, a.created_at, author.name AS created_by_name, a.confirmed_at, confirmer.name AS confirmed_by_name
     FROM advances a
     JOIN documents d ON d.company_id = a.company_id AND d.id = a.issue_document_id
     JOIN drivers dr ON dr.company_id = a.company_id AND dr.id = a.driver_id
@@ -181,6 +184,7 @@ const toAdvance = (row: AdvanceRow): Advance => ({
   amountMinor: row.amount_minor,
   usdMinor: row.usd_minor,
   status: row.hidden_at !== null ? "cancelled" : row.confirm_document_id !== null ? "confirmed" : "pending",
+  deniedAt: row.denied_at?.toISOString() ?? null,
   issuedAt: row.created_at.toISOString(),
   issuedBy: row.created_by_name,
   confirmedAt: row.confirmed_at?.toISOString() ?? null,
@@ -220,7 +224,7 @@ type StoredAdvance = {
  * afterwards: a request that waited here for another one must see the document the other one has just pointed the
  * advance at, and whether it was reversed meanwhile.
  */
-async function lockAdvance(client: pg.PoolClient, companyId: string, id: string, driverId?: string): Promise<StoredAdvance | null> {
+export async function lockAdvance(client: pg.PoolClient, companyId: string, id: string, driverId?: string): Promise<StoredAdvance | null> {
   const found = await client.query<Omit<StoredAdvance, "doc_date" | "hidden_at">>(
     `SELECT id, driver_id, trip_id, amount_minor::text AS amount_minor, currency_code, issue_document_id, confirm_document_id
        FROM advances
@@ -294,6 +298,71 @@ export async function confirmAdvance(client: pg.PoolClient, acting: Acting, driv
   });
   await client.query("UPDATE advances SET confirm_document_id = $3, confirmed_at = $4, confirmed_by = $5 WHERE company_id = $1 AND id = $2", [companyId, advanceId, documentId, acting.at, acting.actor]);
   return true;
+}
+
+/** Dr advance_pending of the driver / Cr the cash desk, in the currency of the advance. */
+const issueLines = (body: AdvanceBody): LineInput[] => [
+  { account: "advance_pending", currency: body.currency, amountMinor: BigInt(body.amountMinor), driverId: body.driverId },
+  { account: "cash", currency: body.currency, amountMinor: -BigInt(body.amountMinor) },
+];
+
+type Place = { id: string; truckId: string } | null;
+
+/** A trip a new advance (or a corrected one) may name: open, and of this very driver. Locked FOR SHARE. */
+const requireTripOf = async (client: pg.PoolClient, companyId: string, driverId: number, tripId: number): Promise<Place> => {
+  const trip = await requireOpenTrip(client, companyId, tripId);
+  if (trip.driverId !== String(driverId)) throw conflict("trip_mismatch");
+  return trip;
+};
+
+/** The trip the driver is on the road with now, when there is one: what an advance that names no trip is tied to. */
+const tripInTransit = async (client: pg.PoolClient, companyId: string, driverId: number): Promise<Place> => {
+  const found = await client.query<{ id: string; truck_id: string }>("SELECT id, truck_id FROM trips WHERE company_id = $1 AND driver_id = $2 AND status = 'in_transit' FOR SHARE", [companyId, driverId]);
+  return found.rows[0] ? { id: found.rows[0].id, truckId: found.rows[0].truck_id } : null;
+};
+
+/**
+ * Hands money out: the issue of a new advance, out of the desk of who records it. The route of the owner and the office
+ * calls it, and the answer to a request of a driver (money-requests.ts). True when this call wrote it, false when the
+ * same request had been written before.
+ */
+export async function issueAdvance(client: pg.PoolClient, who: Acting, body: AdvanceCreateBody): Promise<boolean> {
+  const companyId = String(who.companyId);
+  if (!isDay(body.docDate)) throw badRequest();
+  // A request that is here a second time is answered with what the first one wrote, whatever has changed since.
+  const again = await getDocument(client, companyId, body.documentId);
+  let trip: Place;
+  if (again !== null) {
+    // The trip the first time found for an advance that names none is the trip of the document it wrote.
+    if (body.tripId === undefined) trip = again.tripId === null ? null : { id: again.tripId, truckId: again.truckId! };
+    else if (body.tripId === null) trip = null;
+    else {
+      trip = await findTrip(client, companyId, body.tripId);
+      if (!trip) throw notFound();
+    }
+  } else {
+    await requireActive(client, "drivers", companyId, body.driverId);
+    await requireCurrency(client, companyId, body.currency);
+    if (body.tripId === undefined) trip = await tripInTransit(client, companyId, body.driverId);
+    else trip = body.tripId === null ? null : await requireTripOf(client, companyId, body.driverId, body.tripId);
+  }
+  const posted = await postDocument(client, { ...who, id: body.documentId, kind: "advance_issue", docDate: body.docDate, tripId: trip?.id ?? null, truckId: trip?.truckId ?? null, lines: issueLines(body) });
+  if (posted.created) {
+    // The form: its own id, and the pointer at its current document of issue.
+    const inserted = await client.query(
+      `INSERT INTO advances (id, company_id, driver_id, trip_id, amount_minor, currency_code, issue_document_id, created_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT DO NOTHING`,
+      [body.id, companyId, body.driverId, trip?.id ?? null, body.amountMinor, body.currency, body.documentId, who.at, who.actor],
+    );
+    // The id of the advance is taken, by another advance: the document just written is not kept either.
+    if (inserted.rowCount !== 1) throw conflict("id_conflict");
+  } else {
+    // The document was there: the request is the same one again only if it is a version of the issue of this very advance.
+    const advance = await client.query<{ issue_document_id: string }>("SELECT issue_document_id FROM advances WHERE company_id = $1 AND id = $2", [companyId, body.id]);
+    if (!advance.rows[0] || !(await documentVersions(client, companyId, advance.rows[0].issue_document_id)).includes(body.documentId)) throw conflict("id_conflict");
+  }
+  return posted.created;
 }
 
 /**
@@ -372,27 +441,6 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
     return advance;
   };
 
-  /** Dr advance_pending of the driver / Cr the cash desk, in the currency of the advance. */
-  const issueLines = (body: AdvanceBody): LineInput[] => [
-    { account: "advance_pending", currency: body.currency, amountMinor: BigInt(body.amountMinor), driverId: body.driverId },
-    { account: "cash", currency: body.currency, amountMinor: -BigInt(body.amountMinor) },
-  ];
-
-  type Place = { id: string; truckId: string } | null;
-
-  /** A trip a new advance (or a corrected one) may name: open, and of this very driver. Locked FOR SHARE. */
-  const requireTripOf = async (client: pg.PoolClient, companyId: string, driverId: number, tripId: number): Promise<Place> => {
-    const trip = await requireOpenTrip(client, companyId, tripId);
-    if (trip.driverId !== String(driverId)) throw conflict("trip_mismatch");
-    return trip;
-  };
-
-  /** The trip the driver is on the road with now, when there is one: what an advance that names no trip is tied to. */
-  const tripInTransit = async (client: pg.PoolClient, companyId: string, driverId: number): Promise<Place> => {
-    const found = await client.query<{ id: string; truck_id: string }>("SELECT id, truck_id FROM trips WHERE company_id = $1 AND driver_id = $2 AND status = 'in_transit' FOR SHARE", [companyId, driverId]);
-    return found.rows[0] ? { id: found.rows[0].id, truckId: found.rows[0].truck_id } : null;
-  };
-
   // -------------------------------------------------------------------------------------------------------------
   // Advances
 
@@ -420,42 +468,8 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
     const companyId = request.auth!.company.id;
     const body = request.body;
     const result = await act(request, reply, async (client) => {
-      const who = acting(request);
-      if (!isDay(body.docDate)) throw badRequest();
-      // A request that is here a second time is answered with what the first one wrote, whatever has changed since.
-      const again = await getDocument(client, companyId, body.documentId);
-      let trip: Place;
-      if (again !== null) {
-        // The trip the first time found for an advance that names none is the trip of the document it wrote.
-        if (body.tripId === undefined) trip = again.tripId === null ? null : { id: again.tripId, truckId: again.truckId! };
-        else if (body.tripId === null) trip = null;
-        else {
-          trip = await findTrip(client, companyId, body.tripId);
-          if (!trip) throw notFound();
-        }
-      } else {
-        await requireActive(client, "drivers", companyId, body.driverId);
-        await requireCurrency(client, companyId, body.currency);
-        if (body.tripId === undefined) trip = await tripInTransit(client, companyId, body.driverId);
-        else trip = body.tripId === null ? null : await requireTripOf(client, companyId, body.driverId, body.tripId);
-      }
-      const posted = await postDocument(client, { ...who, id: body.documentId, kind: "advance_issue", docDate: body.docDate, tripId: trip?.id ?? null, truckId: trip?.truckId ?? null, lines: issueLines(body) });
-      if (posted.created) {
-        // The form: its own id, and the pointer at its current document of issue.
-        const inserted = await client.query(
-          `INSERT INTO advances (id, company_id, driver_id, trip_id, amount_minor, currency_code, issue_document_id, created_at, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-           ON CONFLICT DO NOTHING`,
-          [body.id, companyId, body.driverId, trip?.id ?? null, body.amountMinor, body.currency, body.documentId, who.at, who.actor],
-        );
-        // The id of the advance is taken, by another advance: the document just written is not kept either.
-        if (inserted.rowCount !== 1) throw conflict("id_conflict");
-      } else {
-        // The document was there: the request is the same one again only if it is a version of the issue of this very advance.
-        const advance = await client.query<{ issue_document_id: string }>("SELECT issue_document_id FROM advances WHERE company_id = $1 AND id = $2", [companyId, body.id]);
-        if (!advance.rows[0] || !(await documentVersions(client, companyId, advance.rows[0].issue_document_id)).includes(body.documentId)) throw conflict("id_conflict");
-      }
-      return { created: posted.created, advance: await shown(client, companyId, body.id) };
+      const created = await issueAdvance(client, acting(request), body);
+      return { created, advance: await shown(client, companyId, body.id) };
     });
     if (reply.sent || !result) return reply;
     return reply.code(result.created ? 201 : 200).send({ advance: result.advance });
@@ -516,7 +530,7 @@ export async function registerAdvances(app: FastifyInstance, options: AdvanceRou
         document: { id: body.documentId, docDate: body.docDate, tripId: trip?.id ?? null, truckId: trip?.truckId ?? null, lines: issueLines(body) },
       });
       if (!replaced.created) throw conflict("id_conflict");
-      await client.query("UPDATE advances SET issue_document_id = $3, driver_id = $4, trip_id = $5, amount_minor = $6, currency_code = $7 WHERE company_id = $1 AND id = $2", [
+      await client.query("UPDATE advances SET issue_document_id = $3, driver_id = $4, trip_id = $5, amount_minor = $6, currency_code = $7, denied_at = NULL WHERE company_id = $1 AND id = $2", [
         companyId,
         id,
         body.documentId,

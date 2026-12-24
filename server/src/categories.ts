@@ -20,6 +20,7 @@ import {
   updateRow,
   type Columns,
 } from "./reference.js";
+import { COUNTRIES, type Country } from "./notes.js";
 
 /** Expense categories (a tree of two levels) and income types. See docs/data-model.md, section 5.2. */
 
@@ -41,6 +42,10 @@ export type CategorySettings = {
   hasFuelFields: boolean;
   hasLoadField: boolean;
   driverMode: DriverMode;
+  /** Where it is offered to a driver; empty: everywhere. */
+  countries: Country[];
+  /** The driver must say what for. */
+  noteRequired: boolean;
 };
 
 /** A category or a subcategory (`parentId` says of which category). `systemCode` marks the two the system itself uses. */
@@ -72,12 +77,14 @@ type CategoryRow = {
   has_fuel_fields: boolean;
   has_load_field: boolean;
   driver_mode: DriverMode;
+  countries: Country[];
+  note_required: boolean;
   system_code: SystemCode | null;
   is_active: boolean;
 };
 
 const CATEGORY_COLUMNS =
-  "id, parent_id, name_ru, name_uz, allow_driver, allow_owner, scope_trip, scope_truck, scope_company, proof, has_fuel_fields, has_load_field, driver_mode, system_code, is_active";
+  "id, parent_id, name_ru, name_uz, allow_driver, allow_owner, scope_trip, scope_truck, scope_company, proof, has_fuel_fields, has_load_field, driver_mode, countries, note_required, system_code, is_active";
 
 function settingsOf(row: CategoryRow): CategorySettings {
   return {
@@ -90,6 +97,8 @@ function settingsOf(row: CategoryRow): CategorySettings {
     hasFuelFields: row.has_fuel_fields,
     hasLoadField: row.has_load_field,
     driverMode: row.driver_mode,
+    countries: row.countries,
+    noteRequired: row.note_required,
   };
 }
 
@@ -116,6 +125,9 @@ function settingsColumns(settings: CategorySettings): Columns {
     has_fuel_fields: settings.hasFuelFields,
     has_load_field: settings.hasLoadField,
     driver_mode: settings.driverMode,
+    // In the order of the list, each once: the same choice is the same row.
+    countries: COUNTRIES.filter((country) => settings.countries.includes(country)),
+    note_required: settings.noteRequired,
   };
 }
 
@@ -130,6 +142,8 @@ const DEFAULT_SETTINGS: CategorySettings = {
   hasFuelFields: false,
   hasLoadField: false,
   driverMode: "wallet",
+  countries: [],
+  noteRequired: false,
 };
 
 const SETTING_NAMES = Object.keys(DEFAULT_SETTINGS) as Array<keyof CategorySettings>;
@@ -176,6 +190,8 @@ const SETTINGS_PROPERTIES = {
   hasFuelFields: BOOLEAN,
   hasLoadField: BOOLEAN,
   driverMode: { type: "string", enum: DRIVER_MODES },
+  countries: { type: "array", items: { type: "string", enum: COUNTRIES }, maxItems: COUNTRIES.length },
+  noteRequired: BOOLEAN,
 } as const;
 
 const CATEGORY_PROPERTIES = { nameRu: NAME, nameUz: NAME, ...SETTINGS_PROPERTIES };

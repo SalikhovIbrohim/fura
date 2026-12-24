@@ -26,6 +26,8 @@ import { isApiPath, loggableUrl, pathnameOf } from "./paths.js";
 import { registerPayments } from "./payments.js";
 import { createProofs, registerProofs } from "./proofs.js";
 import { registerRequests } from "./requests.js";
+import { registerMoneyRequests } from "./money-requests.js";
+import { registerRoad } from "./road.js";
 import { registerDesks } from "./desks.js";
 import { registerClaims } from "./claims.js";
 import { registerReports, type Queue } from "./reports.js";
@@ -375,6 +377,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerRequests(app, { pool: database.pool, now, timeZone });
   await registerDesks(app, { pool: database.pool, now, timeZone });
   await registerClaims(app, { pool: database.pool, now, timeZone });
+  await registerMoneyRequests(app, { pool: database.pool, now, timeZone });
+  await registerRoad(app, { pool: database.pool, now, timeZone });
   await registerProofs(app, { pool: database.pool, now, timeZone, proofs, webhookSecret, webhook, otherUpdates });
   await registerHistory(app, { pool: database.pool });
   await registerMirrors(app, { pool: database.pool, now, timeZone, group: groupMirror, sheet: sheetMirror, notifier, botConfigured: mirrorBot !== null });

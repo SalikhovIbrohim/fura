@@ -236,6 +236,9 @@ describe("trips and loads", () => {
       // The end of a trip (closing.test.ts has the rules): closed for its driver, and confirmed.
       { name: "POST /api/trips/:id/close", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/close`, { odometerEndKm: 2000 }, cookie) },
       { name: "POST /api/trips/:id/confirm", ok: 200, call: (cookie, { closed }) => postJson(app, `/api/trips/${closed.id}/confirm`, { salaryDocumentId: uuid(), revaluationDocumentId: uuid() }, cookie) },
+      // The odometer the driver typed: agreed with, or sent back (road.test.ts has the rules).
+      { name: "POST /api/trips/:id/odometer/confirm", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/odometer/confirm`, undefined, cookie) },
+      { name: "POST /api/trips/:id/odometer/reject", ok: 200, call: (cookie, { measured }) => postJson(app, `/api/trips/${measured.id}/odometer/reject`, { which: "start" }, cookie) },
     ];
 
     it("the list above is every route the server has under /api/trips and /api/loads", async () => {
@@ -732,6 +735,8 @@ describe("trips and loads", () => {
           proofStatus: "not_required",
           proofCount: 0,
           fuel: null,
+          country: null,
+          note: null,
           createdAt: expect.any(String),
           createdBy: expect.any(String),
           hiddenAt: null,

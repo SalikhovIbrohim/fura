@@ -102,7 +102,7 @@ export type ExpenseBody = { id: string; documentId: string; categoryId: number; 
 export type ExchangeBody = { id: string; documentId: string; docDate: string; fromCurrency: string; fromAmountMinor: string; toCurrency: string; toAmountMinor: string };
 
 /** What the admin sets on a category, as the API takes it. */
-export type CategorySettings = Partial<{ allowDriver: boolean; allowOwner: boolean; scopeTrip: boolean; scopeTruck: boolean; scopeCompany: boolean; proof: string; hasFuelFields: boolean; hasLoadField: boolean; driverMode: string; parentId: number }>;
+export type CategorySettings = Partial<{ allowDriver: boolean; allowOwner: boolean; scopeTrip: boolean; scopeTruck: boolean; scopeCompany: boolean; proof: string; hasFuelFields: boolean; hasLoadField: boolean; driverMode: string; countries: string[]; noteRequired: boolean; parentId: number }>;
 
 export type Line = { account: string; currency: string; amount: string; rate: string; usd: string; driver: number | null; trip: number | null; truck: number | null; load: string | null; category: number | null };
 

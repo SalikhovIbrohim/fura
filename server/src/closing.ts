@@ -4,7 +4,10 @@ import type { Role } from "./accounts.js";
 import { businessDay, isDay } from "./days.js";
 import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, documentExists, journalRefusal, requireCurrency } from "./forms.js";
 import { JournalError, MIRROR_CHANNELS, accountTotalsBy, documentVersions, getDocument, postDocument, replaceDocument, reverseDocument, usdMinorOf, type Acting, type LineInput, type PostedDocument } from "./journal.js";
+import { endMoneyRequests } from "./money-requests.js";
 import { noteTripClosed } from "./notify.js";
+import { endPaymentRequests } from "./requests.js";
+import { requireArrival } from "./road.js";
 import { pendingClaimOf } from "./claims.js";
 import { NoRateError, rateOn } from "./rates.js";
 import { ID_PARAMS, MAX_MINOR, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
@@ -86,6 +89,14 @@ export const SALARY_PAGE_MAX = 200;
 export const MY_TRIPS_PAGE_SIZE = 20;
 export const MY_TRIPS_PAGE_MAX = 100;
 
+/** The driver's: with `noLocation` the end has no place (road.ts), and `checked` says he has looked at what was asked about. */
+export const DRIVER_CLOSE_BODY = {
+  type: "object",
+  required: ["odometerEndKm"],
+  additionalProperties: false,
+  properties: { odometerEndKm: ODOMETER, noLocation: { type: "boolean" }, checked: { type: "boolean" } },
+} as const;
+export type DriverCloseBody = { odometerEndKm: number; noLocation?: boolean; checked?: boolean };
 export const CLOSE_BODY = { type: "object", required: ["odometerEndKm"], additionalProperties: false, properties: { odometerEndKm: ODOMETER } } as const;
 // The ids of the two documents the confirmation may write, made by the client: pressed twice, confirmed once.
 const CONFIRM_BODY = {
@@ -140,6 +151,8 @@ async function close(client: pg.PoolClient, acting: Acting, trip: OnTheRoad, odo
   );
   // The owners are told that the trip waits for them: a row each, delivered by the worker after the commit (notify.ts).
   await noteTripClosed(client, acting, trip.id);
+  await endMoneyRequests(client, acting, trip.id);
+  await endPaymentRequests(client, acting, trip.id);
   await openNextTrip(client, acting, trip.id);
 }
 
@@ -189,13 +202,14 @@ async function requireSettledWallet(client: pg.PoolClient, companyId: string, dr
  * The driver closes the trip he is on the road with. `driverId` is the driver of the session (driver.ts). Answers
  * the id of the trip. 409 `no_trip` when he has none on the road: closed a second time, there is nothing to close.
  */
-export async function closeOwnTrip(client: pg.PoolClient, acting: Acting, driverId: string, odometerEndKm: number): Promise<string> {
+export async function closeOwnTrip(client: pg.PoolClient, acting: Acting, driverId: string, body: DriverCloseBody): Promise<string> {
   // The row of the trip, locked: the forms that are being written against it are waited for, and a second closing
   // that waited here finds no trip on the road.
   const found = await client.query<OnTheRoad>("SELECT id, odometer_start_km FROM trips WHERE company_id = $1 AND driver_id = $2 AND status = 'in_transit' FOR UPDATE", [acting.companyId, driverId]);
   const trip = found.rows[0];
   if (!trip) throw conflict("no_trip");
-  await close(client, acting, trip, odometerEndKm);
+  if (trip.odometer_start_km === null) throw conflict("odometer_start_missing");
+  await close(client, acting, trip, await requireArrival(client, acting, { id: trip.id, startKm: trip.odometer_start_km }, driverId, body));
   return trip.id;
 }
 
