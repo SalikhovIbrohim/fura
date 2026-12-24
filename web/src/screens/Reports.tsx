@@ -335,7 +335,7 @@ function DebtsTab({ currencies, onClient, onSupplier, onDriver }: { currencies: 
                   key={row.client.id}
                   data-client={row.client.id}
                   title={row.client.name}
-                  aside={row.rows.some((item) => item.overdue) ? <span className="text-warning">{t("debts.badge.overdue").toLowerCase()}</span> : undefined}
+                  text={row.rows.some((item) => item.overdue) ? <span className="text-warning">{t("debts.badge.overdue").toLowerCase()}</span> : undefined}
                   end={wholeDollars(row.usdMinor)}
                   onClick={() => onClient(row.client.id)}
                 />

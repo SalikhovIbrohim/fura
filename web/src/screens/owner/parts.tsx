@@ -147,7 +147,7 @@ export function Dock({ label, icon = "plus", disabled, onClick, ...data }: { lab
   return (
     <>
       <div aria-hidden="true" className="h-16 min-[960px]:hidden" />
-      <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--app-safe-bottom)+80px)] z-20 px-4 min-[960px]:static min-[960px]:px-0">
+      <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--app-safe-bottom)+80px)] z-[31] px-4 min-[960px]:static min-[960px]:px-0">
         <Button type="button" size="lg" className="pointer-events-auto mx-auto flex w-full max-w-[420px] shadow-[var(--bar-shadow)]" disabled={disabled} onClick={onClick} {...data}>
           <Icon name={icon} size={19} />
           {label}
@@ -201,7 +201,7 @@ export function SwipeTabs<T extends string>({ tabs, active, onChange, children }
     if (made && next !== undefined && Math.abs(now.dx) >= (fast ? 30 : 80)) onChange(next);
   };
   return (
-    <div className="overflow-x-clip">
+    <div className="-mx-4 overflow-x-clip px-4">
       <div
         ref={box}
         className="grid touch-pan-y grid-cols-[minmax(0,1fr)] gap-3"
