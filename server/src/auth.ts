@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { LANGS, ROLES, lockCompanyMembers, switchRole, type Lang, type Role } from "./accounts.js";
 import { withTransaction } from "./db.js";
-import { acceptInvite, findInviteByCode, inviteStatus, lockInvite, type InviteRow } from "./invites.js";
+import { acceptInvite, isCardless, findInviteByCode, inviteStatus, lockInvite, type InviteRow } from "./invites.js";
 import { checkInitData, checkWidgetData, parseTelegramId, type TelegramCheck } from "./telegram-auth.js";
 
 export const SESSION_COOKIE = "safar_session";
@@ -234,8 +234,14 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
       let active = await activeMemberships();
 
       let invite: InviteRow | null | undefined = inviteCode === undefined ? undefined : await findInviteByCode(client, inviteCode);
+      // One who is in the company already comes in as always and leaves the link alone, unless it gives a driver without a card his card.
+      const givesCard = async () => {
+        const here = invite?.driver_id != null ? active.find((row) => row.company_id === invite!.company_id) : undefined;
+        return here !== undefined && isCardless(client, here.company_id, here.user_id);
+      };
+      let gives = await givesCard();
       const usable = () =>
-        invite != null && inviteStatus(invite, started) === "pending" && !active.some((row) => row.company_id === invite!.company_id);
+        invite != null && inviteStatus(invite, started) === "pending" && (gives || !active.some((row) => row.company_id === invite!.company_id));
       let joined: { company_id: string; user_id: string } | undefined;
       if (invite && usable()) {
         // What was read so far is a first look. Under the company's lock (no change to its members runs beside
@@ -244,6 +250,7 @@ export async function registerAuth(app: FastifyInstance, options: AuthOptions) {
         await lockCompanyMembers(client, invite.company_id);
         invite = await lockInvite(client, invite.company_id, invite.id);
         active = await activeMemberships();
+        gives = await givesCard();
         if (invite && usable()) joined = await acceptInvite(client, invite, telegramId, started);
       }
 

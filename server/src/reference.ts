@@ -203,8 +203,8 @@ export type ListSpec<Row extends pg.QueryResultRow, Item, Body> = {
   patchBody: object;
   /** The column values a body asks for. Throws `badRequest()` for a value that is not acceptable. */
   toColumns: (body: Body) => Columns;
-  /** Runs in the transaction before the row is written: what the columns alone cannot say. `id` is null for a new row. */
-  before?: (client: pg.PoolClient, companyId: string, columns: Columns, id: string | null) => Promise<void>;
+  /** Runs in the transaction before the row is written: what the columns alone cannot say. `id` is null for a new row; `actor` is the admin. */
+  before?: (client: pg.PoolClient, companyId: string, columns: Columns, id: string | null, actor: string) => Promise<void>;
   constraints?: Record<string, Refusal>;
 };
 
@@ -240,7 +240,7 @@ export function registerList<Row extends pg.QueryResultRow, Item, Body extends o
       reply,
       async (client) => {
         const columns = spec.toColumns(request.body as Body);
-        await spec.before?.(client, companyId, columns, null);
+        await spec.before?.(client, companyId, columns, null, request.auth!.user.id);
         return one(client, companyId, await insertRow(client, spec.table, companyId, request.auth!.user.id, columns));
       },
       spec.constraints,
@@ -264,7 +264,7 @@ export function registerList<Row extends pg.QueryResultRow, Item, Body extends o
           // First whether the row is there at all: a row of another company answers nothing but "not found".
           const found = await client.query(`SELECT 1 FROM ${spec.table} WHERE company_id = $1 AND id = $2`, [companyId, id]);
           if (found.rowCount !== 1) throw notFound();
-          await spec.before?.(client, companyId, columns, id);
+          await spec.before?.(client, companyId, columns, id, request.auth!.user.id);
           await updateRow(client, spec.table, companyId, id, columns);
           return one(client, companyId, id);
         },

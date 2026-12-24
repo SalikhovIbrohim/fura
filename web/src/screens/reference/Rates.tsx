@@ -13,6 +13,7 @@ import { useLang, useT } from "@/i18n-context";
 import { dayText, formatRate, isOfDay, momentText, parseRate, rateToInput } from "@/rates";
 import { localName } from "@/reference";
 import { useSession } from "@/session";
+import { AdminHead } from "../admin/parts";
 import { Detail } from "./ListScreen";
 import { FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./parts";
 
@@ -117,7 +118,7 @@ export function Rates() {
 
   return (
     <div className="grid gap-3.5">
-      <p className="text-muted-foreground">{t("rates.lead")}</p>
+      <AdminHead />
 
       {loaded(rates) && rates.stale && (
         <p className={alertVariants({ variant: "warning" })} role="status">

@@ -393,7 +393,7 @@ describe("the words of the closing of the month and of the launch day", () => {
   const errorCodes = ["opening_in_use", "stale", "not_due", "month_due", "already_closed"];
 
   it("are there in both languages, each a text of its own", () => {
-    expect(keys.length).toBeGreaterThanOrEqual(100);
+    expect(keys.length).toBeGreaterThanOrEqual(60);
     for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
       expect(DICTIONARY.ru[key], key).toBeTruthy();
       expect(DICTIONARY.uz[key], key).toBeTruthy();

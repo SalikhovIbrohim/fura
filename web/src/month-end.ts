@@ -36,26 +36,6 @@ export function nextStateOf(status: Pick<MonthEndStatus, "next">): NextState {
   return "soon";
 }
 
-/** The sentence of each state. "running" and "lastDay" have a second one for a server that does not close months by itself. */
-export const NEXT_TEXT = {
-  none: "closing.next.none",
-  running: "closing.next.running",
-  lastDay: "closing.next.lastDay",
-  grace: "closing.next.grace",
-  soon: "closing.next.soon",
-  noRate: "closing.next.noRate",
-  admin: "closing.next.admin",
-  autoOff: "closing.next.autoOff",
-} as const satisfies Record<NextState, TextKey>;
-
-/** The sentence about the next closing: what happens to the month, and when. */
-export function nextTextOf(status: Pick<MonthEndStatus, "next" | "auto">): TextKey {
-  const state = nextStateOf(status);
-  if (!status.auto && state === "running") return "closing.next.running.byHand";
-  if (!status.auto && state === "lastDay") return "closing.next.lastDay.byHand";
-  return NEXT_TEXT[state];
-}
-
 /**
  * What the settings say of the month that is closed next, under the day the periods are closed through: the day the
  * server closes it by itself (the server names that day), that the day has come, or that the month has ended and is
@@ -68,6 +48,12 @@ export function periodNextTextOf(period: Pick<Period, "today" | "next">): TextKe
   if (next.autoCloseOn === null) return next.due ? "closing.period.next.byHand" : null;
   return next.autoCloseOn > period.today ? "closing.period.next.auto" : "closing.period.next.due";
 }
+
+/** The day the next month closes: the one the server names, or the last day of a month that is closed by hand. Null while there is nothing to close. */
+export const closesOn = (period: Pick<Period, "next">): string | null => (period.next === null ? null : (period.next.autoCloseOn ?? period.next.day));
+
+/** Whether the server closes the next month by itself, or it waits for somebody. */
+export const closesItself = (status: Pick<MonthEndStatus, "next" | "auto">): boolean => status.auto && !["none", "noRate", "admin", "autoOff"].includes(nextStateOf(status));
 
 /**
  * Whether the button that closes the month is offered: the last day has come and every balance has its rate. Without

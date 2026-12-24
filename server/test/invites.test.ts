@@ -80,6 +80,7 @@ describe("invite links", () => {
         createdAt: expect.any(String),
         expiresAt: expect.any(String),
         telegramLink: expect.stringMatching(new RegExp(`^https://t\\.me/${BOT}\\?startapp=[A-Za-z0-9_-]{22,}$`)),
+        driverId: null,
         webLink: expect.stringMatching(new RegExp(`^${app.baseUrl}/\\?invite=[A-Za-z0-9_-]{22,}$`)),
       });
       expect(new Date(invite.expiresAt).getTime() - new Date(invite.createdAt).getTime()).toBe(7 * DAY);

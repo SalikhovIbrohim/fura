@@ -35,6 +35,8 @@ export type Invite = {
   expiresAt: string;
   telegramLink: string | null;
   webLink: string | null;
+  /** The driver's card it is the link of: whoever signs in by it is that driver. */
+  driverId: number | null;
 };
 
 export const TRAILER_TYPES = ["tent", "ref"] as const;
@@ -803,6 +805,12 @@ const ERROR_TEXT = {
   not_a_driver: "error.not_a_driver",
   already_linked: "error.already_linked",
   driver_card_linked: "error.driver_card_linked",
+  card_of_admin: "error.card_of_admin",
+  driver_on_trip: "error.driver_on_trip",
+  driver_has_money: "error.driver_has_money",
+  driver_has_salary: "error.driver_has_salary",
+  truck_on_trip: "error.truck_on_trip",
+  has_debt: "error.has_debt",
   too_deep: "error.too_deep",
   system_category: "error.system_category",
   system_parent: "error.system_parent",
@@ -968,6 +976,17 @@ export const createInvite = (input: { name: string; role: Role }) =>
   request<{ invite: Invite }>("POST", "/api/invites", input).then((answer) => answer.invite);
 export const revokeInvite = (id: number) => request<{ invite: Invite }>("POST", `/api/invites/${id}/revoke`).then((answer) => answer.invite);
 
+/** The link of a driver's card. The sign-in the card had, if any, ends at once. */
+export const makeDriverLink = (driverId: number) => request<{ invite: Invite }>("POST", `/api/drivers/${driverId}/link`).then((answer) => answer.invite);
+
+/** The lists of the admin, counted (rows in use), the day the books begin, and what others have to finish before the month closes. */
+export type AdminOverview = {
+  lists: { people: number; withoutLogin: number; trucks: number; points: number; clients: number; suppliers: number; categories: number };
+  startedOn: string | null;
+  todo: { trips: number; requests: number; transfers: number; receipts: number };
+};
+export const fetchAdminOverview = () => request<AdminOverview>("GET", "/api/admin/overview");
+
 /** The calls of a plain reference list: read it, add a row, change a row (its fields, or switch it off and on). */
 export type ListApi<Item, Input> = {
   fetch: () => Promise<Item[]>;
@@ -985,7 +1004,7 @@ function listApi<Item, Input>(path: string, plural: string, singular: string): L
 
 export type TruckInput = { plate: string; trailerType: TrailerType } & TruckDetails;
 /** `phone` null is no phone; `userId` null is no Telegram account. */
-export type DriverInput = { name: string; phone: string | null; defaultSalaryMinor: number; userId: number | null };
+export type DriverInput = { name: string; phone: string | null; defaultSalaryMinor: number; userId?: number | null };
 export type ClientInput = { name: string; phone: string | null };
 export type NamedPairInput = { nameRu: string; nameUz: string };
 

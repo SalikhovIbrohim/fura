@@ -469,7 +469,8 @@ describe("what a driver is let into", () => {
     it("whose card is switched off still sees what he holds and confirms what he was handed", async () => {
       const leaving = await kit.newDriver(company, "Уходит");
       const advance = await kit.issue(company, leaving.id, { amountMinor: "6600" });
-      await kit.ok(await patchJson(app, `/api/drivers/${leaving.id}`, { isActive: false }, company.admin));
+      // The admin is refused by now (test/admin-people.test.ts); a card may have gone off before.
+      await app.query("UPDATE drivers SET is_active = false WHERE id = $1", [leaving.id]);
 
       expect((await kit.myWallet(leaving.cookie)).advances.map((item) => item.id)).toEqual([advance.id]);
       await kit.ok(await kit.confirm(leaving.cookie, advance.id), 201);

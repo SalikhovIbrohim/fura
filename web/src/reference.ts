@@ -1,4 +1,4 @@
-import type { Category, CategoryNode, CategorySettings, Driver, Member } from "./api";
+import type { Category, CategoryNode, CategorySettings, Country } from "./api";
 import type { Lang } from "./i18n";
 
 /** What the reference screens work out from the lists, kept apart from the screens so it can be tested. */
@@ -23,14 +23,8 @@ export function newestOnly(): () => () => boolean {
   };
 }
 
-/**
- * The members a driver's card can be linked to: those with the role "driver" who have no card yet, and the one this
- * card is linked to already. In the order of the members' list.
- */
-export function linkableMembers(members: readonly Member[], drivers: readonly Pick<Driver, "id" | "userId">[], cardId: number | null): Member[] {
-  const taken = new Set(drivers.filter((card) => card.id !== cardId && card.userId !== null).map((card) => card.userId));
-  return members.filter((member) => member.role === "driver" && !taken.has(member.userId));
-}
+/** Whether two names are one to the eye: the case of the letters and the blanks do not count. */
+export const sameName = (a: string, b: string): boolean => a.trim().replace(/\s+/g, " ").toLowerCase() === b.trim().replace(/\s+/g, " ").toLowerCase();
 
 /**
  * What is wrong with the settings of a category, by the server's own rules: it is tied to nothing ("scope"), or
@@ -94,4 +88,34 @@ export function coordinates(text: string): { lat: number; lng: number } | null {
   if (!match) return null;
   const [lat, lng] = [Number(match[1]), Number(match[2])];
   return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+}
+
+type Place = { lat: number; lng: number };
+/** Kilometres between two places, as a bird flies. */
+export function kmBetween(a: Place, b: Place): number {
+  const rad = (degrees: number) => (degrees * Math.PI) / 180;
+  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** All of them, as the server lists them: a category bound to none is offered everywhere. */
+const EVERYWHERE: readonly Country[] = ["uz", "kz", "ru", "by", "cn"];
+
+/** Whether a driver is offered a category while he is in a country. */
+export const offeredIn = (category: Pick<CategorySettings, "allowDriver" | "countries">, country: Country): boolean => category.allowDriver && (category.countries.length === 0 || category.countries.includes(country));
+
+/**
+ * What to change so that drivers are, or are not, offered a category in one country. No country named means everywhere,
+ * so the last one taken away is the driver himself: the category stays with the office and the owner, and one nobody
+ * else may pick is switched off.
+ */
+export function countrySwitch(category: Pick<CategorySettings, "allowDriver" | "allowOwner" | "countries">, country: Country, on: boolean): Partial<CategorySettings> & { isActive?: boolean } {
+  if (on) {
+    if (!category.allowDriver) return { allowDriver: true, countries: [country], isActive: true };
+    const countries = EVERYWHERE.filter((item) => item === country || offeredIn(category, item));
+    return { countries: countries.length === EVERYWHERE.length ? [] : countries, isActive: true };
+  }
+  const left = EVERYWHERE.filter((item) => item !== country && offeredIn(category, item));
+  if (left.length > 0) return { countries: left };
+  return category.allowOwner ? { allowDriver: false } : { isActive: false };
 }

@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Category, CategoryNode, Member } from "./api";
-import { changesOf, cleanPhone, linkableMembers, localName, newestOnly, otherName, settingsProblem, withCategory } from "./reference";
-
-const member = (userId: number, role: Member["role"], isActive = true): Member => ({ userId, telegramId: String(1000 + userId), name: `Member ${userId}`, role, isActive });
+import type { Category, CategoryNode, Country } from "./api";
+import { changesOf, cleanPhone, countrySwitch, kmBetween, localName, newestOnly, offeredIn, otherName, sameName, settingsProblem, withCategory } from "./reference";
 
 describe("the name of a row named in both languages", () => {
   const city = { nameRu: "Ташкент", nameUz: "Toshkent" };
@@ -15,31 +13,43 @@ describe("the name of a row named in both languages", () => {
   });
 });
 
-describe("the members a driver's card can be linked to", () => {
-  const members = [member(1, "admin"), member(2, "driver"), member(3, "driver"), member(4, "owner"), member(5, "driver", false), member(6, "office")];
+describe("a name that is on the list already", () => {
+  it("is the same whatever the case of its letters and the blanks", () => {
+    expect(sameName(" Водий  Нефть", "водий нефть ")).toBe(true);
+    expect(sameName("Водий Нефть", "Водий Нефть 2")).toBe(false);
+  });
+});
 
-  it("are those with the role driver who have no card yet", () => {
-    const drivers = [
-      { id: 10, userId: 2 },
-      { id: 11, userId: null },
-    ];
+describe("the distance between two points", () => {
+  it("is that of the map: Tashkent to Moscow, and nothing from a place to itself", () => {
+    expect(Math.round(kmBetween({ lat: 41.311, lng: 69.279 }, { lat: 55.755, lng: 37.617 }) / 10)).toBe(279);
+    expect(kmBetween({ lat: 41.311, lng: 69.279 }, { lat: 41.311, lng: 69.279 })).toBe(0);
+  });
+});
 
-    expect(linkableMembers(members, drivers, null).map((item) => item.userId)).toEqual([3, 5]);
+describe("a category of the drivers in one country", () => {
+  const category = (countries: Country[], allowDriver = true, allowOwner = false) => ({ countries, allowDriver, allowOwner });
+
+  it("is offered everywhere while no country is named, and nowhere when drivers do not pick it", () => {
+    expect(offeredIn(category([]), "ru")).toBe(true);
+    expect(offeredIn(category(["kz"]), "ru")).toBe(false);
+    expect(offeredIn(category([], false), "ru")).toBe(false);
   });
 
-  it("include the member the card itself is linked to", () => {
-    const drivers = [
-      { id: 10, userId: 2 },
-      { id: 11, userId: 3 },
-    ];
-
-    expect(linkableMembers(members, drivers, 10).map((item) => item.userId)).toEqual([2, 5]);
-    expect(linkableMembers(members, drivers, 11).map((item) => item.userId)).toEqual([3, 5]);
+  it("taken away from one country stays in the others", () => {
+    expect(countrySwitch(category([]), "ru", false)).toEqual({ countries: ["uz", "kz", "by", "cn"] });
+    expect(countrySwitch(category(["kz", "ru"]), "ru", false)).toEqual({ countries: ["kz"] });
   });
 
-  it("are every driver while there are no cards, and nobody when nobody is a driver", () => {
-    expect(linkableMembers(members, [], null).map((item) => item.userId)).toEqual([2, 3, 5]);
-    expect(linkableMembers([member(1, "admin"), member(4, "owner")], [], null)).toEqual([]);
+  it("taken away from the last country does not become one of everywhere", () => {
+    expect(countrySwitch(category(["ru"]), "ru", false)).toEqual({ isActive: false });
+    expect(countrySwitch(category(["ru"], true, true), "ru", false)).toEqual({ allowDriver: false });
+  });
+
+  it("given back is added to the countries there are, and all five are everywhere", () => {
+    expect(countrySwitch(category(["kz"]), "ru", true)).toEqual({ countries: ["kz", "ru"], isActive: true });
+    expect(countrySwitch(category(["uz", "kz", "by", "cn"]), "ru", true)).toEqual({ countries: [], isActive: true });
+    expect(countrySwitch(category([], false, true), "ru", true)).toEqual({ allowDriver: true, countries: ["ru"], isActive: true });
   });
 });
 

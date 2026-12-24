@@ -26,6 +26,8 @@ export type Invite = {
   expiresAt: string;
   telegramLink: string | null;
   webLink: string | null;
+  /** The driver's card the invite is the link of: whoever signs in by it is that driver. */
+  driverId: number | null;
 };
 
 export type InviteRow = {
@@ -40,9 +42,11 @@ export type InviteRow = {
   used_at: Date | null;
   used_by: string | null;
   revoked_at: Date | null;
+  driver_id: string | null;
 };
 
-const INVITE_COLUMNS = "id, company_id, code, name, role, created_by, created_at, expires_at, used_at, used_by, revoked_at";
+// The card is read out of the row as it is: a database that is being updated may not have the column yet.
+const INVITE_COLUMNS = "id, company_id, code, name, role, created_by, created_at, expires_at, used_at, used_by, revoked_at, to_jsonb(invites) ->> 'driver_id' AS driver_id";
 
 /** Where the links lead: the bot whose Mini App opens, and the address of the app in a browser. Either may be unknown. */
 export type LinkSettings = { botUsername: string | undefined; origin: string | null | undefined };
@@ -71,6 +75,7 @@ export function toInvite(row: InviteRow, at: Date, settings: LinkSettings): Invi
     status,
     createdAt: row.created_at.toISOString(),
     expiresAt: row.expires_at.toISOString(),
+    driverId: row.driver_id === null ? null : Number(row.driver_id),
     ...(status === "pending" ? inviteLinks(row.code, settings) : { telegramLink: null, webLink: null }),
   };
 }
@@ -81,11 +86,12 @@ export function toInvite(row: InviteRow, at: Date, settings: LinkSettings): Invi
  */
 export async function createInvite(
   db: pg.Pool | pg.PoolClient,
-  input: { companyId: string | number; name: string; role: Role; createdBy: string | number | null; at: Date },
+  input: { companyId: string | number; name: string; role: Role; createdBy: string | number | null; at: Date; driverId?: string },
 ): Promise<InviteRow> {
+  const card = input.driverId !== undefined;
   const result = await db.query<InviteRow>(
-    `INSERT INTO invites (company_id, code, name, role, created_by, created_at, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+    `INSERT INTO invites (company_id, code, name, role, created_by, created_at, expires_at${card ? ", driver_id" : ""})
+     VALUES ($1, $2, $3, $4, $5, $6, $7${card ? ", $8" : ""})
      RETURNING ${INVITE_COLUMNS}`,
     [
       input.companyId,
@@ -95,9 +101,30 @@ export async function createInvite(
       input.createdBy,
       input.at,
       new Date(input.at.getTime() + INVITE_DAYS * DAY_MS),
+      ...(card ? [input.driverId] : []),
     ],
   );
   return result.rows[0]!;
+}
+
+/** Takes back the links of a driver's card nobody has used, those that ran out too. Under `lockCompanyMembers`. */
+export async function revokeDriverLinks(client: pg.PoolClient, companyId: string, driverId: string, actor: string, at: Date): Promise<void> {
+  await client.query("UPDATE invites SET revoked_at = $3, revoked_by = $4 WHERE company_id = $1 AND driver_id = $2 AND used_at IS NULL AND revoked_at IS NULL", [companyId, driverId, at, actor]);
+}
+
+/**
+ * Ends the sign-in of the member a card belongs to: access and sessions. Not of a person who only tries the role of a
+ * driver (`switchRole`) or is something else by now: the card is one of the things he has here, not his way in.
+ */
+export async function closeDriverLogin(client: pg.PoolClient, companyId: string, userId: string, actor: string | null, at: Date): Promise<boolean> {
+  const found = await client.query<{ role: Role; is_active: boolean; switches: boolean | null }>(
+    "SELECT role, is_active, (to_jsonb(m) ->> 'may_switch_role')::boolean AS switches FROM memberships m WHERE company_id = $1 AND user_id = $2",
+    [companyId, userId],
+  );
+  const member = found.rows[0];
+  if (!member || member.role !== "driver" || member.switches === true) return false;
+  if (member.is_active) await updateMember(client, { companyId, userId, isActive: false, actor, at });
+  return true;
 }
 
 /** The invite a link carries, whatever its state; null when there is none. The UNIQUE index does the comparing. */
@@ -163,8 +190,28 @@ export async function acceptInvite(
     });
     userId = String(member.userId);
   }
+  if (invite.driver_id !== null) await giveCard(client, invite, userId, at);
   await client.query("UPDATE invites SET used_at = $2, used_by = $3 WHERE id = $1", [invite.id, at, userId]);
   return { company_id: invite.company_id, user_id: userId };
+}
+
+/** Whether a member is a driver nobody has made a card for (or whose card was given to another account). */
+export async function isCardless(client: pg.PoolClient, companyId: string, userId: string): Promise<boolean> {
+  const found = await client.query(
+    "SELECT 1 FROM memberships m WHERE m.company_id = $1 AND m.user_id = $2 AND m.role = 'driver' AND NOT EXISTS (SELECT 1 FROM drivers d WHERE d.company_id = m.company_id AND d.user_id = m.user_id)",
+    [companyId, userId],
+  );
+  return found.rowCount === 1;
+}
+
+/** The card of the link becomes this member's: whoever had it before is out, and any other card of his is free again. */
+async function giveCard(client: pg.PoolClient, invite: InviteRow, userId: string, at: Date): Promise<void> {
+  const card = await client.query<{ user_id: string | null }>("SELECT user_id FROM drivers WHERE company_id = $1 AND id = $2 FOR UPDATE", [invite.company_id, invite.driver_id]);
+  const before = card.rows[0]?.user_id ?? null;
+  if (before === userId) return;
+  if (before !== null) await closeDriverLogin(client, invite.company_id, before, invite.created_by, at);
+  await client.query("UPDATE drivers SET user_id = NULL WHERE company_id = $1 AND user_id = $2", [invite.company_id, userId]);
+  await client.query("UPDATE drivers SET user_id = $3 WHERE company_id = $1 AND id = $2", [invite.company_id, invite.driver_id, userId]);
 }
 
 const CREATE_BODY = {
@@ -186,6 +233,7 @@ const ID_PARAMS = {
 class Forbidden extends Error {}
 class NotFound extends Error {}
 class InviteUsed extends Error {}
+class Conflict extends Error {}
 
 export type InviteRoutesOptions = {
   pool: pg.Pool;
@@ -248,6 +296,34 @@ export async function registerInvites(app: FastifyInstance, options: InviteRoute
       return reply.code(201).send({ invite: toInvite(row, at, settings(request)) });
     } catch (error) {
       if (error instanceof Forbidden) return reply.code(403).send({ error: "forbidden" });
+      throw error;
+    }
+  });
+
+  /**
+   * The link a driver signs in by, made on his card. One who signs in already has changed his phone or his account: the
+   * old sign-in ends here and now, so a lost phone opens nothing, and the new link is the way back.
+   */
+  app.post<{ Params: { id: string } }>("/api/drivers/:id/link", { ...adminOnly, schema: { params: ID_PARAMS } }, async (request, reply) => {
+    const auth = request.auth!;
+    const at = now();
+    try {
+      const row = await asAdmin(request, async (client) => {
+        const found = await client.query<{ name: string; user_id: string | null; is_active: boolean }>("SELECT name, user_id, is_active FROM drivers WHERE company_id = $1 AND id = $2 FOR UPDATE", [auth.company.id, request.params.id]);
+        const card = found.rows[0];
+        if (!card) throw new NotFound();
+        if (!card.is_active) throw new Conflict("inactive");
+        if (card.user_id !== null && !(await closeDriverLogin(client, auth.company.id, card.user_id, auth.user.id, at))) throw new Conflict("card_of_admin");
+        // Until the new link is used nobody is this driver: switching the card off and on does not let the old phone back.
+        await client.query("UPDATE drivers SET user_id = NULL WHERE company_id = $1 AND id = $2 AND user_id IS NOT NULL", [auth.company.id, request.params.id]);
+        await revokeDriverLinks(client, auth.company.id, request.params.id, auth.user.id, at);
+        return createInvite(client, { companyId: auth.company.id, name: card.name, role: "driver", createdBy: auth.user.id, at, driverId: request.params.id });
+      });
+      return reply.code(201).send({ invite: toInvite(row, at, settings(request)) });
+    } catch (error) {
+      if (error instanceof Forbidden) return reply.code(403).send({ error: "forbidden" });
+      if (error instanceof NotFound) return reply.code(404).send({ error: "not_found" });
+      if (error instanceof Conflict) return reply.code(409).send({ error: error.message });
       throw error;
     }
   });

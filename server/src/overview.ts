@@ -103,6 +103,40 @@ async function toConfirm(db: Queryable, companyId: string, differences: number):
   return { count: parts.reduce((sum, [, count]) => sum + count, 0), about: parts.filter(([, count]) => count > 0).map(([kind]) => kind) };
 }
 
+/** The lists of the admin, counted (rows in use), and what others have to finish before the month closes. */
+export type AdminOverview = {
+  lists: { people: number; withoutLogin: number; trucks: number; points: number; clients: number; suppliers: number; categories: number };
+  /** The day the books begin: the earliest opening balance that stands. */
+  startedOn: string | null;
+  /** Trips that wait for the owner's word, requests nobody answered, money on its way to a desk, money a driver has not said he got. */
+  todo: { trips: number; requests: number; transfers: number; receipts: number };
+};
+
+async function adminOverviewOf(db: Queryable, companyId: string, requests: number): Promise<AdminOverview> {
+  const row = (
+    await db.query<Record<"people" | "without_login" | "trucks" | "points" | "clients" | "suppliers" | "categories" | "trips" | "transfers" | "receipts", number> & { started_on: string | null }>(
+      `SELECT (SELECT count(*)::int FROM drivers WHERE company_id = $1 AND is_active) + (SELECT count(*)::int FROM memberships WHERE company_id = $1 AND is_active AND role <> 'driver') AS people,
+              (SELECT count(*)::int FROM drivers WHERE company_id = $1 AND is_active AND user_id IS NULL) AS without_login,
+              (SELECT count(*)::int FROM trucks WHERE company_id = $1 AND is_active) AS trucks,
+              (SELECT count(*)::int FROM points WHERE company_id = $1 AND is_active) AS points,
+              (SELECT count(*)::int FROM clients WHERE company_id = $1 AND is_active) AS clients,
+              (SELECT count(*)::int FROM suppliers WHERE company_id = $1 AND is_active) AS suppliers,
+              (SELECT count(*)::int FROM expense_categories WHERE company_id = $1 AND is_active AND parent_id IS NULL AND (system_code IS NULL OR system_code = 'other')) AS categories,
+              (SELECT count(*)::int FROM trips WHERE company_id = $1 AND status = 'closed_by_driver') AS trips,
+              (SELECT count(*)::int FROM desk_transfers WHERE company_id = $1 AND status = 'pending' AND to_desk_id IS NOT NULL) AS transfers,
+              (SELECT count(*)::int FROM advances a JOIN documents d ON d.company_id = a.company_id AND d.id = a.issue_document_id
+                WHERE a.company_id = $1 AND a.confirm_document_id IS NULL AND d.hidden_at IS NULL) AS receipts,
+              (SELECT to_char(min(doc_date), 'YYYY-MM-DD') FROM documents WHERE company_id = $1 AND kind = 'opening_balance' AND hidden_at IS NULL) AS started_on`,
+      [companyId],
+    )
+  ).rows[0]!;
+  return {
+    lists: { people: row.people, withoutLogin: row.without_login, trucks: row.trucks, points: row.points, clients: row.clients, suppliers: row.suppliers, categories: row.categories },
+    startedOn: row.started_on,
+    todo: { trips: row.trips, requests, transfers: row.transfers, receipts: row.receipts },
+  };
+}
+
 /** The trips whose driver is back and has settled everything: only the word of the owner is missing. */
 async function readyTrips(db: Queryable, companyId: string, owing: ReadonlySet<number>): Promise<{ tripId: number; plate: string }[]> {
   const rows = await db.query<{ id: string; plate: string; driver_id: string }>(
@@ -417,6 +451,14 @@ export async function registerOverview(app: FastifyInstance, options: { pool: pg
       const board = await settlementBoard(db, companyId, businessDay(now(), timeZone), request.auth!.user.id);
       const owing = new Set([...board.tasks, ...board.differences].map((item) => item.driver.id));
       return { cash: (await toConfirm(db, companyId, board.differences.length)).count, trips: (await readyTrips(db, companyId, owing)).length };
+    }),
+  );
+
+  app.get("/api/admin/overview", { onRequest: [app.authenticate, app.requireAdmin] }, (request) =>
+    snapshot(pool, async (db): Promise<AdminOverview> => {
+      const companyId = request.auth!.company.id;
+      const board = await settlementBoard(db, companyId, businessDay(now(), timeZone), request.auth!.user.id);
+      return adminOverviewOf(db, companyId, (await toConfirm(db, companyId, board.differences.length)).count);
     }),
   );
 

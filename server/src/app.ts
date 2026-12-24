@@ -367,7 +367,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerMembers(app, { pool: database.pool, now });
   await registerInvites(app, { pool: database.pool, now, botUsername: options.telegramBotUsername, ownOrigin });
   await registerCurrencies(app, { pool: database.pool });
-  await registerFleet(app, { pool: database.pool });
+  await registerFleet(app, { pool: database.pool, now });
   await registerCategories(app, { pool: database.pool });
   await registerRates(app, { pool: database.pool, now, timeZone, fetchImpl });
   await registerCash(app, { pool: database.pool, now, timeZone, proofs });

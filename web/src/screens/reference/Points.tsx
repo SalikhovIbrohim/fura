@@ -1,20 +1,17 @@
 import { useState, type FormEvent } from "react";
-import { COUNTRIES, pointsApi, type Country, type Point, type PointInput } from "@/api";
+import { ApiError, COUNTRIES, pointsApi, type Country, type Point, type PointInput } from "@/api";
 import { Icon } from "@/components/icons";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 import type { TextKey } from "@/i18n";
 import { useT } from "@/i18n-context";
 import { findPlace } from "@/place";
-import { changesOf, coordinates } from "@/reference";
-import { COUNTRY_NAME } from "../driver/parts";
-import { Detail, ListScreen, type RowFormProps } from "./ListScreen";
-import { Field, FormFrame, useSubmit } from "./parts";
+import { coordinates, kmBetween } from "@/reference";
+import { Choice, COUNTRY_SHORT, FormPage, useAsk } from "../driver/parts";
+import { askTwin, InUse, ListScreen, saveRow, type RowFormProps } from "./ListScreen";
+import { Field } from "./parts";
 
 /**
  * The points of the road (docs/spec.md, section 21): a name on the map with a radius. A driver's mark falls in the
@@ -25,25 +22,20 @@ export function Points() {
   return (
     <ListScreen<Point, PointInput>
       api={pointsApi}
-      lead="reference.points.lead"
       addLabel="reference.points.add"
       title={(point) => point.name}
-      details={(point) => (
-        <>
-          {point.isBase && <Badge variant="secondary">{t("reference.points.base")}</Badge>}
-          <Detail>{`${t(COUNTRY_NAME[point.country])}, ${t("trips.km", { value: point.radiusKm })}`}</Detail>
-        </>
-      )}
+      aside={(point) => (point.isBase ? t("reference.points.base") : undefined)}
+      end={(point) => <span className="font-normal text-muted-foreground">{t("trips.km", { value: point.radiusKm })}</span>}
       Form={PointForm}
     />
   );
 }
 
-function PointForm({ item, onSaved }: RowFormProps<Point>) {
+function PointForm({ item, items, onSaved, onClose }: RowFormProps<Point>) {
   const t = useT();
-  const state = useSubmit();
+  const [isActive, setIsActive] = useState(item?.isActive ?? true);
   const [name, setName] = useState(item?.name ?? "");
-  const [country, setCountry] = useState<Country>(item?.country ?? "kz");
+  const [country, setCountry] = useState<Country>(item?.country ?? "uz");
   const [place, setPlace] = useState(item ? `${item.lat.toFixed(5)}, ${item.lng.toFixed(5)}` : "");
   const [radius, setRadius] = useState(String(item?.radiusKm ?? 10));
   const [isBase, setIsBase] = useState(item?.isBase ?? false);
@@ -57,30 +49,32 @@ function PointForm({ item, onSaved }: RowFormProps<Point>) {
     else setPlace(`${found.lat.toFixed(5)}, ${found.lng.toFixed(5)}`);
   }
 
+  const at = coordinates(place);
+  const moved = item !== undefined && at !== null ? kmBetween(item, at) : 0;
+  const near = at === null || !isActive ? undefined : items.find((point) => point.id !== item?.id && point.isActive && kmBetween(point, at) < Math.max(1, Math.min(point.radiusKm, Number(radius) || 1) / 2));
+  const form = useAsk([name, country, place, radius, isBase, isActive].join("|"), { twin: t("adm.twin"), moved: t("adm.point.moved", { km: Math.round(moved) }), near: t("adm.point.near", { name: near?.name ?? "" }) });
   const submit = (event: FormEvent) =>
-    state.submit(event, (): TextKey | Promise<void> => {
-      const at = coordinates(place);
+    form.submit(event, (checked): TextKey | Promise<void> => {
       if (name.trim() === "") return "reference.badName";
       if (at === null) return "reference.points.badPlace";
       if (!/^\d{1,3}$/.test(radius.trim()) || Number(radius) < 1 || Number(radius) > 200) return "reference.points.badRadius";
       const input: PointInput = { name: name.trim(), country, ...at, radiusKm: Number(radius), isBase };
+      const before = item && { name: item.name, country: item.country, lat: item.lat, lng: item.lng, radiusKm: item.radiusKm, isBase: item.isBase };
       return (async () => {
-        if (!item) return onSaved(await pointsApi.add(input));
-        const { id: _id, isActive: _isActive, ...before } = item;
-        const change = changesOf<PointInput>(before, input);
-        onSaved(change === null ? item : await pointsApi.change(item.id, change));
+        if (!checked && moved > 1) throw new ApiError("check", 409, ["moved"]);
+        if (!checked && near !== undefined && (item === undefined || moved > 1)) throw new ApiError("check", 409, ["near"]);
+        askTwin(items, (point) => point.name, name, item?.id, checked);
+        await saveRow(pointsApi, item, before, input, isActive, onSaved);
       })();
     });
 
   return (
-    <FormFrame title={t(item ? "reference.points.edit" : "reference.points.new")} submitLabel={t(item ? "common.save" : "reference.add.submit")} state={state} onSubmit={submit}>
+    <FormPage plain title={t(item ? "reference.points.edit" : "reference.points.new")} submitLabel={t(item ? "common.save" : "reference.add.submit")} ask={form} onSubmit={submit} onClose={onClose}>
       <Label>
         {t("reference.field.title")}
         <Input name="name" autoComplete="off" enterKeyHint="next" maxLength={100} required value={name} onChange={(event) => setName(event.target.value)} />
       </Label>
-      <Field label={t("drv.country")}>
-        <Select aria-label={t("drv.country")} value={country} onChange={(next) => setCountry(next as Country)} options={COUNTRIES.map((code) => ({ value: code, label: t(COUNTRY_NAME[code]) }))} />
-      </Field>
+      <Choice label={t("drv.country")} value={country} options={COUNTRIES.map((code) => ({ value: code, label: t(COUNTRY_SHORT[code]) }))} onChange={setCountry} />
       <Label>
         {t("reference.points.place")}
         <Input name="place" autoComplete="off" placeholder="41.31100, 69.27900" maxLength={60} required value={place} onChange={(event) => setPlace(event.target.value)} />
@@ -93,10 +87,18 @@ function PointForm({ item, onSaved }: RowFormProps<Point>) {
         {t("reference.points.radius")}
         <Input name="radiusKm" inputMode="numeric" autoComplete="off" maxLength={3} required value={radius} onChange={(event) => setRadius(event.target.value)} />
       </Label>
-      <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base">
-        <Checkbox name="isBase" checked={isBase} onChange={(event) => setIsBase(event.target.checked)} />
-        {t("reference.points.isBase")}
-      </label>
-    </FormFrame>
+      <Field label={t("adm.point.base")}>
+        <Choice
+          label={t("adm.point.base")}
+          value={isBase ? "yes" : "no"}
+          options={[
+            { value: "no", label: t("common.no") },
+            { value: "yes", label: t("adm.point.base.yes") },
+          ]}
+          onChange={(next) => setIsBase(next === "yes")}
+        />
+      </Field>
+      {item && <InUse value={isActive} onChange={setIsActive} />}
+    </FormPage>
   );
 }

@@ -15,41 +15,42 @@ import {
   fetchCurrencies,
   fetchOpening,
   type Currency,
+  type Driver,
   type OpeningCash,
   type OpeningOverview,
-  type OpeningTotal,
 } from "@/api";
 import { Icon } from "@/components/icons";
 import { alertVariants } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 import { amountToInput, dayAfter, formatAmount, newId, parseAmount } from "@/cash";
+import { shortMoney, wholeDollars } from "@/driver";
 import type { Lang, TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
-import { IN_USE_TEXT, dayIsFixed, defaultDay, entryCount, formProblem, leftOf, type OpeningEntry, type OpeningKind } from "@/opening";
+import { IN_USE_TEXT, dayIsFixed, defaultDay, formProblem, type OpeningEntry, type OpeningKind } from "@/opening";
+import { addUp } from "@/overview";
 import { dayText, momentText } from "@/rates";
 import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
-import { Field, FormFrame, LoadState, listClass, useLoaded, useSubmit } from "./reference/parts";
+import { AdminHead, Quiet } from "./admin/parts";
+import { AmountField, FormPage, NumberField, useAsk, Window } from "./driver/parts";
+import { column, FewRows, Hero, Row, Rows, SectionTitle } from "./owner/parts";
+import { Field, LoadState, useLoaded } from "./reference/parts";
 
-const sectionTitle = "mx-1 mt-2 -mb-1 text-[12px] font-semibold tracking-[.06em] text-muted-foreground uppercase";
-const card = "glass-card grid grid-cols-[minmax(0,1fr)] gap-3 rounded-[26px] px-4 py-4";
-const small = "text-[14px] text-muted-foreground [overflow-wrap:anywhere]";
 
 const GROUP_TEXT = {
-  cash: { title: "launch.cash", add: "launch.cash.add", empty: "launch.cash.empty", form: "launch.cash.form", edit: "launch.cash.edit", lead: "launch.cash.lead" },
-  wallet: { title: "launch.wallets", add: "launch.wallets.add", empty: "launch.wallets.empty", form: "launch.wallets.form", edit: "launch.wallets.edit", lead: "launch.wallets.lead" },
-  debt: { title: "launch.debts", add: "launch.debts.add", empty: "launch.debts.empty", form: "launch.debts.form", edit: "launch.debts.edit", lead: "launch.debts.lead" },
+  cash: { title: "launch.cash", form: "launch.cash.form", edit: "launch.cash.edit" },
+  wallet: { title: "adm.start.wallets", form: "launch.wallets.form", edit: "launch.wallets.edit" },
+  debt: { title: "adm.start.debts", form: "launch.debts.form", edit: "launch.debts.edit" },
 } as const satisfies Record<OpeningKind, Record<string, TextKey>>;
 
 /** The window that is open: the form of a new balance, the menu of one that stands, or the form of its correction. */
-type Open = null | { step: "new"; kind: OpeningKind } | ({ step: "menu" | "edit" } & OpeningEntry);
+type Open = null | { step: "new"; kind: OpeningKind; preset: Place["preset"] } | { step: "party"; place: Place } | ({ step: "menu" | "edit" } & OpeningEntry);
 
 /** Whose balance it is, for the title of its line: the currency of the desk by its name, the driver of a wallet, the client of a debt. */
 function titleOf(item: OpeningEntry, currencies: readonly Currency[], lang: Lang): string {
@@ -59,21 +60,25 @@ function titleOf(item: OpeningEntry, currencies: readonly Currency[], lang: Lang
   return currency ? localName(currency, lang) : item.entry.currency;
 }
 
+/** One line of the page: a balance there may be, and those that were entered for it (a driver may hold several currencies). */
+type Place = { key: string; kind: OpeningKind; title: string; preset: { partyId?: string; currency?: string }; entries: OpeningEntry[] };
+
 /**
- * The launch day, the admin's: the balances the company starts its books with. The cash desk by currency, the wallet
- * of every driver by currency and what every client owes, each with the day it is of; the totals of what was entered;
- * and the correction or the cancellation of a balance until the first operation with it. Nothing here is typed but a
- * date and an amount: a driver, a client and a currency are picked from the lists the admin keeps.
+ * The balances the books begin with, the admin's: the desk by currency, what every driver holds, what every client
+ * owes. A line for each, whether or not anything was entered; a press enters it, or shows what was, to be corrected or
+ * cancelled until the first operation with it. A driver, a client and a currency are never typed.
  */
 export function Launch() {
   const t = useT();
   const lang = useLang();
   const fresh = useFresh(fetchOpening);
   const [currencies] = useLoaded(fetchCurrencies);
+  const [drivers] = useLoaded(driversApi.fetch);
+  const [clients] = useLoaded(clientsApi.fetch);
   const [open, setOpen] = useState<Open>(null);
   const overview = isLoaded(fresh.value) ? fresh.value : null;
   const known = Array.isArray(currencies) ? currencies : [];
-  const ready = overview !== null && Array.isArray(currencies);
+  const ready = overview !== null && Array.isArray(currencies) && Array.isArray(drivers) && Array.isArray(clients);
 
   const done = (said: string) => {
     setOpen(null);
@@ -81,129 +86,80 @@ export function Launch() {
     fresh.refresh();
   };
 
-  const groups: Array<{ kind: OpeningKind; total: OpeningTotal; entries: OpeningEntry[] }> =
-    overview === null
-      ? []
-      : [
-          { kind: "cash", total: overview.totals.cash, entries: overview.cash.map((entry) => ({ kind: "cash", entry })) },
-          { kind: "wallet", total: overview.totals.wallets, entries: overview.wallets.map((entry) => ({ kind: "wallet", entry })) },
-          { kind: "debt", total: overview.totals.debts, entries: overview.debts.map((entry) => ({ kind: "debt", entry })) },
-        ];
+  const places = (kind: OpeningKind): Place[] => {
+    if (!ready) return [];
+    if (kind === "cash")
+      return known
+        .map((currency): Place => ({ key: currency.code, kind, title: localName(currency, lang), preset: { currency: currency.code }, entries: overview.cash.filter((entry) => entry.currency === currency.code).map((entry) => ({ kind: "cash", entry })) }))
+        .filter((place) => place.entries.length > 0 || known.find((currency) => currency.code === place.key)?.isActive);
+    const parties = kind === "wallet" ? drivers : clients;
+    const entriesOf = (id: number): OpeningEntry[] =>
+      kind === "wallet" ? overview.wallets.filter((entry) => entry.driver.id === id).map((entry) => ({ kind: "wallet", entry })) : overview.debts.filter((entry) => entry.client.id === id).map((entry) => ({ kind: "debt", entry }));
+    return parties
+      .map((party): Place & { on: boolean } => ({ key: String(party.id), kind, title: party.name, preset: { partyId: String(party.id) }, entries: entriesOf(party.id), on: party.isActive }))
+      .filter((place) => place.on || place.entries.length > 0)
+      .sort((a, b) => Number(b.entries.length > 0) - Number(a.entries.length > 0));
+  };
+
+  const press = (place: Place) => {
+    if (place.entries.length === 0) setOpen({ step: "new", kind: place.kind, preset: place.preset });
+    else if (place.kind === "cash" && place.entries.length === 1) setOpen({ step: "menu", ...place.entries[0]! });
+    else setOpen({ step: "party", place });
+  };
+  const textOf = (item: OpeningEntry) => shortMoney(item.entry.amountMinor, exponentOf(known, item.entry.currency), item.entry.currency, lang);
+  const sumOf = (place: Place) => (place.entries.length === 0 ? <Quiet>{t("adm.none")}</Quiet> : place.entries.length === 1 ? textOf(place.entries[0]!) : wholeDollars(addUp(place.entries.map((item) => item.entry.usdMinor))));
 
   return (
-    <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.launch")}>
-      <p className="text-muted-foreground">{t("launch.lead")}</p>
-      <p className={small}>{t("launch.prepaymentHint")}</p>
+    <div className={column}>
+      <AdminHead />
       <LoadState value={fresh.value} onRetry={fresh.reload} />
-      {overview !== null && (
+      {ready && (
         <>
-          <div className={card} role="group" aria-label={t("launch.totals")} data-totals>
-            <h3 className="text-[17px]">{t("launch.totals")}</h3>
-            <p className={small} data-launch-day={overview.launchDate ?? ""}>
-              {overview.launchDate === null ? t("launch.day.none") : t("launch.day", { day: dayText(overview.launchDate) })}
-            </p>
-            <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1.5 text-[15px]">
-              {groups.map((group) => (
-                <div key={group.kind} className="contents" data-total={group.kind}>
-                  <dt className="text-muted-foreground">{t(GROUP_TEXT[group.kind].title)}</dt>
-                  <dd className="text-right whitespace-nowrap tabular-nums">{t("cash.usd", { amount: formatAmount(group.total.usdMinor, 2) })}</dd>
-                </div>
-              ))}
-              <dt className="font-semibold">{t("launch.totals.all")}</dt>
-              <dd className="text-right font-bold whitespace-nowrap tabular-nums" data-total="all">
-                {t("cash.usd", { amount: formatAmount(overview.totals.usdMinor, 2) })}
-              </dd>
-            </dl>
-            <p className="text-[13px] text-muted-foreground">{entryCount(overview) === 0 ? t("launch.totals.empty") : t("launch.totals.hint")}</p>
+          <div data-launch-day={overview.launchDate ?? ""}>
+            <Hero label={t("adm.start")} value={overview.launchDate === null ? t("adm.start.none") : dayText(overview.launchDate)} />
           </div>
-
-          {groups.map((group) => (
-            <div key={group.kind} className="grid grid-cols-[minmax(0,1fr)] gap-3.5" data-group={group.kind}>
-              <h3 className={sectionTitle}>{t(GROUP_TEXT[group.kind].title)}</h3>
-              {group.total.currencies.length > 0 && (
-                <p className={small} data-currencies>
-                  {group.total.currencies.map((total) => `${formatAmount(total.amountMinor, exponentOf(known, total.currency))}\u{A0}${total.currency}`).join(" · ")}
-                </p>
-              )}
-              {group.entries.length === 0 ? (
-                <p className={small}>{t(GROUP_TEXT[group.kind].empty)}</p>
-              ) : (
-                <ul className={listClass}>
-                  {group.entries.map((item) => (
-                    <EntryRow
-                      key={item.kind === "debt" ? item.entry.id : item.entry.documentId}
-                      item={item}
-                      title={titleOf(item, known, lang)}
-                      exponent={exponentOf(known, item.entry.currency)}
-                      onMenu={() => setOpen({ step: "menu", ...item })}
-                    />
-                  ))}
-                </ul>
-              )}
-              <Button type="button" variant="outline" disabled={!ready} data-add={group.kind} onClick={() => setOpen({ step: "new", kind: group.kind })}>
-                <Icon name="plus" size={18} />
-                {t(GROUP_TEXT[group.kind].add)}
-              </Button>
-            </div>
-          ))}
+          {(["cash", "wallet", "debt"] as const).map((kind) => {
+            const rows = places(kind);
+            if (rows.length === 0) return null;
+            const total = overview.totals[kind === "cash" ? "cash" : kind === "wallet" ? "wallets" : "debts"];
+            return (
+              <div key={kind} className="grid grid-cols-[minmax(0,1fr)] gap-3" data-group={kind}>
+                <SectionTitle end={total.usdMinor !== "0" && <span className="text-[14px] text-muted-foreground tabular-nums">{wholeDollars(total.usdMinor)}</span>}>{t(GROUP_TEXT[kind].title)}</SectionTitle>
+                <FewRows label={t(GROUP_TEXT[kind].title)} count={5} rows={rows.map((place) => <Row key={place.key} data-place={place.key} title={place.title} end={sumOf(place)} onClick={() => press(place)} />)} />
+              </div>
+            );
+          })}
         </>
       )}
 
-      <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
-        <DialogContent>
-          {open?.step === "new" && overview !== null && ready && <OpeningForm kind={open.kind} overview={overview} currencies={known} onDone={() => done(t("launch.saved"))} />}
-          {open?.step === "edit" && overview !== null && ready && <OpeningForm kind={open.kind} editing={open} overview={overview} currencies={known} onDone={() => done(t("launch.changed"))} />}
-          {open?.step === "menu" && (
-            <EntryMenu
-              item={open}
-              name={titleOf(open, known, lang)}
-              exponent={exponentOf(known, open.entry.currency)}
-              canEdit={ready}
-              onEdit={() => setOpen({ ...open, step: "edit" })}
-              onCancelled={() => done(t("launch.cancelled"))}
-              onStale={fresh.refresh}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-    </section>
+      <Window page open={open?.step === "new" || open?.step === "edit"} onClose={() => setOpen(null)}>
+        {open?.step === "new" && ready && <OpeningForm kind={open.kind} preset={open.preset} overview={overview} currencies={known} onDone={() => done(t("launch.saved"))} onClose={() => setOpen(null)} />}
+        {open?.step === "edit" && ready && <OpeningForm kind={open.kind} preset={{}} editing={open} overview={overview} currencies={known} onDone={() => done(t("launch.changed"))} onClose={() => setOpen(null)} />}
+      </Window>
+      <Window open={open?.step === "party" || open?.step === "menu"} onClose={() => setOpen(null)}>
+        {open?.step === "party" && (
+          <div className="grid gap-4">
+            <DialogTitle>{open.place.title}</DialogTitle>
+            <DialogDescription className="sr-only">{t(GROUP_TEXT[open.place.kind].title)}</DialogDescription>
+            <Rows>
+              {open.place.entries.map((item) => (
+                <Row key={item.entry.documentId} data-entry={item.entry.documentId} title={item.kind === "debt" ? dayText(item.entry.loadDate) : dayText(item.entry.docDate)} end={textOf(item)} onClick={() => setOpen({ step: "menu", ...item })} />
+              ))}
+            </Rows>
+            <Button type="button" variant="outline" size="lg" data-action="another" onClick={() => setOpen({ step: "new", kind: open.place.kind, preset: open.place.preset })}>
+              {t(open.place.kind === "debt" ? "adm.start.anotherDebt" : "adm.start.anotherCurrency")}
+            </Button>
+          </div>
+        )}
+        {open?.step === "menu" && (
+          <EntryMenu item={open} name={titleOf(open, known, lang)} exponent={exponentOf(known, open.entry.currency)} canEdit={ready} onEdit={() => setOpen({ ...open, step: "edit" })} onCancelled={() => done(t("launch.cancelled"))} onStale={fresh.refresh} />
+        )}
+      </Window>
+    </div>
   );
 }
 
 const money = (minor: string, exponent: number, currency: string): string => `${formatAmount(minor, exponent)}\u{A0}${currency}`;
-
-/** A line of a list: whose balance, how much in its currency and in dollars, its day; for a debt, since when and what is paid. */
-function EntryRow({ item, title, exponent, onMenu }: { item: OpeningEntry; title: string; exponent: number; onMenu: () => void }) {
-  const t = useT();
-  const { entry } = item;
-  return (
-    <li className="flex items-center gap-2 py-3 pr-2 pl-4" data-entry={entry.documentId} data-in-use={entry.inUse || undefined}>
-      <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-1">
-        <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-          <span className="min-w-0 font-semibold [overflow-wrap:break-word]">{title}</span>
-          <span className="ml-auto text-right font-semibold tabular-nums [overflow-wrap:anywhere]">{money(entry.amountMinor, exponent, entry.currency)}</span>
-        </span>
-        <span className="flex flex-wrap items-baseline justify-between gap-x-3 text-[13px] text-muted-foreground">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{item.kind === "debt" ? t("launch.debt.since", { day: dayText(item.entry.loadDate) }) : dayText(entry.docDate)}</span>
-          {entry.currency !== "USD" && <span className="ml-auto whitespace-nowrap tabular-nums">{t("cash.usd", { amount: formatAmount(entry.usdMinor, 2) })}</span>}
-        </span>
-        {item.kind === "debt" && item.entry.paidMinor !== "0" && (
-          <span className="text-[13px] text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
-            {t("launch.debt.paid", { paid: money(item.entry.paidMinor, exponent, entry.currency), left: money(leftOf(item.entry), exponent, entry.currency) })}
-          </span>
-        )}
-        {entry.inUse && (
-          <span>
-            <Badge variant="secondary">{t("launch.badge.inUse")}</Badge>
-          </span>
-        )}
-      </span>
-      <Button type="button" variant="ghost" size="icon" className="flex-none" aria-label={t("cash.actionsOf", { name: title })} onClick={onMenu}>
-        <Icon name="more" size={20} stroke={2.8} />
-      </Button>
-    </li>
-  );
-}
 
 function Fact({ name, children }: { name: string; children: ReactNode }) {
   return (
@@ -310,17 +266,16 @@ function EntryMenu({ item, name, exponent, canEdit, onEdit, onCancelled, onStale
   );
 }
 
-type FormProps = { kind: OpeningKind; editing?: OpeningEntry; overview: OpeningOverview; currencies: readonly Currency[]; onDone: () => void };
+type FormProps = { kind: OpeningKind; preset: Place["preset"]; editing?: OpeningEntry; overview: OpeningOverview; currencies: readonly Currency[]; onDone: () => void; onClose: () => void };
 
 /**
  * The form of an opening balance, new or corrected: its day, the driver of a wallet or the client of a debt (picked
  * from the list), the day a debt arose, the currency and the amount. The day of a balance of a closed period stays
  * as it is, and so does the client of a debt.
  */
-function OpeningForm({ kind, editing, overview, currencies, onDone }: FormProps) {
+function OpeningForm({ kind, preset, editing, overview, currencies, onDone, onClose }: FormProps) {
   const t = useT();
   const lang = useLang();
-  const state = useSubmit();
   const [ids] = useState(() => ({ id: newId(), documentId: newId() }));
   const stored: OpeningCash | undefined = editing?.entry;
   const fixedDay = stored !== undefined && dayIsFixed(stored, overview);
@@ -329,24 +284,17 @@ function OpeningForm({ kind, editing, overview, currencies, onDone }: FormProps)
 
   const [docDate, setDocDate] = useState(stored?.docDate ?? defaultDay(overview));
   const [loadDate, setLoadDate] = useState(debt?.loadDate ?? "");
-  const [partyId, setPartyId] = useState(wallet ? String(wallet.driver.id) : debt ? String(debt.client.id) : "");
-  const [currency, setCurrency] = useState(stored?.currency ?? currencies.find((item) => item.isActive)?.code ?? "");
+  const [partyId, setPartyId] = useState(wallet ? String(wallet.driver.id) : debt ? String(debt.client.id) : (preset.partyId ?? ""));
+  const [currency, setCurrency] = useState(stored?.currency ?? preset.currency ?? currencies.find((item) => item.isActive)?.code ?? "");
   const [amount, setAmount] = useState(stored ? amountToInput(stored.amountMinor, exponentOf(currencies, stored.currency)) : "");
 
-  // The list the balance is picked from: the drivers for a wallet, the clients for a new debt. The desk needs neither.
-  const fetchDrivers: () => Promise<Pickable[]> = kind === "wallet" ? driversApi.fetch : nobody;
-  const fetchClients: () => Promise<Pickable[]> = kind === "debt" && !debt ? clientsApi.fetch : nobody;
-  const [drivers] = useLoaded(fetchDrivers);
-  const [clients] = useLoaded(fetchClients);
-  const parties = kind === "wallet" ? drivers : clients;
-  const partyOptions = (Array.isArray(parties) ? parties : [])
-    // A driver who is switched off stays in the list of the balance he already has.
-    .filter((party) => party.isActive || String(party.id) === partyId)
-    .map((party) => ({ value: String(party.id), label: party.name }));
-  const currencyOptions = currencies.filter((item) => item.isActive || item.code === stored?.currency).map((item) => ({ value: item.code, label: `${item.code} · ${localName(item, lang)}` }));
+  // Whose balance it is was said by the line that was pressed; only the driver of a balance that stands may be another.
+  const [drivers] = useLoaded(kind === "wallet" && wallet ? driversApi.fetch : nobody);
+  const partyOptions = (Array.isArray(drivers) ? drivers : []).filter((party) => party.isActive || String(party.id) === partyId).map((party) => ({ value: String(party.id), label: party.name }));
 
+  const form = useAsk([docDate, loadDate, partyId, currency, amount].join("|"), {});
   const submit = (event: FormEvent) =>
-    state.submit(event, (): TextKey | Promise<void> => {
+    form.submit(event, (): TextKey | Promise<void> => {
       const picked = currencies.find((item) => item.code === currency);
       const amountMinor = picked ? parseAmount(amount, picked.minorExponent) : null;
       // A debt whose day was not said arose on the launch day.
@@ -362,8 +310,9 @@ function OpeningForm({ kind, editing, overview, currencies, onDone }: FormProps)
     });
 
   const text = GROUP_TEXT[kind];
+  const title = t(editing ? text.edit : text.form);
   return (
-    <FormFrame title={t(editing ? text.edit : text.form)} lead={t(text.lead)} submitLabel={t(editing ? "common.save" : "cash.form.submit")} state={state} onSubmit={submit}>
+    <FormPage plain title={title} submitLabel={t(editing ? "common.save" : "cash.form.submit")} ask={form} onSubmit={submit} onClose={onClose}>
       <Label>
         {t("launch.field.day")}
         <Input
@@ -379,51 +328,26 @@ function OpeningForm({ kind, editing, overview, currencies, onDone }: FormProps)
         {fixedDay && <span className="text-sm font-normal text-muted-foreground">{t("launch.closedHint")}</span>}
       </Label>
 
-      {kind === "wallet" && (
+      {wallet && (
         <Field label={t("launch.field.driver")}>
-          <Select name="driverId" aria-label={t("launch.field.driver")} value={partyId} onChange={setPartyId} options={partyOptions} disabled={!Array.isArray(drivers)} />
-          {Array.isArray(drivers) && partyOptions.length === 0 && <p className="text-sm font-normal text-muted-foreground">{t("launch.noDrivers")}</p>}
+          <Select name="driverId" aria-label={t("launch.field.driver")} value={partyId} onChange={setPartyId} options={partyOptions} disabled={partyOptions.length === 0} />
         </Field>
       )}
-      {kind === "debt" &&
-        (debt ? (
-          <Field label={t("launch.field.client")}>
-            <p className="text-base font-normal [overflow-wrap:anywhere]" data-client={debt.client.id}>
-              {debt.client.name}
-            </p>
-          </Field>
-        ) : (
-          <Field label={t("launch.field.client")}>
-            <Select name="clientId" aria-label={t("launch.field.client")} value={partyId} onChange={setPartyId} options={partyOptions} disabled={!Array.isArray(clients)} />
-            {Array.isArray(clients) && partyOptions.length === 0 && <p className="text-sm font-normal text-muted-foreground">{t("launch.noClients")}</p>}
-          </Field>
-        ))}
       {kind === "debt" && (
         <Label>
           {t("launch.field.loadDate")}
           <Input type="date" name="loadDate" value={loadDate === "" ? docDate : loadDate} max={docDate} onChange={(event) => setLoadDate(event.target.value)} />
-          <span className="text-sm font-normal text-muted-foreground">{t("launch.field.loadDate.hint")}</span>
         </Label>
       )}
-      {typeof parties === "string" && (
-        <p className={alertVariants({ variant: "destructive" })} role="alert">
-          {t(parties)}
-        </p>
+      {kind === "cash" && !editing ? (
+        <NumberField plain name="amount" label={t("cash.field.amountIn", { currency })} value={amount} onChange={setAmount} />
+      ) : (
+        <AmountField plain name="amount" label={t("cash.field.amount")} currency={currency} currencies={currencies.filter((item) => item.isActive || item.code === stored?.currency).map((item) => item.code)} onCurrency={setCurrency} value={amount} onChange={setAmount} />
       )}
-
-      <Field label={t("cash.field.currency")}>
-        <Select name="currency" aria-label={t("cash.field.currency")} value={currency} onChange={setCurrency} options={currencyOptions} />
-      </Field>
-      <Label>
-        {currency === "" ? t("cash.field.amount") : t("cash.field.amountIn", { currency })}
-        <Input name="amount" type="text" inputMode="decimal" autoComplete="off" enterKeyHint="done" placeholder="0" maxLength={32} required value={amount} onChange={(event) => setAmount(event.target.value)} />
-      </Label>
-    </FormFrame>
+    </FormPage>
   );
 }
 
-/** What a driver and a client have in common for the list of a form. */
-type Pickable = { id: number; name: string; isActive: boolean };
 
 /** For a form that picks from no list: an answer at once. */
-const nobody = (): Promise<Pickable[]> => Promise.resolve([]);
+const nobody = (): Promise<Driver[]> => Promise.resolve([]);

@@ -1,9 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
-import { lockCompanyMembers } from "./accounts.js";
+import { lockCompanyMembers, updateMember } from "./accounts.js";
 import { isDay } from "./days.js";
 import { DAY } from "./forms.js";
+import { closeDriverLogin, revokeDriverLinks } from "./invites.js";
 import { ID, MAX_MINOR, NAME, Refusal, badRequest, cleanName, createBody, idOf, minorToNumber, notFound, patchBody, registerList, type Columns } from "./reference.js";
+import { supplierDebts } from "./requests.js";
 
 /** The reference lists of the fleet and its people: trucks, drivers, clients, intermediaries, cities. See docs/data-model.md, 5.1 and 5.2. */
 
@@ -63,8 +65,48 @@ async function checkDriverLink(client: pg.PoolClient, companyId: string, columns
   if (other.rowCount !== 0) throw new Refusal(409, "already_linked");
 }
 
-export async function registerFleet(app: FastifyInstance, options: { pool: pg.Pool }) {
-  const { pool } = options;
+/** Whether the sums of an account, in any currency, are not all zero for one driver or one client. */
+async function stands(client: pg.PoolClient, companyId: string, accounts: readonly string[], who: "driver_id" | "client_id", id: string): Promise<boolean> {
+  const found = await client.query(`SELECT 1 FROM entry_lines WHERE company_id = $1 AND account = ANY ($2) AND ${who} = $3 GROUP BY account, currency_code HAVING sum(amount_minor) <> 0 LIMIT 1`, [companyId, accounts, id]);
+  return found.rowCount !== 0;
+}
+
+/** Whether a truck or a driver is on a trip that is not over: assembled, on the road, or back and not confirmed. */
+async function onTrip(client: pg.PoolClient, companyId: string, who: "driver_id" | "truck_id", id: string): Promise<boolean> {
+  return (await client.query(`SELECT 1 FROM trips WHERE company_id = $1 AND ${who} = $2 AND status <> 'confirmed' LIMIT 1`, [companyId, id])).rowCount !== 0;
+}
+
+/** A row that is being switched off now: it is there, it works, and the change says it does no more. Locked until the end. */
+async function goesOff(client: pg.PoolClient, table: "trucks" | "drivers" | "clients" | "suppliers", companyId: string, columns: Columns, id: string | null): Promise<boolean> {
+  if (id === null || columns.is_active !== false) return false;
+  const found = await client.query<{ is_active: boolean }>(`SELECT is_active FROM ${table} WHERE company_id = $1 AND id = $2 FOR UPDATE`, [companyId, id]);
+  return found.rows[0]?.is_active === true;
+}
+
+export async function registerFleet(app: FastifyInstance, options: { pool: pg.Pool; now: () => Date }) {
+  const { pool, now } = options;
+
+  /**
+   * A driver who is switched off leaves nothing behind: no trip, no money on his hands, no pay he is owed. His sign-in
+   * ends with him, and comes back when he is switched on again.
+   */
+  const switchDriver = async (client: pg.PoolClient, companyId: string, columns: Columns, id: string | null, actor: string): Promise<void> => {
+    if (id === null || columns.is_active === undefined) return;
+    await lockCompanyMembers(client, companyId);
+    const found = await client.query<{ user_id: string | null; is_active: boolean }>("SELECT user_id, is_active FROM drivers WHERE company_id = $1 AND id = $2 FOR UPDATE", [companyId, id]);
+    const card = found.rows[0]!;
+    if (card.is_active === columns.is_active) return;
+    if (columns.is_active === false) {
+      if (await onTrip(client, companyId, "driver_id", id)) throw new Refusal(409, "driver_on_trip");
+      if (await stands(client, companyId, ["driver_wallet", "advance_pending"], "driver_id", id)) throw new Refusal(409, "driver_has_money");
+      if (await stands(client, companyId, ["driver_payable"], "driver_id", id)) throw new Refusal(409, "driver_has_salary");
+      await revokeDriverLinks(client, companyId, id, actor, now());
+      if (card.user_id !== null) await closeDriverLogin(client, companyId, card.user_id, actor, now());
+    } else if (card.user_id !== null) {
+      const member = await client.query<{ role: string; is_active: boolean }>("SELECT role, is_active FROM memberships WHERE company_id = $1 AND user_id = $2", [companyId, card.user_id]);
+      if (member.rows[0]!.role === "driver" && !member.rows[0]!.is_active) await updateMember(client, { companyId, userId: card.user_id, isActive: true, actor, at: now() });
+    }
+  };
 
   const orNull = (schema: object) => ({ anyOf: [schema, { type: "null" }] });
   /** A day the calendar has. */
@@ -115,6 +157,9 @@ export async function registerFleet(app: FastifyInstance, options: { pool: pg.Po
       ...(body.inspectionUntil !== undefined && { inspection_until: day(body.inspectionUntil) }),
       ...(body.isActive !== undefined && { is_active: body.isActive }),
     }),
+    before: async (client, companyId, columns, id) => {
+      if ((await goesOff(client, "trucks", companyId, columns, id)) && (await onTrip(client, companyId, "truck_id", id!))) throw new Refusal(409, "truck_on_trip");
+    },
     // The same plate again, whatever the case of its letters and the spaces in it.
     constraints: { trucks_plate_key: new Refusal(409, "duplicate") },
   });
@@ -161,7 +206,10 @@ export async function registerFleet(app: FastifyInstance, options: { pool: pg.Po
       ...(body.userId !== undefined && { user_id: body.userId }),
       ...(body.isActive !== undefined && { is_active: body.isActive }),
     }),
-    before: checkDriverLink,
+    before: async (client, companyId, columns, id, actor) => {
+      await checkDriverLink(client, companyId, columns, id);
+      await switchDriver(client, companyId, columns, id, actor);
+    },
     // What the check above found free, the database keeps free.
     constraints: { drivers_member_key: new Refusal(409, "already_linked"), drivers_member_fkey: notFound() },
   });
@@ -182,6 +230,9 @@ export async function registerFleet(app: FastifyInstance, options: { pool: pg.Po
       ...(body.phone !== undefined && { phone: cleanPhone(body.phone) }),
       ...(body.isActive !== undefined && { is_active: body.isActive }),
     }),
+    before: async (client, companyId, columns, id) => {
+      if ((await goesOff(client, "clients", companyId, columns, id)) && (await stands(client, companyId, ["client_receivable"], "client_id", id!))) throw new Refusal(409, "has_debt");
+    },
   });
 
   // The intermediaries who pay for a driver on the way and are paid by the owner later (docs/spec.md, section 17).
@@ -200,6 +251,9 @@ export async function registerFleet(app: FastifyInstance, options: { pool: pg.Po
       ...(body.phone !== undefined && { phone: cleanPhone(body.phone) }),
       ...(body.isActive !== undefined && { is_active: body.isActive }),
     }),
+    before: async (client, companyId, columns, id) => {
+      if ((await goesOff(client, "suppliers", companyId, columns, id)) && (await supplierDebts(client, companyId)).some((debt) => String(debt.supplier.id) === id)) throw new Refusal(409, "has_debt");
+    },
   });
 
   const cityProperties = { nameRu: NAME, nameUz: NAME };

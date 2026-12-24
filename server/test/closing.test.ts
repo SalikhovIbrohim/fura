@@ -914,8 +914,8 @@ describe("closing a trip and the driver's salary", () => {
         }
       }
       expect(await kit.salaryOf(company, driver.id)).toEqual({ accruedUsdMinor: "30000", paidUsdMinor: "0", payableUsdMinor: "30000" });
-      // A card that is switched off is still paid: a driver who has left gets what he is owed.
-      await kit.ok(await patchJson(app, `/api/drivers/${driver.id}`, { isActive: false }, company.admin));
+      // A card that went off before that was refused is still paid: a driver who has left gets what he is owed.
+      await app.query("UPDATE drivers SET is_active = false WHERE id = $1", [driver.id]);
       expect((await kit.payout(company, driver.id, { amountMinor: "30000" })).salary.payableUsdMinor).toBe("0");
       expect((await kit.salaries(company)).drivers.find((item) => item.driver.id === driver.id)).toMatchObject({ driver: { isActive: false }, salary: { payableUsdMinor: "0" } });
     });
@@ -988,7 +988,7 @@ describe("closing a trip and the driver's salary", () => {
       expect(await kit.salaries(firm, firm.admin)).toEqual(list);
       // A card that is switched off stays in the list while it has a salary to show, and leaves it otherwise.
       await kit.ok(await patchJson(app, `/api/drivers/${idle.id}`, { isActive: false }, firm.admin));
-      await kit.ok(await patchJson(app, `/api/drivers/${owed.id}`, { isActive: false }, firm.admin));
+      await app.query("UPDATE drivers SET is_active = false WHERE id = $1", [owed.id]);
       expect((await kit.salaries(firm)).drivers.map((item) => [item.driver.name, item.driver.isActive])).toEqual([
         ["Бахтиёр", true],
         ["Вали", true],

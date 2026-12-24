@@ -776,7 +776,7 @@ describe("the reports against books kept by hand", () => {
       // What is no longer used stays in the reports of what it did, under its name. (The file of the trucks then says
       // by the plate that the truck is out of use, so the files are compared no more.)
       await ok(await patchJson(app, `/api/trucks/${trucks.old}`, { isActive: false }, company.admin));
-      await ok(await patchJson(app, `/api/clients/${clients.gone}`, { isActive: false }, company.admin));
+      await app.query("UPDATE clients SET is_active = false WHERE id = $1", [clients.gone]);
       await ok(await patchJson(app, `/api/expense-categories/${category["Питание"]!.id}`, { isActive: false }, company.admin));
       await spend(drivers.a, "Питание", "USD", 2_222n).then(
         () => expect.unreachable("a category that is switched off takes no new expense"),

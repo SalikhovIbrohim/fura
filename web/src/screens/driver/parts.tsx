@@ -135,7 +135,7 @@ export function AmountField({ name, label, aside, currency, currencies, onCurren
 }
 
 const COUNTRY_IN = { uz: "country.in.uz", kz: "country.in.kz", ru: "country.in.ru", by: "country.in.by", cn: "country.in.cn" } as const satisfies Record<Country, TextKey>;
-const COUNTRY_SHORT = { uz: "country.short.uz", kz: "country.short.kz", ru: "country.short.ru", by: "country.short.by", cn: "country.short.cn" } as const satisfies Record<Country, TextKey>;
+export const COUNTRY_SHORT = { uz: "country.short.uz", kz: "country.short.kz", ru: "country.short.ru", by: "country.short.by", cn: "country.short.cn" } as const satisfies Record<Country, TextKey>;
 export const COUNTRY_NAME = { uz: "country.uz", kz: "country.kz", ru: "country.ru", by: "country.by", cn: "country.cn" } as const satisfies Record<Country, TextKey>;
 
 /** The country he is in, as his last mark says it; another one by hand. */

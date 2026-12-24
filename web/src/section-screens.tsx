@@ -6,7 +6,7 @@ import { Launch } from "./screens/Launch";
 import { MonthEnd } from "./screens/MonthEnd";
 import { OfficeDesk } from "./screens/OfficeDesk";
 import { People } from "./screens/People";
-import { Reference } from "./screens/Reference";
+import { AdminSection } from "./screens/admin/Admin";
 import { Reports } from "./screens/Reports";
 import { Settings } from "./screens/Settings";
 import { Trips } from "./screens/owner/Trips";
@@ -25,7 +25,7 @@ export const SECTION_SCREENS: Record<SectionKey, ComponentType> = {
   trips: Trips,
   fuel: FuelSection,
   people: People,
-  reference: Reference,
+  reference: AdminSection,
   closing: MonthEnd,
   launch: Launch,
   settings: Settings,

@@ -1,34 +1,29 @@
 import { useState } from "react";
-import { errorTextKey, fetchCurrencies, fetchMonthEnd, fetchPeriod, repeatMonthEnd, runMonthEnd, type Currency, type MonthEndDocument, type MonthEndLine, type MonthEndStatus } from "@/api";
+import { errorTextKey, fetchAdminOverview, fetchCurrencies, fetchMonthEnd, fetchRates, fetchPeriod, repeatMonthEnd, runMonthEnd, type Currency, type MonthEndDocument, type MonthEndLine, type MonthEndStatus } from "@/api";
 import { alertVariants } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import { formatAmount, newId } from "@/cash";
 import type { TextKey } from "@/i18n";
-import { useT } from "@/i18n-context";
+import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
-import { KIND_TEXT, canClose, changesAnything, groupLines, nextStateOf, nextTextOf, partyOf, periodNextTextOf, signOf, signedUsd, type NextState } from "@/month-end";
+import { KIND_TEXT, canClose, closesItself, groupLines, nextStateOf, partyOf, periodNextTextOf, signOf, signedUsd } from "@/month-end";
+import { localName } from "@/reference";
 import { dayText, formatRate, momentText } from "@/rates";
+import { monthName } from "@/overview";
+import type { SectionKey } from "@/sections";
 import { useSession } from "@/session";
 import { exponentOf, isLoaded, useFresh } from "./Cash";
+import { AdminHead, AdminPageProvider } from "./admin/parts";
+import { Window } from "./driver/parts";
+import { column, Hero, Row, Rows, SectionTitle } from "./owner/parts";
+import { Rates } from "./reference/Rates";
 import { LoadState, useLoaded } from "./reference/parts";
 
 const sectionTitle = "mx-1 mt-2 -mb-1 text-[12px] font-semibold tracking-[.06em] text-muted-foreground uppercase";
 const card = "glass-card grid grid-cols-[minmax(0,1fr)] gap-3 rounded-[26px] px-4 py-4";
 const small = "text-[14px] text-muted-foreground [overflow-wrap:anywhere]";
-
-const BADGE: Record<NextState, { variant: "default" | "secondary" | "destructive" | "outline"; text: TextKey }> = {
-  none: { variant: "outline", text: "closing.badge.none" },
-  running: { variant: "outline", text: "closing.badge.running" },
-  lastDay: { variant: "secondary", text: "closing.badge.lastDay" },
-  grace: { variant: "secondary", text: "closing.badge.soon" },
-  soon: { variant: "secondary", text: "closing.badge.soon" },
-  noRate: { variant: "destructive", text: "closing.badge.noRate" },
-  admin: { variant: "destructive", text: "closing.badge.admin" },
-  autoOff: { variant: "destructive", text: "closing.badge.admin" },
-};
 
 /** Dollars with their sign, coloured by the way they go. */
 function Difference({ minor, className }: { minor: string | null; className?: string }) {
@@ -116,18 +111,24 @@ function WrittenDocument({ document, currencies }: { document: MonthEndDocument;
   );
 }
 
-/** What the admin is asked to confirm: the closing of the month that ends on `day`, or the repeat of that day's revaluation. */
-type Asked = null | { kind: "run" | "repeat"; day: string };
+/** What the admin looks at or is asked to confirm: the closing of the month that ends on `day`, the repeat of that day's revaluation. */
+type Asked = null | { kind: "run" | "repeat" | "preview" | "last"; day: string };
+
+const fetchToday = () => fetchRates();
 
 /**
- * The closing of the month, the admin's: through which day the periods are closed, what the next closing will do and
- * when (with the difference of every balance before it is written), the button that closes the month by hand, the
- * result of the last closing, and the repeated revaluation of the closed day after its rate was corrected.
+ * The closing of the month, the admin's: the day it closes by itself, what others have to finish before, the rates of
+ * today, what the revaluation will write and the month closed last, each behind a line. A month whose last day has
+ * come may be closed by hand, and the last closed day revalued again after its rate was corrected.
  */
 export function MonthEnd() {
   const t = useT();
-  const { lost, refused } = useSession();
+  const { lost, refused, open } = useSession();
   const fresh = useFresh(fetchMonthEnd);
+  const overview = useFresh(fetchAdminOverview);
+  const rates = useFresh(fetchToday);
+  const [showRates, setShowRates] = useState(false);
+  const lang = useLang();
   const [currencies] = useLoaded(fetchCurrencies);
   const [asked, setAsked] = useState<Asked>(null);
   const [busy, setBusy] = useState(false);
@@ -175,135 +176,157 @@ export function MonthEnd() {
   const last = status?.last ?? null;
   const state = status === null ? "none" : nextStateOf(status);
 
+  const todo = isLoaded(overview.value) ? overview.value.todo : null;
+  const left: Array<[TextKey, number, SectionKey]> =
+    todo === null
+      ? []
+      : (
+          [
+            ["adm.todo.trips", todo.trips, "trips"],
+            ["adm.todo.requests", todo.requests, "cash"],
+            ["adm.todo.transfers", todo.transfers, "cash"],
+            ["adm.todo.receipts", todo.receipts, "cash"],
+          ] as Array<[TextKey, number, SectionKey]>
+        ).filter(([, count]) => count > 0);
+  const currencyName = (code: string) => {
+    const currency = known.find((item) => item.code === code);
+    return currency ? localName(currency, lang) : code;
+  };
+  const ofToday = Array.isArray(currencies) && isLoaded(rates.value) ? rates.value.rates : [];
+
+  if (showRates)
+    return (
+      <AdminPageProvider value={{ title: t("reference.tab.rates"), onBack: () => (setShowRates(false), fresh.refresh(), rates.refresh()) }}>
+        <Rates />
+      </AdminPageProvider>
+    );
+
   return (
-    <section className="mx-auto grid w-full max-w-[560px] grid-cols-[minmax(0,1fr)] gap-3.5" aria-label={t("section.closing")}>
-      <p className="text-muted-foreground">{t("closing.lead")}</p>
+    <div className={column}>
+      <AdminHead />
       <LoadState value={fresh.value} onRetry={fresh.reload} />
       {status !== null && (
         <>
-          <div className={card} data-period={status.closedThrough ?? ""}>
-            <h3 className="text-[17px]">{t("closing.period")}</h3>
-            <p className="text-[19px] font-bold tabular-nums">{status.closedThrough === null ? t("closing.period.none") : t("closing.period.through", { day: dayText(status.closedThrough) })}</p>
-            <p className={small}>{t("closing.period.hint")}</p>
-          </div>
-
-          <h3 className={sectionTitle}>{t("closing.next")}</h3>
-          <div className={card} data-next={state}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="min-w-0 text-[17px] font-semibold [overflow-wrap:anywhere]">{next === null ? t("closing.next.title.none") : t("closing.next.title", { day: dayText(next.day) })}</h4>
-              <Badge variant={BADGE[state].variant}>{t(BADGE[state].text)}</Badge>
-            </div>
-            <p className="[overflow-wrap:anywhere]">{t(nextTextOf(status), { day: next === null ? "" : dayText(next.day), from: next === null ? "" : dayText(next.autoFrom) })}</p>
-            {next !== null && next.missingRates.length > 0 && (
-              <p className={alertVariants({ variant: "warning" })} role="status" data-missing={next.missingRates.join(",")}>
-                {t("closing.missingRates", { day: dayText(next.day), currencies: next.missingRates.join(", ") })}
-              </p>
-            )}
-            {next !== null && (
-              <>
-                <h4 className="border-t border-border pt-3 text-[15px] font-semibold">{t("closing.preview")}</h4>
-                <p className={small} data-provisional={next.preview.provisional || undefined}>
-                  {t(next.preview.provisional ? "closing.preview.provisional" : "closing.preview.final", { day: dayText(next.preview.asOf) })}
-                </p>
-                {next.preview.lines.length === 0 ? (
-                  <p className={small}>{t("closing.preview.empty")}</p>
-                ) : (
-                  <>
-                    <Lines lines={next.preview.lines} totalUsdMinor={next.preview.totalUsdMinor} currencies={known} />
-                    {!changesAnything(next.preview.lines) && <p className={small}>{t("closing.preview.nothing")}</p>}
-                  </>
-                )}
-                {canClose(status) && (
-                  <Button type="button" size="lg" data-run={next.day} onClick={() => setAsked({ kind: "run", day: next.day })}>
-                    {t("closing.run", { day: dayText(next.day) })}
-                  </Button>
-                )}
-              </>
+          <div data-next={state}>
+            {next === null ? (
+              <Hero label={t("closing.next")} value={t("adm.close.nothing")} />
+            ) : (
+              <Hero label={t(closesItself(status) ? "adm.close.itself" : "adm.close.byHand", { month: t(monthName(next.day)) })} value={dayText(closesItself(status) ? next.autoFrom : next.day)} bad={!closesItself(status) && next.due} />
             )}
           </div>
-
-          <h3 className={sectionTitle}>{t("closing.last")}</h3>
-          {last === null ? (
-            <p className={small}>{t("closing.last.none")}</p>
-          ) : (
-            <div className={card} data-last={last.day}>
-              <h4 className="text-[17px] font-semibold">{t("closing.last.title", { day: dayText(last.day) })}</h4>
-              <p className={small}>
-                {last.closedAt === null
-                  ? t("closing.last.closed")
-                  : t("closing.last.closedBy", { name: last.byItself || last.closedBy === null ? t("closing.byItself") : last.closedBy, date: momentText(last.closedAt) })}
-              </p>
-              {last.document === null ? <p className={small}>{t("closing.last.noDocument")}</p> : <WrittenDocument document={last.document} currencies={known} />}
-              {last.repeats.length > 0 && (
-                <>
-                  <h4 className="border-t border-border pt-3 text-[15px] font-semibold">{t("closing.repeats")}</h4>
-                  {last.repeats.map((document) => (
-                    <WrittenDocument key={document.id} document={document} currencies={known} />
-                  ))}
-                </>
-              )}
-              {status.canRepeat && (
-                <div className="grid grid-cols-[minmax(0,1fr)] gap-2 border-t border-border pt-3" data-repeat={last.day}>
-                  <p className={small}>{t("closing.repeat.lead", { day: dayText(last.day) })}</p>
-                  <Button type="button" variant="outline" onClick={() => setAsked({ kind: "repeat", day: last.day })}>
-                    {t("closing.repeat", { day: dayText(last.day) })}
-                  </Button>
-                </div>
-              )}
-            </div>
+          {next !== null && next.missingRates.length > 0 && (
+            <p className={alertVariants({ variant: "warning" })} role="status" data-missing={next.missingRates.join(",")}>
+              {t("adm.close.missing", { day: dayText(next.day), currencies: next.missingRates.join(", ") })}
+            </p>
           )}
+
+          {todo !== null && next !== null && (
+            <>
+              <SectionTitle>{t("adm.close.before")}</SectionTitle>
+              <Rows label={t("adm.close.before")}>
+                {left.length === 0 && <Row title={t("adm.close.ready")} />}
+                {left.map(([key, count, section]) => (
+                  <Row key={key} data-todo={key} title={t(key)} end={count} onClick={() => open(section)} />
+                ))}
+              </Rows>
+            </>
+          )}
+          {next !== null && canClose(status) && (
+            <Button type="button" variant="outline" size="lg" data-run={next.day} onClick={() => setAsked({ kind: "run", day: next.day })}>
+              {t("adm.close.now")}
+            </Button>
+          )}
+
+          {ofToday.length > 0 && (
+            <>
+              <SectionTitle>{t("adm.close.rates")}</SectionTitle>
+              <Rows label={t("adm.close.rates")}>
+                {ofToday.map((rate) => (
+                  <Row key={rate.currency} data-rate={rate.currency} title={currencyName(rate.currency)} aside={rate.source === "manual" ? t("adm.rate.manual") : undefined} end={rate.unitsPerUsd === null ? t("adm.none") : `${formatRate(rate.unitsPerUsd)}\u{A0}${rate.currency}`} onClick={() => setShowRates(true)} />
+                ))}
+              </Rows>
+            </>
+          )}
+
+          <SectionTitle>{t("adm.close.books")}</SectionTitle>
+          <Rows label={t("adm.close.books")}>
+            {next !== null && <Row data-preview title={t("closing.preview")} end={<Difference minor={next.preview.totalUsdMinor} />} onClick={() => setAsked({ kind: "preview", day: next.day })} />}
+            <Row data-last={last?.day ?? ""} title={t("adm.close.last")} end={last === null ? t("adm.none") : t(monthName(last.day))} onClick={last === null ? undefined : () => setAsked({ kind: "last", day: last.day })} />
+          </Rows>
         </>
       )}
 
-      <Dialog open={asked !== null} onOpenChange={(open) => !open && close()}>
-        <DialogContent>
-          {asked?.kind === "run" && next !== null && (
-            <div className="grid gap-4" data-confirm="run">
-              <DialogTitle>{t("closing.confirm.title", { day: dayText(asked.day) })}</DialogTitle>
-              <DialogDescription>{t("closing.confirm.text", { day: dayText(asked.day) })}</DialogDescription>
-              {!next.due && (
-                <p className={alertVariants({ variant: "warning" })} role="status">
-                  {t("closing.confirm.today")}
-                </p>
-              )}
-              <p className="flex flex-wrap items-baseline justify-between gap-x-3">
-                <span className="font-semibold">{t("closing.total")}</span>
-                <Difference minor={next.preview.totalUsdMinor} className="ml-auto font-bold" />
+      <Window open={asked !== null} onClose={close}>
+        {asked?.kind === "preview" && next !== null && (
+          <div className="grid gap-4">
+            <DialogTitle>{t("closing.preview")}</DialogTitle>
+            <DialogDescription>{t(next.preview.provisional ? "adm.close.sofar" : "adm.close.final", { day: dayText(next.preview.asOf) })}</DialogDescription>
+            {next.preview.lines.length === 0 ? <p>{t("adm.close.noLines")}</p> : <Lines lines={next.preview.lines} totalUsdMinor={next.preview.totalUsdMinor} currencies={known} />}
+          </div>
+        )}
+        {asked?.kind === "last" && last !== null && (
+          <div className="grid gap-4">
+            <DialogTitle>{t("closing.last.title", { day: dayText(last.day) })}</DialogTitle>
+            <DialogDescription>
+              {last.closedAt === null ? t("closing.last.closed") : t("closing.last.closedBy", { name: last.byItself || last.closedBy === null ? t("closing.byItself") : last.closedBy, date: momentText(last.closedAt) })}
+            </DialogDescription>
+            {[...(last.document === null ? [] : [last.document]), ...last.repeats].map((document) => (
+              <WrittenDocument key={document.id} document={document} currencies={known} />
+            ))}
+            {status?.canRepeat === true && (
+              <Button type="button" variant="outline" size="lg" data-repeat={last.day} onClick={() => setAsked({ kind: "repeat", day: last.day })}>
+                {t("closing.repeat", { day: dayText(last.day) })}
+              </Button>
+            )}
+          </div>
+        )}
+        {asked?.kind === "run" && next !== null && (
+          <div className="grid gap-4" data-confirm="run">
+            <DialogTitle>{t("closing.confirm.title", { day: dayText(asked.day) })}</DialogTitle>
+            <DialogDescription>{t("adm.close.sure")}</DialogDescription>
+            {!next.due && (
+              <p className={alertVariants({ variant: "warning" })} role="status">
+                {t("closing.confirm.today")}
               </p>
-              {error && (
-                <p className={alertVariants({ variant: "destructive" })} role="alert">
-                  {t(error)}
-                </p>
-              )}
-              {/* After a refusal the screen is read again: the button stays only while it still asks about the same month. */}
-              <Button type="button" size="lg" disabled={busy || next.day !== asked.day || !canClose({ next })} onClick={() => void run(asked.day)}>
-                {busy ? t("closing.confirm.busy") : t("closing.confirm.yes")}
-              </Button>
-              <Button type="button" variant="outline" disabled={busy} onClick={close}>
-                {t("closing.confirm.no")}
-              </Button>
-            </div>
-          )}
-          {asked?.kind === "repeat" && last !== null && (
-            <div className="grid gap-4" data-confirm="repeat">
-              <DialogTitle>{t("closing.repeat.title", { day: dayText(asked.day) })}</DialogTitle>
-              <DialogDescription>{t("closing.repeat.text", { day: dayText(asked.day), today: dayText(status?.today ?? asked.day) })}</DialogDescription>
-              {error && (
-                <p className={alertVariants({ variant: "destructive" })} role="alert">
-                  {t(error)}
-                </p>
-              )}
-              <Button type="button" size="lg" disabled={busy || last.day !== asked.day || status?.canRepeat !== true} onClick={() => void repeat(asked.day)}>
-                {busy ? t("closing.confirm.busy") : t("closing.repeat.yes")}
-              </Button>
-              <Button type="button" variant="outline" disabled={busy} onClick={close}>
-                {t("closing.confirm.no")}
-              </Button>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
-    </section>
+            )}
+            {left.length > 0 && (
+              <p className={alertVariants({ variant: "warning" })} role="status">
+                {t("adm.close.unfinished")}
+              </p>
+            )}
+            {error && (
+              <p className={alertVariants({ variant: "destructive" })} role="alert">
+                {t(error)}
+              </p>
+            )}
+            {/* After a refusal the screen is read again: the button stays only while it still asks about the same month. */}
+            <Button type="button" size="lg" disabled={busy || next.day !== asked.day || !canClose({ next })} onClick={() => void run(asked.day)}>
+              {busy ? t("closing.confirm.busy") : t("closing.confirm.yes")}
+            </Button>
+            <Button type="button" variant="outline" size="lg" disabled={busy} onClick={close}>
+              {t("closing.confirm.no")}
+            </Button>
+          </div>
+        )}
+        {asked?.kind === "repeat" && last !== null && (
+          <div className="grid gap-4" data-confirm="repeat">
+            <DialogTitle>{t("closing.repeat.title", { day: dayText(asked.day) })}</DialogTitle>
+            <DialogDescription>{t("closing.repeat.text", { day: dayText(asked.day), today: dayText(status?.today ?? asked.day) })}</DialogDescription>
+            {error && (
+              <p className={alertVariants({ variant: "destructive" })} role="alert">
+                {t(error)}
+              </p>
+            )}
+            <Button type="button" size="lg" disabled={busy || last.day !== asked.day || status?.canRepeat !== true} onClick={() => void repeat(asked.day)}>
+              {busy ? t("closing.confirm.busy") : t("closing.repeat.yes")}
+            </Button>
+            <Button type="button" variant="outline" size="lg" disabled={busy} onClick={close}>
+              {t("closing.confirm.no")}
+            </Button>
+          </div>
+        )}
+      </Window>
+    </div>
   );
 }
 

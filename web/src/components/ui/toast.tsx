@@ -44,12 +44,12 @@ export function Toaster() {
       {shown.map((item) => (
         <div
           key={item.id}
-          className="flex max-w-full animate-[toast-in_.45s_cubic-bezier(.34,1.56,.64,1)] items-center gap-2 rounded-full bg-primary py-2.5 pr-4 pl-2.5 text-sm font-semibold text-primary-foreground shadow-[0_10px_30px_rgba(10,12,16,0.25)]"
+          className="flex max-w-full animate-[toast-in_.45s_cubic-bezier(.34,1.56,.64,1)] items-center gap-2 rounded-3xl bg-primary py-2.5 pr-4 pl-2.5 text-sm font-semibold text-primary-foreground shadow-[0_10px_30px_rgba(10,12,16,0.25)]"
         >
           <span aria-hidden="true" className={cn("grid size-5 flex-none place-items-center rounded-full text-[12px] text-white", DOT[item.kind])}>
             {MARK[item.kind]}
           </span>
-          <span className="truncate">{item.text}</span>
+          <span className="line-clamp-3 min-w-0">{item.text}</span>
         </div>
       ))}
     </div>

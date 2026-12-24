@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { Segmented } from "@/components/ui/segmented";
 import { ROLES } from "@/api";
@@ -7,8 +8,9 @@ import { cn } from "@/lib/utils";
 import { SECTIONS } from "@/sections";
 import { useSession } from "@/session";
 import { THEME_CHOICES, useTheme } from "@/theme";
-import { MirrorsBlock, NotificationSwitches } from "./Mirrors";
+import { NotificationSwitches } from "./Mirrors";
 import { PeriodLine } from "./MonthEnd";
+import { AdminMenu, AdminPage, type AdminPageKey } from "./admin/Admin";
 
 const row = "flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left";
 const listClass = "glass-card divide-y divide-border overflow-hidden rounded-[26px]";
@@ -16,11 +18,18 @@ const sectionTitle = "mx-1 mt-2 -mb-1 text-[12px] font-semibold tracking-[.06em]
 
 /**
  * The settings: who is signed in, the sections that are not on the bottom bar (a phone), the language, the theme, the
- * way out. An owner has his notifications here (which of the three the bot sends him); the admin has the mirrors (the
- * Telegram group and the Google sheet of the company: whether they work, and what waits). Both read through which
- * day the periods are closed.
+ * way out. An owner has his notifications here (which of the three the bot sends him); the admin has everything he keeps (the people, the
+ * lists, the closing of the month and the balances of the start, each a line that opens its page). An owner reads
+ * through which day the periods are closed.
  */
 export function Settings() {
+  const { me } = useSession();
+  const [page, setPage] = useState<AdminPageKey | null>(null);
+  if (me.role === "admin" && page !== null) return <AdminPage page={page} onBack={() => setPage(null)} />;
+  return <SettingsList onPage={setPage} />;
+}
+
+function SettingsList({ onPage }: { onPage: (page: AdminPageKey) => void }) {
   const t = useT();
   const lang = useLang();
   const { me, sections, tabs, open, changeLang, changeRole, signOut } = useSession();
@@ -50,8 +59,10 @@ export function Settings() {
         </div>
       )}
 
+      {me.role === "admin" && <AdminMenu onOpen={onPage} />}
+
       {/* A phone: the sections that did not fit the bottom bar open from here. A computer has them all in the menu. */}
-      {offBar.length > 0 && (
+      {me.role !== "admin" && offBar.length > 0 && (
         <div className="grid gap-3.5 min-[960px]:hidden">
           <h3 className={sectionTitle}>{t("settings.allSections")}</h3>
           <nav aria-label={t("settings.allSections")} className={listClass}>
@@ -68,8 +79,7 @@ export function Settings() {
         </div>
       )}
 
-      {/* Through which day the periods are closed: the owner and the admin both see it; the admin closes them in a section of his own. */}
-      {(me.role === "owner" || me.role === "admin") && <PeriodLine />}
+      {me.role === "owner" && <PeriodLine />}
       {me.role === "owner" && <NotificationSwitches />}
 
       <h3 className={sectionTitle}>{t("settings.other")}</h3>
@@ -101,7 +111,6 @@ export function Settings() {
           <Icon name="logout" size={19} />
         </button>
       </div>
-      {me.role === "admin" && <MirrorsBlock />}
     </div>
   );
 }
