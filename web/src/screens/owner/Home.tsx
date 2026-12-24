@@ -293,6 +293,7 @@ export function WealthSheet({ money }: { money: Overview["money"] }) {
     ["money.pending", money.pendingUsdMinor],
     ["money.coupons", money.couponsUsdMinor],
     ["money.tank", money.tankUsdMinor],
+    ["money.papers", money.papersUsdMinor],
     ["money.suppliers", money.suppliersUsdMinor],
     ["money.salaries", money.salariesUsdMinor],
     ["money.prepaid", money.prepaidUsdMinor],

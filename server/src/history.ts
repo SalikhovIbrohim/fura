@@ -279,6 +279,14 @@ function fieldsOfDocument(row: DocumentRow): HistoryFields {
       put("truck", row.plate);
       break;
     }
+    case "truck_paper":
+    case "truck_paper_month": {
+      const moved = lines.find((item) => item.account === "cash") ?? spent;
+      if (moved) fields.amount = moneyOf(moved);
+      put("category", (spent ?? lines.find((item) => item.account === "prepaid_cost"))?.category);
+      put("truck", row.plate);
+      break;
+    }
     default:
       break;
   }
@@ -366,7 +374,10 @@ function amountLine(row: DocumentRow): LineJson | undefined {
     case "diesel_sale":
     case "coupon_purchase":
     case "supplier_payment":
+    case "truck_paper":
       return line("cash");
+    case "truck_paper_month":
+      return line("prepaid_cost");
     case "tank_opening":
     case "tank_arrival":
     case "tank_fill":

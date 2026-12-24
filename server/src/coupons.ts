@@ -126,7 +126,7 @@ function outOfStock(coupons: readonly Priced[], expense: { categoryId: string; t
 }
 
 /** The day a document about `day` is dated: that day, or today when the period it is in is closed. */
-async function openDay(client: pg.PoolClient, acting: Acting, day: string): Promise<string> {
+export async function openDay(client: pg.PoolClient, acting: Acting, day: string): Promise<string> {
   const closed = await lockPeriod(client, acting.companyId);
   return closed !== null && day <= closed ? businessDay(acting.at, acting.timeZone) : day;
 }

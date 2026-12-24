@@ -122,6 +122,7 @@ export const ACCOUNTS = [
   "coupon_stock",
   "tank_stock",
   "supplier_payable",
+  "prepaid_cost",
 ] as const;
 export type Account = (typeof ACCOUNTS)[number];
 
@@ -152,6 +153,8 @@ export const DOCUMENT_KINDS = [
   "tank_fill",
   "tank_measure",
   "supplier_payment",
+  "truck_paper",
+  "truck_paper_month",
   "reversal",
 ] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
@@ -400,6 +403,7 @@ const ACCOUNT_DIMENSIONS: Record<Account, { required: readonly Dimension[]; opti
   coupon_stock: { required: [], optional: [] },
   tank_stock: { required: [], optional: [] },
   supplier_payable: { required: [], optional: [] },
+  prepaid_cost: { required: ["truckId", "categoryId"], optional: [] },
   advance_pending: { required: ["driverId"], optional: [] },
   driver_wallet: { required: ["driverId"], optional: [] },
   client_receivable: { required: ["clientId"], optional: ["loadId"] },
@@ -435,6 +439,8 @@ function dimensionsProblem(kind: DocumentKind, account: Account, dimensions: Rec
   // So does the diesel of the tank, and what is owed for it (migration 0032, tank.ts).
   if (account === "tank_stock" && !TANK_KINDS.includes(kind)) return `tank_stock is not moved by ${kind}`;
   if (account === "supplier_payable" && kind !== "tank_arrival" && kind !== "supplier_payment") return `supplier_payable is not moved by ${kind}`;
+  // And what is paid ahead for a paper of a truck (migration 0033, papers.ts).
+  if (account === "prepaid_cost" && kind !== "truck_paper" && kind !== "truck_paper_month") return `prepaid_cost is not moved by ${kind}`;
   if (dimensions.loadId !== null && !isUuid(dimensions.loadId)) return "loadId is not a UUID";
   for (const name of DIMENSIONS) {
     if (name !== "loadId" && dimensions[name] !== null && !/^[1-9]\d{0,18}$/.test(dimensions[name])) return `${name} is not an id`;

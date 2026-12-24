@@ -132,7 +132,7 @@ export type CashKind = (typeof CASH_KINDS)[number];
  * moves between the desk and the drivers: the issue of an advance, the return of money from a wallet, and a salary
  * paid from the desk.
  */
-export type CashListedKind = CashKind | "coupon_purchase" | "tank_arrival" | "supplier_payment" | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout" | "diesel_sale";
+export type CashListedKind = CashKind | "coupon_purchase" | "tank_arrival" | "supplier_payment" | "truck_paper" | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout" | "diesel_sale";
 /**
  * What the routes of one document answer with (a correction, a cancellation, the history): what the desk lists, and
  * an expense a driver paid from his wallet, which is corrected through the same routes and is never in the list.
@@ -1874,6 +1874,7 @@ export type Overview = {
     pendingUsdMinor: string;
     couponsUsdMinor: string;
     tankUsdMinor: string;
+    papersUsdMinor: string;
     suppliersUsdMinor: string;
     salariesUsdMinor: string;
     prepaidUsdMinor: string;
@@ -1896,7 +1897,7 @@ export type TruckCard = {
   expenses: { id: string; nameRu: string; nameUz: string; docDate: string; currency: string; amountMinor: string }[];
 };
 export const fetchTruckCard = (id: number) => request<TruckCard>("GET", `/api/trucks/${id}/card`);
-export const renewPaper = (id: number, kind: Paper, until: string) => request<TruckCard>("POST", `/api/trucks/${id}/papers`, { kind, until });
+export const renewPaper = (truckId: number, input: { id: string; kind: Paper; until: string; checked: boolean; day?: string; currency?: string; amountMinor?: string }) => request<TruckCard>("POST", `/api/trucks/${truckId}/papers`, input);
 
 export type RepairsReport = ReportPeriod & {
   usdMinor: string;

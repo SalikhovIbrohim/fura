@@ -14,6 +14,7 @@ import { NOTE, noteOf } from "./notes.js";
 import type { Proofs } from "./proofs.js";
 import { ID, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { findTrip, requireLiveLoad, requireWritableTrip } from "./trips.js";
+import { cancelPaper } from "./papers.js";
 import { cancelTankDocument } from "./tank.js";
 
 /**
@@ -61,7 +62,7 @@ export type CashKind = (typeof CASH_KINDS)[number];
  * paid from the desk; the sale of diesel drained from a truck, which brings money in as income of its trip; and a sheet
  * of coupons bought for diesel (coupons.ts), which takes money out and is a stock, not an expense.
  */
-export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return", "salary_payout", "diesel_sale", "coupon_purchase", "tank_arrival", "supplier_payment"] as const;
+export const CASH_LISTED_KINDS = [...CASH_KINDS, "client_payment", "advance_issue", "wallet_return", "salary_payout", "diesel_sale", "coupon_purchase", "tank_arrival", "supplier_payment", "truck_paper"] as const;
 export type CashListedKind = (typeof CASH_LISTED_KINDS)[number];
 /**
  * The kinds of documents the routes of one document take (its correction, its cancellation, its history): those the
@@ -216,7 +217,7 @@ type OperationRow = {
 /**
  * The documents of the cash desk of a company ($1): those of its kinds ($2) that have a line of the cash account,
  * and their reversals. The amounts are those of the cash line; the category, the truck, the trip and the load are
- * those of the expense line of the document itself, so an earlier version of a corrected expense shows what it said
+ * those of the expense line (or of the line of what is paid ahead) of the document itself, so an earlier version of a corrected expense shows what it said
  * then; the client of a payment is that of the line of the client's debt of the document itself, for the same reason,
  * and so is the driver of an advance, of a return or of a payout of a salary: that of the line of advance_pending, of
  * the wallet or of the salary to pay. An expense paid from a wallet has no line of the cash account: its amounts are
@@ -245,7 +246,7 @@ const OPERATIONS_SQL = `
             LIMIT 1
          ) cash ON true
     LEFT JOIN LATERAL (
-           SELECT l.category_id, l.truck_id, l.trip_id, l.load_id FROM entry_lines l WHERE l.document_id = d.id AND l.account IN ('expense', 'income') ORDER BY l.id LIMIT 1
+           SELECT l.category_id, l.truck_id, l.trip_id, l.load_id FROM entry_lines l WHERE l.document_id = d.id AND l.account IN ('expense', 'income', 'prepaid_cost') ORDER BY l.id LIMIT 1
          ) spent ON true
     LEFT JOIN expense_categories c ON c.company_id = d.company_id AND c.id = spent.category_id
     LEFT JOIN expense_categories p ON p.company_id = d.company_id AND p.id = c.parent_id
@@ -770,6 +771,11 @@ export async function registerCash(app: FastifyInstance, options: CashRoutesOpti
       // The diesel of the tank and the payment of a debt for it are taken back with what they are about.
       if (found.kind === "tank_arrival" || found.kind === "supplier_payment") {
         await cancelTankDocument(client, acting(request), request.auth!.role, id);
+        return operationOf(client, companyId, id);
+      }
+      // A paper of a truck is taken back with the parts of it that were a cost already, and with its day.
+      if (found.kind === "truck_paper") {
+        await cancelPaper(client, acting(request), id);
         return operationOf(client, companyId, id);
       }
       if (found.kind === "driver_expense") {

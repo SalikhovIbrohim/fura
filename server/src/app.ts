@@ -8,6 +8,7 @@ import { registerCategories } from "./categories.js";
 import { registerClosing } from "./closing.js";
 import { parseOrigin } from "./config.js";
 import { expireCoupons, registerCoupons } from "./coupons.js";
+import { writePaperMonths } from "./papers.js";
 import { registerTank } from "./tank.js";
 import { registerCurrencies } from "./currencies.js";
 import { DEFAULT_TIME_ZONE, isTimeZone } from "./days.js";
@@ -133,7 +134,7 @@ export type AppOptions = {
    * seconds. Off unless asked for (the real server asks, see main.ts): a test calls `app.outbox.tick()` itself.
    */
   outboxWorker?: boolean | { everyMs: number };
-  /** The daily check of overdue loads, and the writing off of coupons that expired (notifications.ts, coupons.ts), from `notifyHour` of the business time zone on. Off unless asked for. */
+  /** The daily check of overdue loads, the writing off of coupons that expired and the monthly parts of the papers of trucks (notifications.ts, coupons.ts, papers.ts), from `notifyHour` of the business time zone on. Off unless asked for. */
   dailyNotifications?: boolean | { everyMs: number };
   notifyHour?: number;
   /** The pacing of the mirrors and of the notifications, for a test that cannot sit through it: the bucket of a group, of a sheet and of a private chat. */
@@ -306,7 +307,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   if (workerOption !== false || dailyOption !== false) {
     app.addHook("onReady", async () => {
       if (workerOption !== false) outbox.start(workerOption === true ? undefined : workerOption.everyMs);
-      if (dailyOption !== false) dailyCheck = startDailyCheck({ notifier, expireCoupons: () => expireCoupons(database.pool, now(), timeZone), now, timeZone, hour: options.notifyHour, log: app.log, ...(dailyOption === true ? {} : dailyOption) });
+      if (dailyOption !== false) dailyCheck = startDailyCheck({ notifier, expireCoupons: () => expireCoupons(database.pool, now(), timeZone), writePaperMonths: () => writePaperMonths(database.pool, now(), timeZone), now, timeZone, hour: options.notifyHour, log: app.log, ...(dailyOption === true ? {} : dailyOption) });
     });
   }
 

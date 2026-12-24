@@ -83,7 +83,7 @@ export function categoryName(category: NonNullable<CashOperation["category"]>, l
 /** What an operation is called: an expense by its category, the others by their kind, a reversal by what it cancels. */
 export function operationTitle(operation: CashOperation, t: Translate, lang: Lang): string {
   const kind = operation.kind === "reversal" ? operation.reverses?.kind : operation.kind;
-  const name = kind === "cash_expense" && operation.category !== null ? categoryName(operation.category, lang) : t(`cash.kind.${kind ?? "cash_expense"}`);
+  const name = (kind === "cash_expense" || kind === "truck_paper") && operation.category !== null ? categoryName(operation.category, lang) : t(`cash.kind.${kind ?? "cash_expense"}`);
   return operation.kind === "reversal" ? t("cash.kind.reversal", { what: name }) : name;
 }
 

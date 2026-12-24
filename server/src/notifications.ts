@@ -441,7 +441,7 @@ export function dailyCheckDue(at: Date, timeZone: string, hour: number, lastDay:
   return hourIn(at, timeZone) >= hour && businessDay(at, timeZone) !== lastDay;
 }
 
-export type DailyCheckOptions = { notifier: Notifier; /** Writes off the coupons whose last day has passed; answers how many. */ expireCoupons?: () => Promise<number>; now: () => Date; timeZone: string; hour?: number; everyMs?: number; log: FastifyBaseLogger };
+export type DailyCheckOptions = { notifier: Notifier; /** Writes off the coupons whose last day has passed; answers how many. */ expireCoupons?: () => Promise<number>; /** Makes a cost of the parts of the papers of trucks whose day has come; answers how many. */ writePaperMonths?: () => Promise<number>; now: () => Date; timeZone: string; hour?: number; everyMs?: number; log: FastifyBaseLogger };
 
 /** Starts the timer of the daily check: unref'd, one run at a time. `stop` ends it and waits for a run under way. */
 export function startDailyCheck(options: DailyCheckOptions): { stop(): Promise<void> } {
@@ -470,9 +470,10 @@ export function startDailyCheck(options: DailyCheckOptions): { stop(): Promise<v
       );
     running = (async () => {
       const coupons = options.expireCoupons === undefined || (await task(options.expireCoupons(), "Coupons that expired are written off", "The writing off of expired coupons failed"));
+      const papers = options.writePaperMonths === undefined || (await task(options.writePaperMonths(), "The parts of the papers of trucks are written", "The writing of the parts of the papers of trucks failed"));
       const loads = await task(notifier.checkOverdue(), "Overdue loads: the owners are told", "The daily check of overdue loads failed");
-      // Marked as done only when both are: otherwise the next look at the clock tries again.
-      if (coupons && loads) lastDay = day;
+      // Marked as done only when all are: otherwise the next look at the clock tries again.
+      if (coupons && papers && loads) lastDay = day;
     })().finally(() => {
       running = null;
     });

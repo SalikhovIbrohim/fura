@@ -389,6 +389,7 @@ describe("the database of the journal", () => {
       { account: "coupon_stock", allowed: [[]], refused: nothing },
       { account: "tank_stock", allowed: [[]], refused: nothing },
       { account: "supplier_payable", allowed: [[]], refused: nothing },
+      { account: "prepaid_cost", allowed: [["truck_id", "category_id"]], refused: [[], ["truck_id"], ["category_id"], ["truck_id", "category_id", "driver_id"], ["truck_id", "category_id", "client_id"], ["trip_id", "truck_id", "category_id"], ["truck_id", "category_id", "load_id"]] },
       { account: "advance_pending", ...driverOnly },
       { account: "driver_wallet", ...driverOnly },
       {
@@ -449,8 +450,8 @@ describe("the database of the journal", () => {
       try {
         await client.query("BEGIN");
         const id = uuid();
-        // A load stands in a line of a client's debt only in the accrual of that load; coupons and the tank move with documents of theirs alone.
-        await insertDocument(client, first, id, { coupon_stock: "coupon_purchase", tank_stock: "tank_arrival", supplier_payable: "tank_arrival" }[rule.account] ?? "load_accrual");
+        // A load stands in a line of a client's debt only in the accrual of that load; coupons, the tank and the papers of trucks move with documents of theirs alone.
+        await insertDocument(client, first, id, { coupon_stock: "coupon_purchase", tank_stock: "tank_arrival", supplier_payable: "tank_arrival", prepaid_cost: "truck_paper" }[rule.account] ?? "load_accrual");
 
         for (const names of rule.allowed) {
           expect(await refusedInside(client, LINE_SQL, lineParams(first, id, rule.account, "USD", 100, 1, 100, pick(names))), `allowed: ${names.join(", ") || "none"}`).toEqual(ACCEPTED);

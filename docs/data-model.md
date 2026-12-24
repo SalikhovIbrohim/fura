@@ -74,6 +74,10 @@ erDiagram
     suppliers |o--o{ tank_moves : "1:N приход"
     trucks |o--o{ tank_moves : "1:N заправка"
     trips |o--o{ tank_moves : "1:N заправка"
+    trucks ||--o{ truck_papers : "1:N"
+    documents |o--o| truck_papers : "1:1 оплата"
+    truck_papers ||--o{ truck_paper_parts : "1:N"
+    documents |o--o| truck_paper_parts : "1:1 расход месяца"
 
     payments ||--o{ payment_allocations : "1:N"
     loads ||--o{ payment_allocations : "1:N"
@@ -561,6 +565,8 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 
 С миграции `0032_tank.sql` также `tank_opening`, `tank_arrival`, `tank_fill`, `tank_measure`, `supplier_payment`. Системная категория `fuel_shortage` («Недостача солярки») появляется у компании при первом замере с разницей; расход в неё руками не пишут.
 
+С миграции `0033_truck_papers.sql` также `truck_paper` (оплата страховки или техосмотра) и `truck_paper_month` (часть, которая стала расходом). Категорию расхода помечает `expense_categories.paper` (`insurance`, `inspection`, не больше одной на компанию): при первой оплате система помечает категорию компании с таким названием, а если её нет, добавляет.
+
 **`entry_lines`**
 
 | Колонка | Тип | Правило |
@@ -597,6 +603,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `coupon_stock` | Запас талонов на солярку, по цене покупки (миграция `0025_coupons.sql`). Двигают его только документы `coupon_purchase`, `coupon_use`, `coupon_expired` и их отмены (триггер `entry_lines_coupon_stock`) | нет | нет |
 | `tank_stock` | Солярка в ёмкости по средней цене, только в долларах (миграция `0032_tank.sql`). Двигают его только документы ёмкости и их отмены (триггер `entry_lines_tank`). Не переоценивается | нет | нет |
 | `supplier_payable` | Долг поставщику солярки, в валюте покупки (та же миграция). Двигают его только `tank_arrival`, `supplier_payment` и их отмены. Чей это долг, говорит `tank_moves` | нет | нет |
+| `prepaid_cost` | Оплачено вперёд за документ фуры и ещё не расход, только в долларах (миграция `0033_truck_papers.sql`). Двигают его только `truck_paper`, `truck_paper_month` и их отмены (триггер `entry_lines_prepaid_cost`). Не переоценивается | `truck_id`, `category_id` | нет |
 
 Разрезы, не названные в строке счёта, должны быть пустыми. Для `fx_difference` рейс и фура стоят только вместе.
 
@@ -1099,6 +1106,22 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 
 **`tank_photos`**: фото заправки, 1:1 с движением: `move_id` (первичный ключ), `company_id`, `mime_type`, `bytes` (до 3 МБ). Без фото заправка не записывается (`tank_moves_photo_check`). Строка не меняется и не удаляется. Триггера `audit_log` нет намеренно: он пишет строку целиком, то есть само фото.
 
+#### Документы фуры (миграция `0033_truck_papers.sql`)
+
+**`truck_papers`**: продление страховки или техосмотра. Действующий срок стоит на фуре (`insurance_until`, `inspection_until`), здесь его история и оплата.
+
+| Колонка | Тип | Правило |
+|---|---|---|
+| `id` | uuid | первичный ключ, создаёт телефон |
+| `truck_id`, `kind` | bigint, text | фура той же компании; `insurance` или `inspection` |
+| `was_until`, `valid_until` | date | прежний и новый срок, новый позже (`truck_papers_forward_check`); прежний возвращается при отмене |
+| `document_id`, `doc_kind`, `amount_minor`, `currency_code`, `usd_minor` | | оплата, 1:1 с документом `truck_paper`; все пять пусты, когда изменили только дату |
+| `cancelled_at`, `cancelled_by`, `created_at`, `created_by` | | люди через `memberships` |
+
+**`truck_paper_parts`**: части, которыми оплата становится расходом: `paper_id` и `number` (первичный ключ), `company_id`, `starts_on`, `usd_minor`, `document_id` (документ `truck_paper_month`, пусто, пока день не пришёл).
+
+База держит: запись не меняется, только один раз отменяется (`truck_papers_immutable`, `truck_paper_parts_immutable`); сумма частей равна оплате, документы стоят ровно столько же, действуют и отменяются вместе с записью, часть не становится расходом раньше своего дня (`truck_papers_whole`, при фиксации).
+
 ### 5.6 Файлы, зеркала, история
 
 **`attachments`** (миграция `0012_attachments.sql`)
@@ -1417,6 +1440,15 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | `tank_measure`, больше учёта | `tank_stock` | `expense` (та же категория) |
 | `supplier_payment` | `supplier_payable` по курсу прихода | `cash` по курсу дня, разница на `fx_difference` |
 
+**Документ фуры: страховка на год за 1 200 долларов.**
+
+| Документ | Дебет | Кредит |
+|---|---|---|
+| `truck_paper`, день оплаты | `prepaid_cost` 1 200 (фура, категория) | `cash` 1 200 |
+| `truck_paper_month`, 12 раз | `expense` 100 (фура, категория) | `prepaid_cost` 100 |
+
+День части в закрытом месяце: документ датируется сегодняшним днём.
+
 ## 7. Индексы
 
 | Индекс | Для чего |
@@ -1498,6 +1530,7 @@ Google-таблицу называет админ: `PATCH /api/company-settings`
 | Сборка рейса одной формой (24.12.2026) | `suppliers.is_dispatcher`, `loads.dispatcher_id`, `payment_requests.load_id`, `money_requests.by_owner` (миграция `0030_trip_build.sql`) |
 | Касса владельца (24.12.2026) | `documents.note` (миграция `0031_document_note.sql`) |
 | Ёмкость с соляркой (24.12.2026) | `tank_moves`, `tank_photos`, `suppliers.is_fuel`, счета `tank_stock` и `supplier_payable`, виды документов ёмкости, `system_code` = `fuel_shortage` (миграция `0032_tank.sql`) |
+| Страховка и техосмотр (24.12.2026) | `truck_papers`, `truck_paper_parts`, `expense_categories.paper`, счёт `prepaid_cost`, виды документов `truck_paper`, `truck_paper_month` (миграция `0033_truck_papers.sql`) |
 | Роль водителя: категории по странам (24.12.2026) | `expense_categories.countries`, `note_required`; `expenses.country` (одна из пяти стран) и `expenses.note` (непустой, до 200 знаков) (миграция `0024_category_countries.sql`) |
 
 Задачи 11, 13, 16, 17, 19 и 20 новых таблиц не создают. Задача 16 (отчёты и Excel) не добавила и миграции: отчёты читают журнал теми индексами, что уже есть (раздел 5.4, «Отчёты»). Задачи 17 и 19 (закрытие месяца и начальные остатки) сделаны вместе и добавили миграцию `0014_opening_balances.sql` без таблиц: одно правило триггера строк журнала о счетах документа `opening_balance` и одна колонка настроек, `company_settings.auto_close_since` (раздел 6). Таблицы `notification_settings` (какие уведомления нужны владельцу) в первоначальном описании модели не было, она пришла с задачей 18; задачи 14 и 15 таблиц не добавили, только колонки. Задача 13 (правки, отмены и история) сделана вместе с задачей 12 и схему не меняет: история читается из журнала и из `audit_log` (раздел 5.4). Задача 11 (закрытие рейса и зарплата) добавила миграцию `0011_trip_closing.sql` без таблиц: три проверки указателя рейса на начисление зарплаты (раздел 5.3) и индекс рейсов водителя. Очередь зеркал появляется в задаче 5 вместе с журналом: запись в неё идёт в одной транзакции с документом, а задачи 14 и 15 добавляют отправку в свои каналы и то, что для неё нужно в очереди (раздел 5.6).

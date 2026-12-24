@@ -1860,6 +1860,14 @@ const ru = {
   "tank.filled": "Заправка",
 
   "supplier.paidOnly": "Долг закрыт",
+
+  "paper.cost": "Расход с {day}",
+  "paper.months": "{amount} × {count} мес.",
+  "paper.check.unpaid": "Сумма не указана, изменится только дата.",
+  "paper.check.tiny": "Очень маленькая сумма.",
+  "paper.check.twin": "За этот документ недавно уже платили.",
+  "money.papers": "Страховка вперёд",
+  "cash.kind.truck_paper": "Документ фуры",
 } as const;
 
 export type TextKey = keyof typeof ru;
@@ -3718,6 +3726,14 @@ const uz: Record<TextKey, string> = {
   "tank.filled": "Quyish",
 
   "supplier.paidOnly": "Qarz yopildi",
+
+  "paper.cost": "Xarajat {day} dan",
+  "paper.months": "{amount} × {count} oy",
+  "paper.check.unpaid": "Summa yozilmagan, faqat sana oʻzgaradi.",
+  "paper.check.tiny": "Summa juda kichik.",
+  "paper.check.twin": "Bu hujjat uchun yaqinda toʻlangan.",
+  "money.papers": "Oldindan sugʻurta",
+  "cash.kind.truck_paper": "Fura hujjati",
 };
 
 export const DICTIONARY: Record<Lang, Record<TextKey, string>> = { ru, uz };

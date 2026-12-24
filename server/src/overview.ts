@@ -4,7 +4,8 @@ import { businessDay, daysBefore, isDay } from "./days.js";
 import { usdOf } from "./driver-money.js";
 import { accountTotals, accountTotalsBy, tripTotals } from "./journal.js";
 import { lastDayOfMonth } from "./month-end.js";
-import { DAY, conflict } from "./forms.js";
+import { AMOUNT, CURRENCY, DAY, DOCUMENT_CONSTRAINTS, UUID, conflict, journalRefusal } from "./forms.js";
+import { renewPaper, type PaperBody } from "./papers.js";
 import { ID_PARAMS, Refusal, badRequest, change, idOf, notFound } from "./reference.js";
 import { PROFIT_LINES, periodOf, snapshot, type Period } from "./reports.js";
 import { supplierDebts } from "./requests.js";
@@ -65,6 +66,8 @@ export type Overview = {
     couponsUsdMinor: string;
     /** The diesel in the tank. */
     tankUsdMinor: string;
+    /** Paid for the papers of the trucks and not a cost yet. */
+    papersUsdMinor: string;
     suppliersUsdMinor: string;
     salariesUsdMinor: string;
     prepaidUsdMinor: string;
@@ -259,6 +262,7 @@ export async function overviewOf(db: Queryable, companyId: string, at: Date, tim
       pendingUsdMinor: sumUsd(await accountTotals(db, companyId, { account: "advance_pending" })).toString(),
       couponsUsdMinor: sumUsd(await accountTotals(db, companyId, { account: "coupon_stock" })).toString(),
       tankUsdMinor: tank.usd.toString(),
+      papersUsdMinor: sumUsd(await accountTotals(db, companyId, { account: "prepaid_cost" })).toString(),
       suppliersUsdMinor: (-suppliers).toString(),
       salariesUsdMinor: sumUsd(await accountTotals(db, companyId, { account: "driver_payable" })).toString(),
       prepaidUsdMinor: owed.filter((usd) => usd < 0n).reduce((sum, usd) => sum + usd, 0n).toString(),
@@ -390,7 +394,12 @@ async function repairsReport(db: Queryable, companyId: string, period: Period): 
   };
 }
 
-const PAPER_BODY = { type: "object", required: ["kind", "until"], additionalProperties: false, properties: { kind: { type: "string", enum: ["insurance", "inspection"] }, until: DAY } } as const;
+const PAPER_BODY = {
+  type: "object",
+  required: ["kind", "until"],
+  additionalProperties: false,
+  properties: { id: UUID, kind: { type: "string", enum: ["insurance", "inspection"] }, until: DAY, day: DAY, currency: CURRENCY, amountMinor: AMOUNT, checked: { type: "boolean" } },
+} as const;
 const PERIOD_QUERY = { type: "object", required: ["from", "to"], additionalProperties: false, properties: { from: DAY, to: DAY } } as const;
 
 export async function registerOverview(app: FastifyInstance, options: { pool: pg.Pool; now: () => Date; timeZone: string }) {
@@ -416,19 +425,22 @@ export async function registerOverview(app: FastifyInstance, options: { pool: pg
     return card ?? reply.code(404).send({ error: "not_found" });
   });
 
-  app.post<{ Params: { id: string }; Body: { kind: "insurance" | "inspection"; until: string } }>("/api/trucks/:id/papers", { ...owners, schema: { params: ID_PARAMS, body: PAPER_BODY } }, async (request, reply) => {
-    const { kind, until } = request.body;
+  // A paper renewed, and what was paid for it (papers.ts).
+  app.post<{ Params: { id: string }; Body: PaperBody }>("/api/trucks/:id/papers", { ...owners, schema: { params: ID_PARAMS, body: PAPER_BODY } }, async (request, reply) => {
     const companyId = request.auth!.company.id;
-    await change(pool, request, reply, async (client) => {
-      const column = kind === "insurance" ? "insurance_until" : "inspection_until";
-      const found = (await client.query<{ was: string | null }>(`SELECT to_char(${column}, 'YYYY-MM-DD') AS was FROM trucks WHERE company_id = $1 AND id = $2 FOR UPDATE`, [companyId, request.params.id])).rows[0];
-      if (!found) throw notFound();
-      if (found.was === until) return;
-      if (!isDay(until) || until > `${Number(businessDay(now(), timeZone).slice(0, 4)) + 10}-12-31`) throw badRequest();
-      // A renewal goes forward: past today and past the day that stands.
-      if (until <= businessDay(now(), timeZone) || (found.was !== null && until < found.was)) throw conflict("paper_date");
-      await client.query(`UPDATE trucks SET ${column} = $3 WHERE company_id = $1 AND id = $2`, [companyId, request.params.id, until]);
-    });
+    await change(
+      pool,
+      request,
+      reply,
+      async (client) => {
+        try {
+          await renewPaper(client, { companyId, actor: request.auth!.user.id, at: now(), timeZone }, request.params.id, request.body);
+        } catch (error) {
+          throw journalRefusal(error);
+        }
+      },
+      { ...DOCUMENT_CONSTRAINTS, truck_papers_pkey: conflict("id_conflict") },
+    );
     if (reply.sent) return reply;
     return snapshot(pool, (db) => truckCard(db, companyId, request.params.id, timeZone));
   });

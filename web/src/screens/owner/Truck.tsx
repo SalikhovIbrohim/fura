@@ -1,10 +1,10 @@
 import { useCallback, useState, type FormEvent } from "react";
-import { fetchCash, fetchCurrencies, fetchRepairs, fetchTruckCard, markCalled, renewPaper, type CallTodo, type Paper, type ReportPeriod, type TruckCard } from "@/api";
+import { fetchCash, fetchCurrencies, fetchRepairs, fetchTruckCard, markCalled, renewPaper, type CallTodo, type Currency, type Paper, type ReportPeriod, type TruckCard } from "@/api";
+import { dayProblem, newId, parseAmount } from "@/cash";
 import { Icon } from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { toast } from "@/components/ui/toast";
 import { exponentIn, grouped, shortMoney, wholeDollars } from "@/driver";
 import { formatLiters } from "@/expenses";
@@ -12,15 +12,16 @@ import type { TextKey } from "@/i18n";
 import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
 import { monthName, paperTitle } from "@/overview";
+import { costMonths, partOf, yearFrom } from "@/papers";
 import { dayText, momentText } from "@/rates";
 import { localName } from "@/reference";
 import { isDay, signOf } from "@/reports";
 import { useSession } from "@/session";
 import { useTelegramBackButton } from "@/telegram";
 import { isLoaded, useFresh } from "../Cash";
-import { Fact, Facts, Pill, Window } from "../driver/parts";
-import { FormFrame, LoadState, useLoaded, useSubmit } from "../reference/parts";
-import { ExpenseForm } from "./cash-forms";
+import { Aside, Fact, Facts, FormPage, Pill, useAsk, Window } from "../driver/parts";
+import { LoadState, useLoaded } from "../reference/parts";
+import { DayField, ExpenseForm, firstCurrency, MainAmount } from "./cash-forms";
 import { column, Dock, FewRows, Hero, PageHead, Row, Rows, SectionTitle } from "./parts";
 
 const nothing = (text: string) => <p className="px-1 text-[15px] text-muted-foreground">{text}</p>;
@@ -29,28 +30,49 @@ const nothing = (text: string) => <p className="px-1 text-[15px] text-muted-fore
 const PAPER_DAYS = 14;
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 
-/** The new last day of the insurance or of the inspection of a truck. */
-export function PaperForm({ truck, paper, until, onDone }: { truck: { id: number; plate: string }; paper: Paper; until: string | null; onDone: () => void }) {
+/** A paper of a truck renewed: through which day, and what was paid for it. An insurance shows the months it will be a cost of. */
+export function PaperForm({ truck, paper, until, today, currencies, onDone, onClose }: { truck: { id: number; plate: string }; paper: Paper; until: string | null; today: string; currencies: readonly Currency[]; onDone: () => void; onClose: () => void }) {
   const t = useT();
-  const state = useSubmit();
-  // A year from the day it is good through: what such a paper is usually given for.
-  const [day, setDay] = useState(until === null ? "" : `${Number(until.slice(0, 4)) + 1}${until.slice(4) === "-02-29" ? "-02-28" : until.slice(4)}`);
+  const lang = useLang();
+  const [id] = useState(newId);
+  const [cash] = useLoaded(fetchCash);
+  const settings = typeof cash === "object" && cash !== null ? cash : { today, closedThrough: null };
+  const [day, setDay] = useState(() => yearFrom(until !== null && until > today ? until : today));
+  const [currency, setCurrency] = useState(() => firstCurrency(currencies));
+  const [amount, setAmount] = useState("");
+  const [paidOn, setPaidOn] = useState(today);
+  const exponent = exponentIn(currencies, currency);
+  const amountMinor = parseAmount(amount, exponent);
+  const form = useAsk([day, currency, amount, paidOn].join("|"), { unpaid: t("paper.check.unpaid"), tiny: t("paper.check.tiny"), twin: t("paper.check.twin") });
+  const parts = paper === "insurance" && isDay(day) && isDay(paidOn) ? costMonths(until, paidOn, day) : null;
   const submit = (event: FormEvent) =>
-    state.submit(event, (): TextKey | Promise<void> => {
+    form.submit(event, (checked): TextKey | Promise<void> => {
       if (!isDay(day)) return "paper.badDate";
-      return renewPaper(truck.id, paper, day).then(() => {
+      if (amount.trim() !== "" && amountMinor === null) return "request.badAmount";
+      if (amountMinor !== null && dayProblem(paidOn, today, settings.closedThrough) !== null) return "cash.badDate";
+      return renewPaper(truck.id, { id, kind: paper, until: day, checked, ...(amountMinor !== null && { currency, amountMinor, day: paidOn }) }).then(() => {
         toast(t("paper.renewed", { day: dayText(day) }));
         onDone();
       });
     });
   return (
-    <FormFrame title={`${t(paperTitle(paper))}, ${truck.plate}`} submitLabel={t("paper.renew")} state={state} onSubmit={submit}>
-      <Label>
-        {t("paper.until")}
+    <FormPage plain title={`${t(paperTitle(paper))}, ${truck.plate}`} submitLabel={t("paper.renew")} ask={form} onSubmit={submit} onClose={onClose}>
+      <label className="grid gap-2 text-base font-semibold">
+        <span className="flex items-baseline justify-between gap-3">
+          {t("paper.until")}
+          {until !== null && <Aside>{t("paper.now", { day: dayText(until) })}</Aside>}
+        </span>
         <Input type="date" name="until" required value={day} onChange={(event) => setDay(event.target.value)} />
-        {until !== null && <span className="text-sm font-normal text-muted-foreground">{t("paper.now", { day: dayText(until) })}</span>}
-      </Label>
-    </FormFrame>
+      </label>
+      <MainAmount currency={currency} currencies={currencies} amount={amount} onCurrency={setCurrency} onAmount={setAmount} />
+      {parts !== null && amountMinor !== null && (
+        <p className="flex justify-between gap-3 px-1 text-[16px] text-muted-foreground" data-parts={parts.count}>
+          {t("paper.cost", { day: dayText(parts.from) })}
+          <b className="text-foreground tabular-nums">{t("paper.months", { amount: shortMoney(partOf(amountMinor, parts.count), exponent, currency, lang), count: parts.count })}</b>
+        </p>
+      )}
+      <DayField value={paidOn} settings={settings} onChange={setPaidOn} />
+    </FormPage>
   );
 }
 
@@ -222,8 +244,8 @@ export function TruckPage({ id, onBack }: { id: number; onBack: () => void }) {
           )}
           {free && <Dock label={t("truck.build")} data-action="build" onClick={() => openTarget(card.next === null ? { kind: "build", id: truck.id } : { kind: "trip", id: card.next.id })} />}
 
-          <Window open={open !== null} page={open?.kind === "expense"} onClose={() => setOpen(null)}>
-            {open?.kind === "paper" && <PaperForm truck={truck} paper={open.paper} until={open.paper === "insurance" ? truck.insuranceUntil : truck.inspectionUntil} onDone={done} />}
+          <Window open={open !== null} page={open !== null} onClose={() => setOpen(null)}>
+            {open?.kind === "paper" && today !== null && <PaperForm truck={truck} paper={open.paper} until={open.paper === "insurance" ? truck.insuranceUntil : truck.inspectionUntil} today={today} currencies={known} onDone={done} onClose={() => setOpen(null)} />}
             {open?.kind === "expense" && isLoaded(desk.value) && (
               <ExpenseForm
                 settings={desk.value}

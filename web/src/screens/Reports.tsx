@@ -163,10 +163,10 @@ export function Reports() {
         </SwipeTabs>
       </Tabs>
 
-      <Window open={sheet !== null} onClose={() => setSheet(null)}>
+      <Window open={sheet !== null} page={sheet?.kind === "paper"} onClose={() => setSheet(null)}>
         {sheet?.kind === "wealth" && isLoaded(overview.value) && <WealthSheet money={overview.value.money} />}
         {sheet?.kind === "call" && today !== null && <CallSheet call={sheet.call} today={today} onDone={closeSheet} />}
-        {sheet?.kind === "paper" && <PaperForm truck={sheet.truck} paper={sheet.paper} until={sheet.until} onDone={closeSheet} />}
+        {sheet?.kind === "paper" && today !== null && known.length > 0 && <PaperForm truck={sheet.truck} paper={sheet.paper} until={sheet.until} today={today} currencies={known} onDone={closeSheet} onClose={() => setSheet(null)} />}
         {sheet?.kind === "supplier" && (
           <SupplierSheet
             debt={sheet.debt}
