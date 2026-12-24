@@ -29,6 +29,7 @@ import { dayText } from "@/rates";
 import { localName } from "@/reference";
 import { useSession } from "@/session";
 import { ClaimsToDecide } from "./Claims";
+import { MoneyRequests } from "./Requests";
 import { exponentOf, isLoaded, operationTitle, scopeText, useFresh } from "./Cash";
 import { FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 
@@ -164,6 +165,7 @@ export function OfficeDesk() {
               </Button>
             ))}
           </div>
+          <MoneyRequests decides={false} onChanged={desk.refresh} />
           <ClaimsToDecide onChanged={desk.refresh} />
           <Transfers transfers={value.transfers} side={value.desk.id} currencies={known} onChanged={desk.refresh} />
           <h3 className="text-[17px]">{t("desk.recorded")}</h3>

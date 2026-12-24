@@ -30,6 +30,7 @@ import { kmBetween, wayOf, type Way } from "./way.js";
  *
  *   /api/points                      the list the admin keeps (GET: the admin and the owner)
  *   GET  /api/me/road                the trip he is on the road with, his marks, the last odometer, the way
+ *   POST /api/me/place               { lat, lng }: the point a place falls in, shown before he makes the mark
  *   POST /api/me/marks               { id, lat, lng, accuracyM?, odometerKm, happenedAt?, checked? }
  *   POST /api/me/trips/:id/odometer  { odometerKm }: the reading the owner sent back
  *   GET  /api/odometers              the owner: departures that wait for his word
@@ -289,6 +290,18 @@ export async function registerRoad(app: FastifyInstance, options: { pool: pg.Poo
     try {
       const driver = await sessionDriver(pool, request.auth);
       return await roadOf(pool, request.auth!.company.id, driver.id);
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      return reply.code(error.status).send({ error: error.code });
+    }
+  });
+
+  // Read, not written; a POST, so that where a person stands is in no address and no log of addresses.
+  app.post<{ Body: Place }>("/api/me/place", { ...drivers, schema: { body: PLACE } }, async (request, reply) => {
+    try {
+      await sessionDriver(pool, request.auth);
+      const point = pointAt(await activePoints(pool, request.auth!.company.id), request.body.lat, request.body.lng);
+      return { point: point === null ? null : { name: point.name, isBase: point.isBase } };
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       return reply.code(error.status).send({ error: error.code });

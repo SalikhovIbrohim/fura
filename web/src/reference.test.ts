@@ -107,6 +107,8 @@ describe("withCategory", () => {
     hasFuelFields: false,
     hasLoadField: false,
     driverMode: "wallet",
+    countries: [],
+    noteRequired: false,
     systemCode,
     isActive: true,
   });

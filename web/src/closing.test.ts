@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MyTripSummary, TripStatus } from "./api";
-import { distanceKm, endReading, filterStatuses, hasSalary, magnitude, mayWriteTrip, salaryLabel, salaryState, TRIP_FILTERS, tripNews, waitingFirst } from "./closing";
+import { distanceKm, endReading, filterStatuses, magnitude, mayWriteTrip, salaryLabel, salaryState, TRIP_FILTERS, tripNews, waitingFirst } from "./closing";
 
 const mine = (id: number, status: TripStatus): MyTripSummary => ({
   id,
@@ -84,19 +84,10 @@ describe("a salary", () => {
     expect(magnitude("5000")).toBe("5000");
   });
 
-  it("is called by what is left of it, for the owner and for the driver himself", () => {
-    expect(salaryLabel(salary("10000"), false)).toBe("salary.payable");
-    expect(salaryLabel(salary("0"), false)).toBe("salary.payable");
-    expect(salaryLabel(salary("-1"), false)).toBe("salary.debt");
-    expect(salaryLabel(salary("10000"), true)).toBe("mySalary.payable");
-    expect(salaryLabel(salary("0"), true)).toBe("mySalary.settled");
-    expect(salaryLabel(salary("-1"), true)).toBe("mySalary.debt");
-  });
-
-  it("is worth a card only when something was ever accrued or paid", () => {
-    expect(hasSalary(salary("0", "0", "0"))).toBe(false);
-    expect(hasSalary(salary("0", "30000", "30000"))).toBe(true);
-    expect(hasSalary(salary("-100", "0", "100"))).toBe(true);
+  it("is called by what is left of it", () => {
+    expect(salaryLabel(salary("10000"))).toBe("salary.payable");
+    expect(salaryLabel(salary("0"))).toBe("salary.payable");
+    expect(salaryLabel(salary("-1"))).toBe("salary.debt");
   });
 });
 

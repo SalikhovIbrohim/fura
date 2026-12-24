@@ -60,15 +60,8 @@ export function salaryState(salary: Pick<Salary, "payableUsdMinor">): "payable" 
 /** An amount without its sign: a debt is shown as an amount, and the word beside it says whose it is. */
 export const magnitude = (minor: string): string => minor.replace(/^-/, "");
 
-/** What the figure of a salary is called on the screens of the owner and of the driver, by what is left of it. */
-export const salaryLabel = (salary: Pick<Salary, "payableUsdMinor">, mine: boolean): TextKey => {
-  const state = salaryState(salary);
-  if (mine) return state === "debt" ? "mySalary.debt" : state === "settled" ? "mySalary.settled" : "mySalary.payable";
-  return state === "debt" ? "salary.debt" : "salary.payable";
-};
-
-/** Whether a salary has anything to show at all: a driver nothing was ever accrued to or paid sees no card of it. */
-export const hasSalary = (salary: Salary): boolean => !isZero(salary.accruedUsdMinor) || !isZero(salary.paidUsdMinor) || !isZero(salary.payableUsdMinor);
+/** What the figure of a salary is called on the owner's screens, by what is left of it. */
+export const salaryLabel = (salary: Pick<Salary, "payableUsdMinor">): TextKey => (salaryState(salary) === "debt" ? "salary.debt" : "salary.payable");
 
 /**
  * What the driver's screen says about the end of his trips, out of the list of his own (newest first): the trips he

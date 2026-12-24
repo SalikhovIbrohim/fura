@@ -247,16 +247,21 @@ describe("the words of advances and the wallet", () => {
     }
   });
 
-  it("name the driver's section, his one button and the two answers of the second step", () => {
+  it("name the driver's section and his two answers about money he was given", () => {
     expect(translate("ru", "section.wallet")).toBe("Кошелёк");
     expect(translate("uz", "section.wallet")).toBe("Hamyon");
-    expect(translate("ru", "wallet.confirm")).toBe("Получил, подтверждаю");
-    expect(translate("ru", "wallet.confirm.yes")).toBe("Да, получил");
-    expect(translate("ru", "wallet.confirm.no")).toBe("Нет");
-    expect(translate("uz", "wallet.confirm")).toBe("Oldim, tasdiqlayman");
-    expect(translate("uz", "wallet.confirm.yes")).toBe("Ha, oldim");
-    expect(translate("ru", "wallet.noTrip")).toBe("Нет рейса в пути");
-    expect(translate("ru", "wallet.trip", { number: 14, plate: "01 A 123 BC" })).toBe("Рейс № 14 · 01 A 123 BC");
+    expect(translate("ru", "drv.given.yes")).toBe("Получил");
+    expect(translate("ru", "drv.given.no")).toBe("Не получал");
+    expect(translate("uz", "drv.given.yes")).toBe("Oldim");
+  });
+
+  it("never speak of asking for money, nor of fuel by another word", () => {
+    const driver = (Object.keys(DICTIONARY.ru) as TextKey[]).filter((key) => key.startsWith("drv."));
+    expect(driver.length).toBeGreaterThanOrEqual(150);
+    for (const key of driver) {
+      expect(DICTIONARY.ru[key], key).not.toMatch(/топлив|прос(ить|ите|ит) ден/i);
+      expect(DICTIONARY.uz[key], key).toBeTruthy();
+    }
   });
 
   it("name the owner's two actions, and the two new operations of the cash desk", () => {
@@ -289,9 +294,7 @@ describe("the words of driver expenses and exchanges", () => {
   const others: TextKey[] = [
     "cash.kind.driver_expense",
     "cash.tab.other",
-    "wallet.actions",
     "wallet.action.expense",
-    "wallet.action.exchange",
     "wallet.movement.driver_expense",
     "wallet.movement.exchange",
     "wallet.movement.exchange.gave",
@@ -309,7 +312,7 @@ describe("the words of driver expenses and exchanges", () => {
   const same: TextKey[] = ["expense.field.odometer"];
 
   it("are there in both languages, each a text of its own", () => {
-    expect(keys.length).toBeGreaterThanOrEqual(80);
+    expect(keys.length).toBeGreaterThanOrEqual(50);
     for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
       expect(DICTIONARY.ru[key], key).toBeTruthy();
       expect(DICTIONARY.uz[key], key).toBeTruthy();
@@ -317,12 +320,9 @@ describe("the words of driver expenses and exchanges", () => {
     }
   });
 
-  it("name the driver's two actions, and what a movement of the wallet is called", () => {
+  it("name the driver's action, and what a movement of the wallet is called", () => {
     expect(translate("ru", "wallet.action.expense")).toBe("Записать расход");
-    expect(translate("ru", "wallet.action.exchange")).toBe("Обмен валюты");
     expect(translate("uz", "wallet.action.expense")).toBe("Xarajat yozish");
-    expect(translate("uz", "wallet.action.exchange")).toBe("Valyuta ayirboshlash");
-    expect(translate("ru", "expense.new.title")).toBe("Расход");
     expect(translate("ru", "exchange.gave")).toBe("Отдал");
     expect(translate("ru", "exchange.got")).toBe("Получил");
     expect(translate("ru", "trips.exchanges")).toBe("Обмены");
@@ -365,7 +365,7 @@ describe("the words of the closing of a trip and of the salary", () => {
   const others: TextKey[] = ["trips.closed", "trips.confirmed", "trips.closedHint", "trips.closedHint.admin", "trips.expenses.hint.closed", "trips.waiting.empty", "trips.field.odometerEnd", "trips.detail.distance", "cash.kind.salary_payout", "wallet.movement.salary_offset", "drivers.totals.payable"];
   const errorCodes = ["already_confirmed", "odometer_start_missing", "odometer_below_start"];
   it("are there in both languages, each a text of its own", () => {
-    expect(keys.length).toBeGreaterThanOrEqual(100);
+    expect(keys.length).toBeGreaterThanOrEqual(75);
     for (const key of [...keys, ...others, ...errorCodes.map((code) => `error.${code}` as TextKey)]) {
       expect(DICTIONARY.ru[key], key).toBeTruthy();
       expect(DICTIONARY.uz[key], key).toBeTruthy();
@@ -373,16 +373,11 @@ describe("the words of the closing of a trip and of the salary", () => {
     }
   });
 
-  it("name the driver's action, its second step and what he reads afterwards", () => {
-    expect(translate("ru", "close.action")).toBe("Прибыл");
-    expect(translate("uz", "close.action")).toBe("Yetib keldim");
-    expect(translate("ru", "close.question", { number: 14 })).toBe("Вы прибыли? Рейс № 14 окончен?");
-    expect(translate("ru", "close.yes")).toBe("Да, прибыл");
-    expect(translate("uz", "close.yes")).toBe("Ha, yetib keldim");
-    expect(`${translate("ru", "close.waiting.title", { number: 14 })}. ${translate("ru", "close.waiting.text")}`).toBe("Рейс № 14: вы прибыли. Ждёт подтверждения владельца. После подтверждения начислится зарплата.");
+  it("name the driver's action and what he reads afterwards", () => {
+    expect(translate("ru", "drv.finish")).toBe("Завершить рейс");
+    expect(translate("ru", "close.waiting.text")).toContain("Ждёт подтверждения владельца");
     expect(translate("ru", "close.summary.expensesValue", { count: 3, amount: "457.46 $" })).toBe("3 шт. на 457.46 $");
     expect(translate("uz", "close.summary.expensesValue", { count: 3, amount: "457.46 $" })).toBe("3 ta, jami 457.46 $");
-    expect(translate("ru", "close.belowStart", { value: "250 000" })).toBe("Это меньше, чем в начале рейса (250 000 км). Проверьте цифры.");
     expect(translate("ru", "close.confirmed.salary", { amount: "350.00 $" })).toBe("Начислена зарплата: 350.00 $");
   });
 
@@ -404,7 +399,6 @@ describe("the words of the closing of a trip and of the salary", () => {
     expect((["salary.pay", "salary.offset"] as const).map((key) => translate("ru", key))).toEqual(["Выплатить из кассы", "Зачесть из кошелька"]);
     expect((["salary.pay", "salary.offset"] as const).map((key) => translate("uz", key))).toEqual(["Kassadan toʻlash", "Hamyondan hisobga olish"]);
     expect(translate("ru", "salary.kind.salary_accrual", { number: 14 })).toBe("Начисление за рейс № 14");
-    expect(translate("ru", "mySalary.debt")).toBe("Вы должны компании");
     expect(translate("ru", "cash.kind.salary_payout")).toBe("Выплата зарплаты");
   });
 

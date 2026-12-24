@@ -64,6 +64,23 @@ describe("points, marks and the odometer", () => {
   const end = (driver: Driver, body: object) => postJson(app, "/api/me/trip/close", body, driver.cookie);
   const answer = async (response: Response) => ({ status: response.status, ...((await response.json()) as object) });
 
+  describe("before the button is pressed", () => {
+    it("the driver sees the point he stands at, nothing away from the points, and the last reading of his truck", async () => {
+      const { driver } = await waiting();
+      const place = async (at: object) => kit.ok<{ point: { name: string; isBase: boolean } | null }>(await postJson(app, "/api/me/place", at, driver.cookie));
+      expect(await place(TASHKENT)).toEqual({ point: { name: "Ташкент", isBase: true } });
+      expect(await place(DESERT)).toEqual({ point: null });
+      expect((await postJson(app, "/api/me/place", TASHKENT, company.owner)).status).toBe(403);
+      expect((await postJson(app, "/api/me/place", { lat: 41 }, driver.cookie)).status).toBe(400);
+      // Another company has its own points.
+      const other = await kit.newCompany("Nowhere", RATES);
+      const stranger = await kit.newDriver(other, "Чужой");
+      expect(await kit.ok(await postJson(app, "/api/me/place", TASHKENT, stranger.cookie))).toEqual({ point: null });
+      const next = async () => (await kit.ok<{ nextTrip: { previousOdometerKm: number } }>(await get(app, "/api/me/driver", driver.cookie))).nextTrip.previousOdometerKm;
+      expect(await next()).toBe(0);
+    });
+  });
+
   describe("the points", () => {
     it("the admin adds, moves and switches off; the owner reads; a driver and the office do not", async () => {
       const point = await addPoint(company, { name: "  Шымкент ", country: "kz", lat: 42.32, lng: 69.59 });

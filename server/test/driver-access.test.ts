@@ -81,6 +81,7 @@ describe("what a driver is let into", () => {
     "POST /api/me/payment-requests",
     "POST /api/me/payment-requests/:id/cancel",
     "POST /api/me/payment-requests/:id/pay",
+    "POST /api/me/place",
     "POST /api/me/trip/close",
     "POST /api/me/trip/start",
     "POST /api/me/trips/:id/odometer",

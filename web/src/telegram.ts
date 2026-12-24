@@ -46,6 +46,13 @@ type WebApp = {
   openLink?: (url: string, options?: { try_instant_view?: boolean }) => void;
   downloadFile?: (params: { url: string; file_name: string }, callback?: (accepted: boolean) => void) => void;
   onEvent: (event: string, handler: () => void) => void;
+  LocationManager?: {
+    isInited: boolean;
+    isLocationAvailable: boolean;
+    init: (callback?: () => void) => void;
+    getLocation: (callback: (location: { latitude: number; longitude: number; horizontal_accuracy: number | null } | null) => void) => void;
+    openSettings: () => void;
+  };
   BackButton: { show: () => void; hide: () => void; onClick: (handler: () => void) => void; offClick: (handler: () => void) => void };
 };
 
@@ -125,6 +132,12 @@ export function telegramOpenLink(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Telegram's own way to the place of the phone (8.0 and later); null when this Telegram has none. */
+export function telegramLocation(): NonNullable<WebApp["LocationManager"]> | null {
+  const app = webApp ?? telegramWebApp();
+  return app?.LocationManager && app.isVersionAtLeast("8.0") ? app.LocationManager : null;
 }
 
 type Bridge = { postEvent?: (type: string, data: string) => void };

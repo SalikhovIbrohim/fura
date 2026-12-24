@@ -39,7 +39,7 @@ export const TRAILER_TYPES = ["tent", "ref"] as const;
 export type TrailerType = (typeof TRAILER_TYPES)[number];
 
 /** The rows of the reference lists. Every row has `isActive`: nothing is deleted, a row not used any more is switched off. */
-export type Truck = { id: number; plate: string; trailerType: TrailerType; isActive: boolean };
+export type Truck = { id: number; plate: string; trailerType: TrailerType; tankLiters: number | null; isActive: boolean };
 
 /**
  * A driver's card. `defaultSalaryMinor` is US cents. `userId` is the member (a Telegram account with the role
@@ -75,7 +75,13 @@ export type CategorySettings = {
   hasLoadField: boolean;
   /** How a driver enters it (docs/spec.md, section 17): from his own money, by a request to the owner, as a debt to an intermediary. */
   driverMode: DriverMode;
+  /** Where a driver is offered it (nothing: everywhere), and whether he must say what for. */
+  countries: Country[];
+  noteRequired: boolean;
 };
+
+export const COUNTRIES = ["uz", "kz", "ru", "by", "cn"] as const;
+export type Country = (typeof COUNTRIES)[number];
 
 export const DRIVER_MODES = ["wallet", "request", "supplier"] as const;
 export type DriverMode = (typeof DRIVER_MODES)[number];
@@ -86,7 +92,7 @@ export type Category = CategorySettings & {
   parentId: number | null;
   nameRu: string;
   nameUz: string;
-  systemCode: "salary" | "other" | null;
+  systemCode: "salary" | "other" | "expired_coupons" | null;
   isActive: boolean;
 };
 export type CategoryNode = Category & { subcategories: Category[] };
@@ -113,7 +119,7 @@ export type CashKind = (typeof CASH_KINDS)[number];
  * moves between the desk and the drivers: the issue of an advance, the return of money from a wallet, and a salary
  * paid from the desk.
  */
-export type CashListedKind = CashKind | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout" | "diesel_sale";
+export type CashListedKind = CashKind | "coupon_purchase" | "client_payment" | "advance_issue" | "wallet_return" | "salary_payout" | "diesel_sale";
 /**
  * What the routes of one document answer with (a correction, a cancellation, the history): what the desk lists, and
  * an expense a driver paid from his wallet, which is corrected through the same routes and is never in the list.
@@ -317,7 +323,7 @@ export type Exchange = {
 export type Exchanges = { today: string; closedThrough: string | null; exchanges: Exchange[]; nextBefore: string | null; totals: { count: number; fxUsdMinor: string } };
 
 /** What a form of an exchange sends. `documentId` is the id of the document the request writes: a new one for every correction. */
-export type ExchangeInput = { documentId: string; docDate: string; fromCurrency: string; fromAmountMinor: string; toCurrency: string; toAmountMinor: string };
+export type ExchangeInput = { documentId: string; docDate: string; fromCurrency: string; fromAmountMinor: string; toCurrency: string; toAmountMinor: string; checked?: boolean };
 
 /** An advance tied to a trip that its driver has not confirmed: money that left the cash desk and is not in his wallet yet. */
 export type TripAdvance = { id: string; documentId: string; docDate: string; currency: string; amountMinor: string; usdMinor: string; issuedBy: string | null };
@@ -573,6 +579,8 @@ export type MyAdvance = {
   issuedBy: string | null;
   confirmedAt: string | null;
   tripNumber: number | null;
+  /** He said "I have not received it": the money still waits, and he may say "received" when he has it. */
+  denied: boolean;
 };
 
 /** The driver's own wallet: what he holds, what waits for his confirmation, what moved. */
@@ -583,7 +591,7 @@ export type MyTrip = { id: number; number: number; truckPlate: string; startedOn
 
 /** Who the signed-in driver is, and the trip he is on the road with, when there is one. */
 /** `nextTrip`: the trip opened for him when he closed the last one, waiting for him to leave Tashkent (null while he is on the road). */
-export type MyDriver = { today: string; driver: { id: number; name: string }; trip: MyTrip | null; nextTrip?: { id: number; number: number; truckPlate: string } | null };
+export type MyDriver = { today: string; driver: { id: number; name: string }; trip: MyTrip | null; nextTrip?: { id: number; number: number; truckPlate: string; previousOdometerKm: number } | null };
 
 /**
  * A trip in the driver's own list: where it stands, the odometer, the salary accrued for it once it is confirmed
@@ -612,7 +620,7 @@ export type MySalary = { today: string; salary: Salary; entries: SalaryEntry[]; 
  * A category the driver may pick now. `scope` is where the server will put an expense of it (his trip, the truck of
  * his trip, or the company): the form only says it. `proof` is what it will ask for afterwards.
  */
-export type OptionCategory = { id: number; nameRu: string; nameUz: string; scope: ExpenseScope; proof: Proof; hasFuelFields: boolean; hasLoadField: boolean };
+export type OptionCategory = { id: number; nameRu: string; nameUz: string; scope: ExpenseScope; proof: Proof; hasFuelFields: boolean; hasLoadField: boolean; countries: Country[]; noteRequired: boolean };
 /** A line of the first list of the driver's form: a category to pick, or a heading with the subcategories to pick under it. */
 export type OptionGroup = (OptionCategory & { subcategories: [] }) | { id: number; nameRu: string; nameUz: string; subcategories: OptionCategory[] };
 /** A load of the driver's trip, by its route and client: what a dispatcher's commission is picked by. */
@@ -655,12 +663,16 @@ export type MyExpense = {
   fuel: Fuel | null;
   hasFuelFields: boolean;
   hasLoadField: boolean;
+  /** Where he was and what he wrote about it. */
+  country: Country | null;
+  note: string | null;
+  noteRequired: boolean;
   editable: boolean;
   cancelled: boolean;
 };
 
 /** What the driver's form of an expense sends. The place is not in it: the server decides where the expense goes. */
-export type MyExpenseInput = { documentId: string; categoryId: number; docDate: string; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number; loadId?: string | null };
+export type MyExpenseInput = { documentId: string; categoryId: number; docDate: string; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number; loadId?: string | null; country?: Country; note?: string; checked?: boolean };
 
 /** An exchange as its driver sees it. */
 export type MyExchange = {
@@ -693,6 +705,8 @@ export class ApiError extends Error {
   constructor(
     readonly code: string,
     readonly status: number,
+    /** What the server asks to look at once more (code "check"): machine words, each with a text of its own. */
+    readonly checks: readonly string[] = [],
   ) {
     super(code);
     this.name = "ApiError";
@@ -706,6 +720,9 @@ export function errorCodeOf(status: number, body: unknown): string {
   if (typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" && body.error !== "") return body.error;
   return STATUS_CODES[status] ?? "unknown";
 }
+
+const checksOf = (body: unknown): string[] =>
+  typeof body === "object" && body !== null && "checks" in body && Array.isArray(body.checks) ? body.checks.filter((item): item is string => typeof item === "string") : [];
 
 const ERROR_TEXT = {
   bad_signature: "error.bad_signature",
@@ -788,6 +805,19 @@ const ERROR_TEXT = {
   bad_period: "error.bad_period",
   period_too_long: "error.period_too_long",
   report_too_large: "error.report_too_large",
+  check: "error.check",
+  odometer_below: "error.odometer_below",
+  odometer_above: "error.odometer_above",
+  not_at_base: "error.not_at_base",
+  note_required: "error.note_required",
+  last_base: "error.last_base",
+  coupon_used: "error.coupon_used",
+  coupon_expired: "error.coupon_expired",
+  no_fuel_category: "error.no_fuel_category",
+  already_loaded: "error.already_loaded",
+  not_enough_coupons: "error.not_enough_coupons",
+  // Said by the app itself: what waits in the phone has not reached the server (outbox.ts).
+  not_sent: "error.not_sent",
   network: "error.network",
 } as const satisfies Record<string, TextKey>;
 
@@ -810,7 +840,13 @@ export function inviteErrorKey(error: unknown): TextKey | null {
 
 export const isApiError = (error: unknown, code: string): boolean => error instanceof ApiError && error.code === code;
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** Whether the request never came to the server, or nobody there could answer it: it may be sent again as it is. */
+export const isUnreachable = (error: unknown): boolean => error instanceof ApiError && (error.status === 0 || error.status >= 502);
+
+/** How long an answer is waited for: on a road the connection may hang without breaking. */
+const ANSWER_MS = 25_000;
+
+export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -818,13 +854,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       credentials: "same-origin",
       headers: body === undefined ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      // An older WebView has no such clock: it waits as long as the phone does.
+      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ANSWER_MS) : undefined,
     });
   } catch {
     throw new ApiError("network", 0);
   }
   if (response.status === 204) return undefined as T;
   const parsed: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw new ApiError(errorCodeOf(response.status, parsed), response.status);
+  if (!response.ok) throw new ApiError(errorCodeOf(response.status, parsed), response.status, checksOf(parsed));
   if (parsed === null) throw new ApiError("unknown", response.status);
   return parsed as T;
 }
@@ -872,7 +910,7 @@ function listApi<Item, Input>(path: string, plural: string, singular: string): L
   };
 }
 
-export type TruckInput = { plate: string; trailerType: TrailerType };
+export type TruckInput = { plate: string; trailerType: TrailerType; tankLiters: number | null };
 /** `phone` null is no phone; `userId` null is no Telegram account. */
 export type DriverInput = { name: string; phone: string | null; defaultSalaryMinor: number; userId: number | null };
 export type ClientInput = { name: string; phone: string | null };
@@ -1127,24 +1165,21 @@ export const confirmMyAdvance = (id: string, documentId: string, issueDocumentId
 export const fetchExpenseOptions = (day?: string) => request<ExpenseOptions>("GET", day === undefined ? "/api/me/expense-options" : `/api/me/expense-options?day=${encodeURIComponent(day)}`);
 /** The driver's own expenses that stand, newest first. */
 export const fetchMyExpenses = () => request<{ today: string; expenses: MyExpense[]; nextBefore: string | null }>("GET", "/api/me/expenses?limit=200").then((answer) => answer.expenses);
-/** A new expense from the wallet; `id` is the id of the expense itself, which stays when it is corrected. */
-export const addMyExpense = (input: MyExpenseInput & { id: string }) => request<{ expense: MyExpense }>("POST", "/api/me/expenses", input).then((answer) => answer.expense);
 /** `currentDocumentId` is the document the form showed: an expense corrected since is refused with `changed`. */
 export const changeMyExpense = (id: string, input: MyExpenseInput & { currentDocumentId: string }) => request<{ expense: MyExpense }>("PUT", `/api/me/expenses/${id}`, input).then((answer) => answer.expense);
 export const cancelMyExpense = (id: string, currentDocumentId: string) => request<{ expense: MyExpense }>("POST", `/api/me/expenses/${id}/cancel`, { currentDocumentId }).then((answer) => answer.expense);
 /** The driver's own exchanges that stand, newest first. */
 export const fetchMyExchanges = () => request<{ today: string; exchanges: MyExchange[]; nextBefore: string | null }>("GET", "/api/me/exchanges?limit=200").then((answer) => answer.exchanges);
-export const addMyExchange = (input: ExchangeInput & { id: string }) => request<{ exchange: MyExchange }>("POST", "/api/me/exchanges", input).then((answer) => answer.exchange);
 export const changeMyExchange = (id: string, input: ExchangeInput & { currentDocumentId: string }) => request<{ exchange: MyExchange }>("PUT", `/api/me/exchanges/${id}`, input).then((answer) => answer.exchange);
 export const cancelMyExchange = (id: string, currentDocumentId: string) => request<{ exchange: MyExchange }>("POST", `/api/me/exchanges/${id}/cancel`, { currentDocumentId }).then((answer) => answer.exchange);
 /** The driver closes the trip he is on the road with, with the odometer at its end. */
-export const closeMyTrip = (odometerEndKm: number) => request<{ trip: MyTripSummary }>("POST", "/api/me/trip/close", { odometerEndKm }).then((answer) => answer.trip);
+export const closeMyTrip = (input: { odometerEndKm: number; noLocation?: boolean; checked?: boolean }) => request<{ trip: MyTripSummary }>("POST", "/api/me/trip/close", input).then((answer) => answer.trip);
 /** The driver's own trips, newest first. */
 export const fetchMyTrips = () => request<{ today: string; trips: MyTripSummary[] }>("GET", "/api/me/trips?limit=10").then((answer) => answer.trips);
 /** The driver's own salary. */
 export const fetchMySalary = () => request<MySalary>("GET", "/api/me/salary?limit=10");
 /** The odometer at the start of the trip the driver is on the road with, while nobody has entered it. */
-export const startMyTrip = (odometerStartKm: number) => request<{ trip: MyTrip }>("POST", "/api/me/trip/start", { odometerStartKm }).then((answer) => answer.trip);
+export const startMyTrip = (odometerStartKm: number, place?: Place) => request<{ trip: MyTrip }>("POST", "/api/me/trip/start", { odometerStartKm, ...(place && { place }) }).then((answer) => answer.trip);
 export const setMyOdometer = (odometerStartKm: number) => request<{ trip: MyTrip }>("PATCH", "/api/me/trip", { odometerStartKm }).then((answer) => answer.trip);
 
 /** The expenses that stand, for the owner and the admin: of a driver, of a trip, or (the admin alone) those that wait in "other". */
@@ -1472,18 +1507,16 @@ export type PaymentRequest = {
   expenseId: string | null;
 };
 export type RequestOptions = { trip: { id: number; number: number; truckPlate: string } | null; categories: OptionGroup[]; supplierCategories: OptionGroup[]; suppliers: { id: number; name: string }[] };
-export type RequestInput = { id: string; categoryId: number; supplierId?: number; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number };
+export type RequestInput = { id: string; categoryId: number; supplierId?: number; currency: string; amountMinor: string; litersMilli?: string; odometerKm?: number; checked?: boolean };
 export type PayInput = { documentId: string; expenseId: string; docDate: string; currency?: string; amountMinor?: string };
 
 export const fetchRequestOptions = () => request<RequestOptions>("GET", "/api/me/request-options");
 export const fetchMyRequests = () => request<{ requests: PaymentRequest[] }>("GET", "/api/me/payment-requests").then((answer) => answer.requests);
-export const askPayment = (input: RequestInput) => request<{ request: PaymentRequest }>("POST", "/api/me/payment-requests", input).then((answer) => answer.request);
 export const cancelMyRequest = (id: string) => request<{ request: PaymentRequest }>("POST", `/api/me/payment-requests/${encodeURIComponent(id)}/cancel`).then((answer) => answer.request);
 /** Without a status: the requests that wait for the owner (pending and approved). */
 export const fetchPaymentRequests = (status?: RequestStatus) =>
   request<{ requests: PaymentRequest[] }>("GET", status === undefined ? "/api/payment-requests" : `/api/payment-requests?status=${status}`).then((answer) => answer.requests);
 export const decidePaymentRequest = (id: string, decision: "approve" | "reject") => request<{ request: PaymentRequest }>("POST", `/api/payment-requests/${encodeURIComponent(id)}/${decision}`).then((answer) => answer.request);
-export const payPaymentRequest = (id: string, input: PayInput) => request<{ request: PaymentRequest }>("POST", `/api/payment-requests/${encodeURIComponent(id)}/pay`, input).then((answer) => answer.request);
 
 /** The debts to one intermediary: what the drivers wrote down and nobody has paid yet. */
 export type SupplierDebt = { supplier: { id: number; name: string }; totals: { currency: string; amountMinor: string }[]; records: PaymentRequest[] };
@@ -1542,13 +1575,159 @@ export type AdvanceClaim = {
   decidedBy: string | null;
   advanceId: string | null;
 };
-/** Who a driver may name: `deskId` null is the owner, the others are the desks of the office with the names of their members. */
-export type ClaimGiver = { deskId: number | null; name: string | null; member: string | null };
 export type ClaimToDecide = AdvanceClaim & { mine: boolean; deskHoldsMinor: string; similar: { id: string; docDate: string; status: "pending" | "confirmed" }[] };
-export const fetchMyClaims = () => request<{ claims: AdvanceClaim[]; givers: ClaimGiver[] }>("GET", "/api/me/advance-claims");
-export const sayReceived = (input: { id: string; currency: string; amountMinor: string; deskId: number | null }) => request<{ claim: AdvanceClaim }>("POST", "/api/me/advance-claims", input).then((answer) => answer.claim);
-export const cancelMyClaim = (id: string) => request<{ claim: AdvanceClaim }>("POST", `/api/me/advance-claims/${encodeURIComponent(id)}/cancel`).then((answer) => answer.claim);
 export const fetchClaimsToDecide = () => request<{ claims: ClaimToDecide[] }>("GET", "/api/advance-claims").then((answer) => answer.claims);
 export const confirmClaim = (id: string, input: { advanceId: string; issueDocumentId: string; confirmDocumentId: string }) =>
   request<{ claim: AdvanceClaim }>("POST", `/api/advance-claims/${encodeURIComponent(id)}/confirm`, input).then((answer) => answer.claim);
 export const rejectClaim = (id: string) => request<{ claim: AdvanceClaim }>("POST", `/api/advance-claims/${encodeURIComponent(id)}/reject`).then((answer) => answer.claim);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The road of a driver (docs/spec.md, section 21): points, marks, the odometer
+
+/** A place on the map as the phone tells it. */
+export type Place = { lat: number; lng: number; accuracyM?: number };
+export type MarkedPoint = { id: number; name: string; country: Country; isBase: boolean };
+/** A mark of the way: where (null: the end of a trip that was closed without a place), the point it fell in, the odometer, when. */
+export type Mark = { id: string; kind: "start" | "road" | "end"; lat: number | null; lng: number | null; point: MarkedPoint | null; odometerKm: number; happenedAt: string };
+export type WayStop = { name: string; city: boolean; done: boolean; percent: number; leftKm: number; mark: { odometerKm: number; happenedAt: string } | null };
+/** The way as a line of stops; `toBase`: everything is delivered, the way home. */
+export type Way = { stops: WayStop[]; from: string; to: string; toBase: boolean; percent: number; drivenKm: number; leftKm: number; next: { name: string; leftKm: number } | null };
+/** A reading of the odometer the owner sent back. */
+export type ReadingToFix = { tripId: number; number: number; which: "start" | "end"; odometerKm: number; notBelowKm: number };
+export type MyRoad = {
+  trip: (MyTrip & { tankLiters: number | null }) | null;
+  marks: Mark[];
+  lastOdometerKm: number;
+  country: Country;
+  hasBase: boolean;
+  atBase: boolean;
+  way: Way | null;
+  route: string[];
+  toFix: ReadingToFix[];
+};
+
+export const fetchMyRoad = () => request<MyRoad>("GET", "/api/me/road");
+export const findMyPlace = (place: Place) => request<{ point: { name: string; isBase: boolean } | null }>("POST", "/api/me/place", place).then((answer) => answer.point);
+export const correctMyOdometer = (tripId: number, odometerKm: number) => request<{ road: MyRoad }>("POST", `/api/me/trips/${tripId}/odometer`, { odometerKm }).then((answer) => answer.road);
+
+/** A point of the admin's map. */
+export type Point = { id: number; name: string; country: Country; lat: number; lng: number; radiusKm: number; isBase: boolean; isActive: boolean };
+export type PointInput = Omit<Point, "id" | "isActive">;
+export const pointsApi = listApi<Point, PointInput>("/api/points", "points", "point");
+
+/** A departure whose odometer waits for the owner's word. */
+export type OdometerToConfirm = { tripId: number; number: number; truckPlate: string; driver: string; odometerKm: number; previousKm: number | null; departedAt: string };
+export const fetchOdometers = () => request<{ odometers: OdometerToConfirm[] }>("GET", "/api/odometers").then((answer) => answer.odometers);
+export const confirmOdometer = (tripId: number) => request<{ confirmed: true }>("POST", `/api/trips/${tripId}/odometer/confirm`);
+export const rejectOdometer = (tripId: number, which: "start" | "end") => request<{ rejected: string }>("POST", `/api/trips/${tripId}/odometer/reject`, { which });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Money a driver asks for (docs/spec.md, section 20)
+
+/** Where a request for money stands; from "issued" on it is told by what has become of the advance. */
+export type MoneyRequestState = "pending" | "approved" | "issued" | "denied" | "received" | "withdrawn" | "rejected" | "cancelled" | "ended";
+export type MoneyRequest = {
+  id: string;
+  state: MoneyRequestState;
+  driver: { id: number; name: string };
+  trip: { id: number; number: number; truckPlate: string };
+  country: Country | null;
+  category: { id: number; nameRu: string; nameUz: string } | null;
+  /** The diesel or the crossing whose missing money this is. */
+  paymentRequestId: string | null;
+  currency: string;
+  amountMinor: string;
+  note: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  issuedBy: string | null;
+  advanceId: string | null;
+};
+export type MoneyRequestInput = { id: string; country: Country; categoryId: number; currency: string; amountMinor: string; note?: string; checked?: boolean };
+
+export const fetchMyMoneyRequests = () => request<{ requests: MoneyRequest[] }>("GET", "/api/me/money-requests").then((answer) => answer.requests);
+export const cancelMyMoneyRequest = (id: string) => request<{ request: MoneyRequest }>("POST", `/api/me/money-requests/${id}/cancel`);
+export const denyMyAdvance = (id: string) => request<unknown>("POST", `/api/me/advances/${id}/deny`);
+export const fetchMoneyRequests = () => request<{ requests: MoneyRequest[] }>("GET", "/api/money-requests").then((answer) => answer.requests);
+export const decideMoneyRequest = (id: string, step: "approve" | "reject") => request<{ request: MoneyRequest }>("POST", `/api/money-requests/${id}/${step}`);
+export const issueMoneyRequest = (id: string, input: { advanceId: string; documentId: string }) => request<{ request: MoneyRequest }>("POST", `/api/money-requests/${id}/issue`, input);
+
+/** "I paid": the expense of what the owner agreed to, from the driver's own wallet. */
+export const payMyRequest = (id: string, input: { documentId: string; expenseId: string; amountMinor: string; litersMilli?: string; checked?: boolean }) =>
+  request<{ request: PaymentRequest; expense: MyExpense }>("POST", `/api/me/payment-requests/${id}/pay`, input).then((answer) => answer.expense);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Diesel by coupons (docs/spec.md, section 23)
+
+/** A coupon in the driver's hands. Its code is what the QR says: never shown as text, never kept on the phone by the app. */
+export type MyCoupon = { id: number; litersMilli: string; validUntil: string; code: string; isNew: boolean };
+export type HeldCoupons = { count: number; litersMilli: string; nearestUntil: string | null };
+export type CouponRequest = {
+  id: string;
+  status: "pending" | "approved" | "rejected" | "cancelled";
+  byOwner: boolean;
+  driver: { id: number; name: string };
+  trip: { id: number; number: number; truckPlate: string };
+  litersMilli: string;
+  couponCount: number | null;
+  createdAt: string;
+  decidedAt: string | null;
+};
+export type CouponFill = {
+  id: string;
+  driver: { id: number; name: string };
+  trip: { id: number; number: number; truckPlate: string };
+  couponCount: number;
+  litersMilli: string;
+  usdMinor: string;
+  odometerKm: number;
+  happenedAt: string;
+  cancelledAt: string | null;
+};
+export type MyCouponRequests = {
+  today: string;
+  trip: { id: number; number: number; truckPlate: string } | null;
+  couponLitersMilli: string;
+  quickLitersMilli: string[];
+  suggestedLitersMilli: string;
+  tankLiters: number | null;
+  lastOdometerKm: number;
+  held: HeldCoupons;
+  requests: CouponRequest[];
+  fills: CouponFill[];
+};
+
+export const fetchMyCoupons = () => request<{ today: string; coupons: MyCoupon[] }>("GET", "/api/me/coupons");
+export const couponsSeen = () => request<{ seen: number }>("POST", "/api/me/coupons/seen");
+export const fetchMyCouponRequests = () => request<MyCouponRequests>("GET", "/api/me/coupon-requests");
+export const cancelMyCouponRequest = (id: string) => request<{ request: CouponRequest }>("POST", `/api/me/coupon-requests/${id}/cancel`);
+export const cancelMyFill = (id: string) => request<{ fill: CouponFill }>("POST", `/api/me/coupon-fills/${id}/cancel`);
+
+/** A request for coupons as the owner sees it: how many coupons he lacks for it, and what the driver holds already. */
+export type CouponRequestToDecide = CouponRequest & { missing: number; held: HeldCoupons; tankLiters: number | null; aboveTanks: boolean };
+export type CouponPurchase = {
+  id: string;
+  boughtOn: string;
+  validUntil: string;
+  expired: boolean;
+  litersMilli: string;
+  couponCount: number;
+  currency: string;
+  amountMinor: string;
+  usdMinor: string;
+  desk: { id: number; name: string } | null;
+  createdBy: string | null;
+  createdAt: string;
+  free: number;
+  withDrivers: number;
+  used: number;
+  expiredCount: number;
+};
+export type CouponPurchaseInput = { id: string; codes: string[]; amountMinor: string; currency: string; litersMilli?: string; validUntil?: string; checked?: boolean };
+
+export const fetchCouponRequests = () => request<{ requests: CouponRequestToDecide[]; couponLitersMilli: string; freeCount: number; freeLitersMilli: string }>("GET", "/api/coupon-requests");
+export const decideCouponRequest = (id: string, step: "approve" | "reject") => request<{ request: CouponRequest }>("POST", `/api/coupon-requests/${id}/${step}`);
+export const checkCouponCodes = (codes: string[]) => request<{ fresh: number; known: number }>("POST", "/api/coupon-purchases/check-codes", { codes });
+export const fetchCouponPurchases = () => request<{ purchases: CouponPurchase[] }>("GET", "/api/coupon-purchases?limit=20").then((answer) => answer.purchases);
+export const buyCoupons = (input: CouponPurchaseInput) => request<{ purchase: CouponPurchase }>("POST", "/api/coupon-purchases", input).then((answer) => answer.purchase);
+export const changeCouponPurchase = (id: string, validUntil: string) => request<{ purchase: CouponPurchase }>("PATCH", `/api/coupon-purchases/${id}`, { validUntil }).then((answer) => answer.purchase);

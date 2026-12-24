@@ -58,9 +58,12 @@ export function cleanPhone(text: string): string | null | false {
   return PHONE.test(phone) && phone.length <= 32 ? phone : false;
 }
 
+/** Whether two values of a form are the same: a list by what stands in it. */
+const same = (a: unknown, b: unknown): boolean => (Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((item, index) => item === b[index]) : a === b);
+
 /** The fields of `after` that differ from `before`: only what was changed is sent. Null when nothing was. */
 export function changesOf<Input extends object>(before: Input, after: Input): Partial<Input> | null {
-  const changed = Object.fromEntries(Object.entries(after).filter(([name, value]) => before[name as keyof Input] !== value)) as Partial<Input>;
+  const changed = Object.fromEntries(Object.entries(after).filter(([name, value]) => !same(before[name as keyof Input], value))) as Partial<Input>;
   return Object.keys(changed).length === 0 ? null : changed;
 }
 
@@ -83,4 +86,12 @@ export function withCategory(tree: readonly CategoryNode[], category: Category):
   const firstSystem = tree.findIndex((node) => node.systemCode !== null);
   const at = firstSystem === -1 ? tree.length : firstSystem;
   return [...tree.slice(0, at), { ...category, subcategories: [] }, ...tree.slice(at)];
+}
+
+/** A place as a map gives it when it is copied ("41.311, 69.279"): the latitude, then the longitude. Null when it is none. */
+export function coordinates(text: string): { lat: number; lng: number } | null {
+  const match = /^\s*(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)\s*$/.exec(text);
+  if (!match) return null;
+  const [lat, lng] = [Number(match[1]), Number(match[2])];
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
 }

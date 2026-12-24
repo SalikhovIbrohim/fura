@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import {
   addCategory,
+  COUNTRIES,
   changeCategory,
   errorTextKey,
   fetchCategories,
@@ -26,6 +27,7 @@ import { useLang, useT } from "@/i18n-context";
 import { cn } from "@/lib/utils";
 import { changesOf, localName, otherName, settingsProblem, withCategory } from "@/reference";
 import { useSession } from "@/session";
+import { COUNTRY_NAME } from "../driver/parts";
 import { Detail } from "./ListScreen";
 import { PairFields } from "./Lists";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./parts";
@@ -44,6 +46,8 @@ const NEW_SETTINGS: CategorySettings = {
   hasFuelFields: false,
   hasLoadField: false,
   driverMode: "wallet",
+  countries: [],
+  noteRequired: false,
 };
 
 const settingsOf = (category: CategorySettings): CategorySettings => ({
@@ -56,6 +60,8 @@ const settingsOf = (category: CategorySettings): CategorySettings => ({
   hasFuelFields: category.hasFuelFields,
   hasLoadField: category.hasLoadField,
   driverMode: category.driverMode,
+  countries: category.countries,
+  noteRequired: category.noteRequired,
 });
 
 /** The check boxes of the settings, by group, each with its words. */
@@ -71,6 +77,7 @@ const SCOPES = [
 const EXTRAS = [
   ["hasFuelFields", "reference.categories.fuel"],
   ["hasLoadField", "reference.categories.load"],
+  ["noteRequired", "reference.categories.noteRequired"],
 ] as const satisfies ReadonlyArray<readonly [keyof CategorySettings, TextKey]>;
 
 /**
@@ -320,6 +327,23 @@ function CategoryForm({ category, parent, onSaved }: { category?: Category; pare
       <Field group label={t("reference.categories.extra")}>
         <div className="grid">{boxes(EXTRAS)}</div>
       </Field>
+      {/* The driver's list follows the country he is in; nothing ticked means everywhere. */}
+      {settings.allowDriver && (
+        <Field group label={t("reference.categories.countries")} hint={t("reference.categories.countriesHint")}>
+          <div className="grid grid-cols-2 gap-x-3">
+            {COUNTRIES.map((country) => (
+              <label key={country} className="flex min-h-11 cursor-pointer items-center gap-3 text-base font-normal">
+                <Checkbox
+                  name={`country.${country}`}
+                  checked={settings.countries.includes(country)}
+                  onChange={(event) => setSettings((current) => ({ ...current, countries: COUNTRIES.filter((item) => (item === country ? event.target.checked : current.countries.includes(item))) }))}
+                />
+                {t(COUNTRY_NAME[country])}
+              </label>
+            ))}
+          </div>
+        </Field>
+      )}
       <Field label={t("category.driverMode")}>
         <Select
           aria-label={t("category.driverMode")}

@@ -53,7 +53,7 @@ import { exponentOf, isLoaded, useFresh } from "./Cash";
 import { HistoryButton, HistoryView } from "./History";
 import { Field, FormFrame, listClass, LoadState, useLoaded, useSubmit } from "./reference/parts";
 import { DriverSpending } from "./Spending";
-import { MovementRow } from "./Wallet";
+import { MovementRow } from "./Movement";
 
 /**
  * The money on the drivers' hands, for the owner and the admin: the list of the drivers with what each holds and
@@ -400,7 +400,7 @@ function SalaryCard({ page, currencies, ready, onPay, onEntry }: SalaryCardProps
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h3 className="text-[17px]">{t("salary.title")}</h3>
         <span className="ml-auto grid justify-items-end text-right">
-          <span className="text-[13px] text-muted-foreground">{t(salaryLabel(salary, false))}</span>
+          <span className="text-[13px] text-muted-foreground">{t(salaryLabel(salary))}</span>
           <span className={cn("text-[22px] leading-tight font-bold whitespace-nowrap tabular-nums", debt && "text-destructive")} data-payable>
             {dollars(t, magnitude(salary.payableUsdMinor))}
           </span>

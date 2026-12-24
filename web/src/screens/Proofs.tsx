@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorTextKey, fetchAttachmentFile, fetchAttachments, fetchMyProofs, uploadExpensePhoto, type Attachment, type Currency, type MyExpense, type MyProofs, type ProofStatus } from "@/api";
+import { errorTextKey, fetchAttachmentFile, fetchAttachments, uploadExpensePhoto, type Attachment, type MyExpense, type ProofStatus } from "@/api";
 import { Icon } from "@/components/icons";
 import { alertVariants } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -7,13 +7,10 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
 import type { TextKey } from "@/i18n";
-import { useLang, useT } from "@/i18n-context";
-import { botStateOf } from "@/proofs";
-import { dayText, momentText } from "@/rates";
+import { useT } from "@/i18n-context";
+import { momentText } from "@/rates";
 import { useSession } from "@/session";
 import { openTelegramLink } from "@/telegram";
-import { money } from "@/wallet";
-import { categoryName, exponentOf, isLoaded, useFresh } from "./Cash";
 import { listClass, LoadState, useLoaded } from "./reference/parts";
 
 /**
@@ -207,72 +204,5 @@ export function PhotoButton({ expenseId, onDone, botLink = null }: { expenseId: 
       {/* The server passes the photo to his own chat with the bot: a chat he never opened takes nothing. */}
       {error === "error.bot_not_started" && botLink !== null && <BotButton link={botLink} variant="outline" />}
     </span>
-  );
-}
-
-/**
- * The driver's block "waiting for a proof": his expenses whose proof has not come, the oldest first (the order the
- * bot takes files in), each with what is needed, and the way to the chat with the bot. When the bot could not reach
- * him (he never started it), the block says what to do about it.
- */
-export function WaitingProofs({ currencies, version, onChanged }: { currencies: readonly Currency[]; /** Changes when the wallet behind the block was read again. */ version: unknown; onChanged: () => void }) {
-  const t = useT();
-  const lang = useLang();
-  const proofs = useFresh<MyProofs>(fetchMyProofs);
-  const { refresh } = proofs;
-  useEffect(() => {
-    refresh();
-  }, [refresh, version]);
-  if (!isLoaded(proofs.value) || proofs.value.waiting.length === 0) return null;
-  const { bot, waiting } = proofs.value;
-  // Three states: the bot takes files and has written to him; it takes files but could not reach him; it takes none.
-  const state = botStateOf(
-    bot,
-    waiting.every((expense) => expense.botPrompted),
-  );
-  return (
-    <section className="glass-card grid gap-3 rounded-[26px] px-4 py-4" aria-label={t("proof.waiting.title")} data-waiting-proofs={waiting.length} data-bot-state={state}>
-      <h3 className="text-[17px]">
-        {t("proof.waiting.title")} · {waiting.length}
-      </h3>
-      {state === "off" ? (
-        // Proofs through the bot are not switched on: nobody is sent to a bot that takes nothing.
-        <p className={alertVariants({ variant: "info" })} role="status" data-bot-off>
-          {t("proof.botOff")}
-        </p>
-      ) : (
-        <>
-          <p className="text-sm text-muted-foreground">{t("proof.waiting.lead")}</p>
-          {state === "start" && bot.link !== null && (
-            <p className={alertVariants({ variant: "warning" })} role="status" data-bot-hint>
-              {t("proof.startBot")}
-            </p>
-          )}
-          {bot.link !== null && <BotButton link={bot.link} />}
-        </>
-      )}
-      <ul className="grid gap-3">
-        {waiting.map((expense) => (
-          <li key={expense.id} className="grid min-w-0 gap-2 border-t border-border pt-3" data-waiting={expense.id}>
-            <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-              <span className="min-w-0 font-semibold [overflow-wrap:break-word]">{categoryName(expense.category, lang)}</span>
-              <span className="ml-auto font-semibold tabular-nums">{money(expense.amountMinor, exponentOf(currencies, expense.currency), expense.currency)}</span>
-            </span>
-            <span className="text-[13px] text-muted-foreground">
-              {dayText(expense.docDate)} · {t(`proof.need.${expense.proof}`)}
-            </span>
-            <PhotoButton
-              expenseId={expense.id}
-              botLink={bot.link}
-              onDone={() => {
-                refresh();
-                onChanged();
-              }}
-            />
-          </li>
-        ))}
-      </ul>
-      {state !== "off" && <p className="text-[13px] text-muted-foreground">{t("proof.videoViaBot")}</p>}
-    </section>
   );
 }

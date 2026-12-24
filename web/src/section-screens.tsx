@@ -10,7 +10,8 @@ import { Reference } from "./screens/Reference";
 import { Reports } from "./screens/Reports";
 import { Settings } from "./screens/Settings";
 import { Trips } from "./screens/Trips";
-import { Road, Wallet } from "./screens/Wallet";
+import { Road } from "./screens/driver/Road";
+import { Wallet } from "./screens/driver/Wallet";
 import type { SectionKey } from "./sections";
 
 /** The screen of every section. A screen takes what it needs from `useSession`. */

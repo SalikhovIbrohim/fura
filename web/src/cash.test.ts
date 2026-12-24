@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Category, CategoryNode } from "./api";
+import type { Category, CategoryNode, CategorySettings } from "./api";
 import { amountToInput, choiceOf, dayAfter, dayProblem, formatAmount, magnitude, MAX_AMOUNT_DIGITS, newId, parseAmount, pickableCategories } from "./cash";
 
 describe("parseAmount: what a person typed, as minor units of the currency", () => {
@@ -162,7 +162,7 @@ describe("amountToInput: minor units of the server, for the field a person edits
 });
 
 describe("the categories an expense form offers", () => {
-  const settings = { allowDriver: true, allowOwner: true, scopeTrip: true, scopeTruck: true, scopeCompany: false, proof: "none", hasFuelFields: false, hasLoadField: false, driverMode: "wallet" } as const;
+  const settings: CategorySettings = { allowDriver: true, allowOwner: true, scopeTrip: true, scopeTruck: true, scopeCompany: false, proof: "none", hasFuelFields: false, hasLoadField: false, driverMode: "wallet", countries: [], noteRequired: false };
   let nextId = 1;
   const sub = (parentId: number, nameRu: string, changes: Partial<Category> = {}): Category => ({ id: nextId++, parentId, nameRu, nameUz: nameRu, systemCode: null, isActive: true, ...settings, ...changes });
   const category = (nameRu: string, changes: Partial<Category> = {}, subcategories: Array<[string, Partial<Category>?]> = []): CategoryNode => {

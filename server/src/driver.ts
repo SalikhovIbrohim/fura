@@ -31,7 +31,7 @@ import { effectiveRates } from "./rates.js";
 import { COUNTRIES, NOTE } from "./notes.js";
 import type { Proofs } from "./proofs.js";
 import { REQUEST_CONSTRAINTS, payOwnRequest, type DriverPayBody } from "./requests.js";
-import { PLACE, markDeparture, type Place } from "./road.js";
+import { PLACE, markDeparture, previousEnd, type Place } from "./road.js";
 import { ID, ID_PARAMS, Refusal, badRequest, change, notFound } from "./reference.js";
 import { MOVEMENTS_BEFORE_PATTERN, MOVEMENTS_PAGE_MAX, requireDriver, sessionDriver, walletMovements, walletOf, type SessionDriver } from "./wallet.js";
 
@@ -142,14 +142,15 @@ const CLOSE_CONSTRAINTS: Record<string, Refusal> = { ...CONSTRAINTS, ...CLOSING_
 const START_CONSTRAINTS: Record<string, Refusal> = { ...CONSTRAINTS, trips_truck_in_transit_key: conflict("truck_busy"), trips_driver_in_transit_key: conflict("driver_busy") };
 
 /** The trip opened for a driver that waits for him to leave (docs/spec.md, section 17), or null. */
-async function createdTrip(db: pg.Pool, companyId: string, driverId: string): Promise<{ id: number; number: number; truckPlate: string } | null> {
+async function createdTrip(db: pg.Pool, companyId: string, driverId: string): Promise<{ id: number; number: number; truckPlate: string; previousOdometerKm: number } | null> {
   const found = await db.query<{ id: string; number: number; plate: string }>(
     `SELECT t.id, t.number, k.plate FROM trips t JOIN trucks k ON k.company_id = t.company_id AND k.id = t.truck_id
       WHERE t.company_id = $1 AND t.driver_id = $2 AND t.status = 'created' ORDER BY t.number LIMIT 1`,
     [companyId, driverId],
   );
   const row = found.rows[0];
-  return row ? { id: Number(row.id), number: row.number, truckPlate: row.plate } : null;
+  // What the truck came back with from its trip before: the form shows it beside the field.
+  return row ? { id: Number(row.id), number: row.number, truckPlate: row.plate, previousOdometerKm: await previousEnd(db, companyId, row.id) } : null;
 }
 
 export type DriverRoutesOptions = { pool: pg.Pool; now: () => Date; timeZone: string; proofs: Proofs };

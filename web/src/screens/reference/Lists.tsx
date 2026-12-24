@@ -54,7 +54,12 @@ export function Trucks() {
       lead="reference.trucks.lead"
       addLabel="reference.trucks.add"
       title={(truck) => truck.plate}
-      details={(truck) => <Badge variant="secondary">{t(`reference.trailer.${truck.trailerType}`)}</Badge>}
+      details={(truck) => (
+        <>
+          <Badge variant="secondary">{t(`reference.trailer.${truck.trailerType}`)}</Badge>
+          {truck.tankLiters !== null && <Detail>{t("reference.trucks.tankOf", { liters: truck.tankLiters })}</Detail>}
+        </>
+      )}
       Form={TruckForm}
     />
   );
@@ -66,12 +71,16 @@ function TruckForm({ item, onSaved }: RowFormProps<Truck>) {
   const [plate, setPlate] = useState(item?.plate ?? "");
   // Most trailers are tents.
   const [trailerType, setTrailerType] = useState<TrailerType>(item?.trailerType ?? "tent");
+  const [tank, setTank] = useState(item?.tankLiters == null ? "" : String(item.tankLiters));
 
   const submit = (event: FormEvent) =>
     state.submit(event, () => {
       const cleanPlate = plate.trim();
       if (cleanPlate === "") return "reference.trucks.badPlate";
-      return save(trucksApi, item, item && { plate: item.plate, trailerType: item.trailerType }, { plate: cleanPlate, trailerType }, onSaved);
+      const digits = tank.replace(/\s/g, "");
+      if (digits !== "" && !/^[1-9]\d{0,3}$/.test(digits)) return "reference.trucks.badTank";
+      const tankLiters = digits === "" ? null : Number(digits);
+      return save(trucksApi, item, item && { plate: item.plate, trailerType: item.trailerType, tankLiters: item.tankLiters }, { plate: cleanPlate, trailerType, tankLiters }, onSaved);
     });
 
   return (
@@ -93,6 +102,12 @@ function TruckForm({ item, onSaved }: RowFormProps<Truck>) {
           options={TRAILER_TYPES.map((type) => ({ value: type, label: t(`reference.trailer.${type}`) }))}
         />
       </Field>
+      <Label>
+        <span>
+          {t("reference.trucks.tank")} <LabelNote>{t("reference.field.optional")}</LabelNote>
+        </span>
+        <Input name="tankLiters" inputMode="numeric" autoComplete="off" enterKeyHint="done" maxLength={5} value={tank} onChange={(event) => setTank(event.target.value)} />
+      </Label>
     </FormFrame>
   );
 }

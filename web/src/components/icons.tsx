@@ -28,6 +28,12 @@ const ICONS = {
   // Three bars on a line: the reports. An arrow into a tray: a file to save.
   chart: "M4 20h16M7 20v-7M12 20V5M17 20v-10",
   download: "M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14",
+  // A pin on the map. A pump with its hose. Two arrows: one currency for another. A wrench: something to put right.
+  pin: "M12 21.5s-7-6.6-7-11.7a7 7 0 0 1 14 0c0 5.1-7 11.7-7 11.7zM12 12.3a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
+  fuel: "M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h12M7 7h4v4H7zM14 12h2a2 2 0 0 1 2 2v2.5a1.5 1.5 0 0 0 3 0V9l-3-3",
+  swap: "M4 9h15M15.5 5.5 19 9l-3.5 3.5M20 16H5M8.5 12.5 5 16l3.5 3.5",
+  wrench: "M14.7 6.3a4 4 0 0 1 5 5l-1-1.1-2 .3-.7-.7.3-2zM16 10.5 7.5 19a2.1 2.1 0 0 1-3-3L13 7.5",
+  check: "M5 12.5l4.5 4.5L19 7.5",
 } as const;
 
 export type IconName = keyof typeof ICONS;
